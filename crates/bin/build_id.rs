@@ -39,6 +39,25 @@ fn web_version(root: &Path) -> String {
     "0.0.0".into()
 }
 
+/// What `BuildInfo::parse` accepts as the web UI part of the token: `X.Y.Z` or `X.Y.Z-pre`,
+/// with no `+` (it splits the token) and not ending in `.dirty` (the token's own suffix).
+fn is_token_version(ver: &str) -> bool {
+    let (core, pre) = match ver.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (ver, None),
+    };
+    core.split('.').count() == 3
+        && core
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && pre.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+        && !ver.ends_with(".dirty")
+}
+
 fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
     let root = Path::new(&manifest).join("../../..");
@@ -66,6 +85,12 @@ fn main() {
     }
 
     let webui = web_version(&root);
+    // `BuildInfo::parse` reads the token back and drops it whole when this part is not
+    // `X.Y.Z[-pre]`: the CLI would then take the daemon for one that predates the build check.
+    assert!(
+        is_token_version(&webui),
+        "web/package.json version {webui:?} is not X.Y.Z or X.Y.Z-pre (pre: letters, digits, '.', '-')"
+    );
     let token = match git(&root, &["log", "-1", "--format=%h %ct", "--abbrev=12"])
         .as_deref()
         .and_then(|line| line.split_once(' '))
