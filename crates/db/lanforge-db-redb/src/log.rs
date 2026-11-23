@@ -963,34 +963,6 @@ impl LogStore for RedbDatabase {
         Ok(counts.into_iter().collect())
     }
 
-    fn get_dns_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError> {
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-
-        let mut buckets: HashMap<u64, u64> = HashMap::new();
-        for item in table
-            .range((since_secs, 0)..)
-            .map_err(|e| DbError::Backend(e.to_string()))?
-        {
-            let (k, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-            let (timestamp, _) = k.value();
-            let bucket = (timestamp / 30) * 30;
-            let n = u64::from(decode_query(val.value())?.repeats);
-            *buckets.entry(bucket).or_insert(0) += n;
-        }
-
-        let mut vec: Vec<(u64, u64)> = buckets.into_iter().collect();
-        vec.sort_by_key(|a| a.0);
-        Ok(vec)
-    }
-
     fn get_dns_query_rate_detailed(
         &self,
         since_secs: u64,

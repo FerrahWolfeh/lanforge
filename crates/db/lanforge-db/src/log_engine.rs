@@ -217,10 +217,6 @@ impl LogStore for LogDb {
         self.inner.get_dns_query_types()
     }
 
-    fn get_dns_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError> {
-        self.inner.get_dns_query_rate(since_secs)
-    }
-
     fn get_dns_query_rate_detailed(
         &self,
         since_secs: u64,

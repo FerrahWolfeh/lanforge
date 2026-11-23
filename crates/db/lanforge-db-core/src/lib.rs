@@ -516,9 +516,6 @@ pub trait LogStore: Send + Sync {
     /// Retrieves query counts by type.
     fn get_dns_query_types(&self) -> Result<Vec<(u16, u64)>, DbError>;
 
-    /// Retrieves query rate timeline.
-    fn get_dns_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError>;
-
     /// Query rate timeline with disposition breakdown, from `since_secs` up to `now_secs` (unix
     /// seconds): a line stamped after `now_secs` (the clock was set back) is left out.
     fn get_dns_query_rate_detailed(

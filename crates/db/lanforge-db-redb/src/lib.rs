@@ -980,8 +980,6 @@ mod tests {
                 .unwrap(),
             vec![("old.example".to_string(), 1)]
         );
-        let rate = db.get_dns_query_rate(now - 60).unwrap();
-        assert_eq!(rate.iter().map(|(_, n)| n).sum::<u64>(), 1);
         let detailed = db.get_dns_query_rate_detailed(now - 60, now, 30).unwrap();
         assert_eq!(detailed.iter().map(|b| b.total).sum::<u64>(), 1);
     }
@@ -1148,9 +1146,6 @@ mod tests {
                 .unwrap(),
             vec![("example.com".to_string(), 3)]
         );
-
-        let query_rate = db.get_dns_query_rate(since_secs).unwrap();
-        assert_eq!(query_rate.iter().map(|(_, n)| n).sum::<u64>(), 4);
 
         // The lines are stamped up to 120 s past the bucket start, possibly after now.
         let detailed_rates = db
