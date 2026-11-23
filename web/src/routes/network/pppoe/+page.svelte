@@ -30,6 +30,7 @@ import { errorMessage } from "$lib/utils";
 	import PppoeConnectionTab from "./components/PppoeConnectionTab.svelte";
 	import PppoeTimersTab from "./components/PppoeTimersTab.svelte";
 	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 	import PageHeader from "$lib/components/PageHeader.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 
@@ -43,7 +44,6 @@ import { errorMessage } from "$lib/utils";
 	let status = $state<PppoeStatusResponse | null>(null);
 	let config = $state<PppoeConfig | null>(null);
 	let loading = $state(true);
-	let saving = $state(false);
 	let reconnecting = $state(false);
 	let disconnecting = $state(false);
 	let availableInterfaces = $state<NetworkInterfaceInfo[]>([]);
@@ -52,9 +52,9 @@ import { errorMessage } from "$lib/utils";
 	// Derived list of selectable interfaces ensuring currently selected iface is present
 	let interfaceOptions = $derived.by(() => {
 		const list = [...availableInterfaces];
-		if (formWanIface && !list.some((i) => i.name === formWanIface)) {
+		if (form.wanIface && !list.some((i) => i.name === form.wanIface)) {
 			list.unshift({
-				name: formWanIface,
+				name: form.wanIface,
 				mac: null,
 				is_physical: false,
 				is_up: true,
@@ -66,91 +66,82 @@ import { errorMessage } from "$lib/utils";
 		return list;
 	});
 
-	// Editable form fields
-	let formEnabled = $state(false);
-	let formWanIface = $state("eth1");
-	let formUsername = $state("");
-	let formPassword = $state("");
-	let formAuth = $state<PppoeAuthMethod>("chap_md5");
-	let formServiceName = $state("");
-	let formAcName = $state("");
-	let formMru = $state(1492);
-	let formEchoInterval = $state(20);
-	let formEchoMaxFailures = $state(5);
-	let formReconnectDelay = $state(10);
-	let formSendPadt = $state(true);
-	let formPadiRetries = $state(5);
-	let formPadiTimeout = $state(3);
+	/** The editable fields, as the form shows them (empty strings for unset names). */
+	interface PppoeForm {
+		enabled: boolean;
+		wanIface: string;
+		username: string;
+		password: string;
+		auth: PppoeAuthMethod;
+		serviceName: string;
+		acName: string;
+		mru: number;
+		echoInterval: number;
+		echoMaxFailures: number;
+		reconnectDelay: number;
+		sendPadt: boolean;
+		padiRetries: number;
+		padiTimeout: number;
+		probeEnabled: boolean;
+		probeTargetIp: string;
+		probeSenderIp: string;
+		probeIface: string;
+		probeTimeoutMs: number;
+		probePollIntervalSecs: number;
+		probeMaxWaitSecs: number;
+	}
 
-	// Terminal ONT Probe form fields
-	let formProbeEnabled = $state(false);
-	let formProbeTargetIp = $state("192.168.1.1");
-	let formProbeSenderIp = $state("");
-	let formProbeIface = $state("");
-	let formProbeTimeoutMs = $state(1000);
-	let formProbePollIntervalSecs = $state(2);
-	let formProbeMaxWaitSecs = $state(10);
-
-	// Dirty tracking
-	let isDirty = $derived.by(() => {
-		if (!config) return false;
-		if (formEnabled !== config.enabled) return true;
-		const defaultWan = availableInterfaces[0]?.name || "eth1";
-		if (formWanIface !== (config.wan_iface || defaultWan)) return true;
-		if (formUsername !== config.username) return true;
-		if (formPassword !== config.password) return true;
-
-		const cfgAuth = String(config.auth || "chap_md5").toLowerCase();
-		const normCfgAuth = cfgAuth === "chapmd5" ? "chap_md5" : cfgAuth;
-		if (formAuth !== normCfgAuth) return true;
-
-		if (formServiceName !== (config.service_name ?? "")) return true;
-		if (formAcName !== (config.ac_name ?? "")) return true;
-		if (Number(formMru) !== config.mru) return true;
-		if (Number(formEchoInterval) !== config.lcp_echo_interval_secs) return true;
-		if (Number(formEchoMaxFailures) !== config.lcp_echo_max_failures) return true;
-		if (Number(formReconnectDelay) !== config.reconnect_delay_secs) return true;
-		if (formSendPadt !== config.send_padt_on_shutdown) return true;
-		if (Number(formPadiRetries) !== config.discovery_padi_retries) return true;
-		if (Number(formPadiTimeout) !== config.discovery_padi_timeout_secs) return true;
-
-		const tp = config.terminal_probe;
-		if (formProbeEnabled !== (tp?.enabled ?? false)) return true;
-		if (formProbeTargetIp !== (tp?.target_ip ?? "192.168.1.1")) return true;
-		if (formProbeSenderIp !== (tp?.sender_ip ?? "")) return true;
-		if (formProbeIface !== (tp?.iface ?? "")) return true;
-		if (Number(formProbeTimeoutMs) !== (tp?.timeout_ms ?? 1000)) return true;
-		if (Number(formProbePollIntervalSecs) !== (tp?.poll_interval_secs ?? 2)) return true;
-		if (Number(formProbeMaxWaitSecs) !== (tp?.max_wait_secs ?? 10)) return true;
-
-		return false;
+	const pp = new Draft<PppoeForm>("the PPPoE configuration", {
+		enabled: false,
+		wanIface: "eth1",
+		username: "",
+		password: "",
+		auth: "chap_md5",
+		serviceName: "",
+		acName: "",
+		mru: 1492,
+		echoInterval: 20,
+		echoMaxFailures: 5,
+		reconnectDelay: 10,
+		sendPadt: true,
+		padiRetries: 5,
+		padiTimeout: 3,
+		probeEnabled: false,
+		probeTargetIp: "192.168.1.1",
+		probeSenderIp: "",
+		probeIface: "",
+		probeTimeoutMs: 1000,
+		probePollIntervalSecs: 2,
+		probeMaxWaitSecs: 10,
 	});
+	const form = $derived(pp.form);
 
-	function syncFormFromConfig(c: PppoeConfig) {
-		formEnabled = c.enabled;
-		formWanIface = c.wan_iface || availableInterfaces[0]?.name || "eth1";
-		formUsername = c.username;
-		formPassword = c.password;
+	function toForm(c: PppoeConfig): PppoeForm {
 		const rawAuth = String(c.auth || "chap_md5").toLowerCase();
-		formAuth = (rawAuth === "chapmd5" ? "chap_md5" : rawAuth) as PppoeAuthMethod;
-		formServiceName = c.service_name ?? "";
-		formAcName = c.ac_name ?? "";
-		formMru = c.mru;
-		formEchoInterval = c.lcp_echo_interval_secs;
-		formEchoMaxFailures = c.lcp_echo_max_failures;
-		formReconnectDelay = c.reconnect_delay_secs;
-		formSendPadt = c.send_padt_on_shutdown;
-		formPadiRetries = c.discovery_padi_retries;
-		formPadiTimeout = c.discovery_padi_timeout_secs;
-
 		const tp = c.terminal_probe;
-		formProbeEnabled = tp?.enabled ?? false;
-		formProbeTargetIp = tp?.target_ip ?? "192.168.1.1";
-		formProbeSenderIp = tp?.sender_ip ?? "";
-		formProbeIface = tp?.iface ?? "";
-		formProbeTimeoutMs = tp?.timeout_ms ?? 1000;
-		formProbePollIntervalSecs = tp?.poll_interval_secs ?? 2;
-		formProbeMaxWaitSecs = tp?.max_wait_secs ?? 10;
+		return {
+			enabled: c.enabled,
+			wanIface: c.wan_iface || availableInterfaces[0]?.name || "eth1",
+			username: c.username,
+			password: c.password,
+			auth: (rawAuth === "chapmd5" ? "chap_md5" : rawAuth) as PppoeAuthMethod,
+			serviceName: c.service_name ?? "",
+			acName: c.ac_name ?? "",
+			mru: c.mru,
+			echoInterval: c.lcp_echo_interval_secs,
+			echoMaxFailures: c.lcp_echo_max_failures,
+			reconnectDelay: c.reconnect_delay_secs,
+			sendPadt: c.send_padt_on_shutdown,
+			padiRetries: c.discovery_padi_retries,
+			padiTimeout: c.discovery_padi_timeout_secs,
+			probeEnabled: tp?.enabled ?? false,
+			probeTargetIp: tp?.target_ip ?? "192.168.1.1",
+			probeSenderIp: tp?.sender_ip ?? "",
+			probeIface: tp?.iface ?? "",
+			probeTimeoutMs: tp?.timeout_ms ?? 1000,
+			probePollIntervalSecs: tp?.poll_interval_secs ?? 2,
+			probeMaxWaitSecs: tp?.max_wait_secs ?? 10,
+		};
 	}
 
 	// Status is polled; the config (and its form re-sync) refreshes at most this often.
@@ -174,12 +165,8 @@ import { errorMessage } from "$lib/utils";
 
 			if (c) {
 				configLoadedAt = Date.now();
-				if (!config || !isDirty) {
-					config = c;
-					syncFormFromConfig(c);
-				} else {
-					config = c;
-				}
+				config = c;
+				pp.load(toForm(c));
 			}
 		} catch {
 			if (!silent) toast.error("Failed to load PPPoE configuration");
@@ -188,72 +175,61 @@ import { errorMessage } from "$lib/utils";
 		}
 	}
 
-	function handleDiscard() {
-		if (config) {
-			syncFormFromConfig(config);
-			toast.info("Changes reverted to active configuration");
-		}
-	}
-
 	// An empty field takes the default; anything typed is sent as is, so the daemon refuses a
 	// value it cannot run on (with its reason) instead of the form swapping it silently.
 	const num = (value: unknown, fallback: number): number =>
 		value === null || value === undefined || value === "" ? fallback : Number(value);
 
-	async function handleSave() {
-		if (!isDirty) return;
+	/** Save hook of the bar: sends the form, then reloads it from the daemon. */
+	async function save(f: PppoeForm): Promise<PppoeForm | void> {
 		// 0 turns the LCP keepalive off in the daemon; that stays a config-file-only choice.
-		if (num(formEchoInterval, 20) < 1 || num(formEchoMaxFailures, 5) < 1) {
+		if (num(f.echoInterval, 20) < 1 || num(f.echoMaxFailures, 5) < 1) {
 			toast.error(
 				"LCP echo interval and max failures must be at least 1 (0 = off is set in the config file)",
 			);
 			return;
 		}
-		saving = true;
-		try {
-			const payload: PppoeConfig = {
-				enabled: formEnabled,
-				wan_iface: formWanIface.trim(),
-				username: formUsername.trim(),
-				password: formPassword,
-				service_name: formServiceName.trim() ? formServiceName.trim() : null,
-				ac_name: formAcName.trim() ? formAcName.trim() : null,
-				auth: formAuth,
-				mru: num(formMru, 1492),
-				lcp_echo_interval_secs: num(formEchoInterval, 20),
-				lcp_echo_max_failures: num(formEchoMaxFailures, 5),
-				reconnect_delay_secs: num(formReconnectDelay, 10),
-				send_padt_on_shutdown: formSendPadt,
-				discovery_padi_retries: num(formPadiRetries, 5),
-				discovery_padi_timeout_secs: num(formPadiTimeout, 3),
-				terminal_probe: {
-					enabled: formProbeEnabled,
-					target_ip: formProbeTargetIp.trim() || "192.168.1.1",
-					sender_ip: formProbeSenderIp.trim() ? formProbeSenderIp.trim() : null,
-					iface: formProbeIface.trim() ? formProbeIface.trim() : null,
-					timeout_ms: num(formProbeTimeoutMs, 1000),
-					poll_interval_secs: num(formProbePollIntervalSecs, 2),
-					max_wait_secs: num(formProbeMaxWaitSecs, 10),
-				},
-				nftables: config?.nftables ?? {
-					enabled: true,
-					table_name: "lanforge_pppoe",
-					flow_offload: true,
-					mss_clamping: true,
-					bypass_dns: true,
-					bypass_vowifi: true,
-					masquerade: true,
-				},
-			};
+		const payload: PppoeConfig = {
+			enabled: f.enabled,
+			wan_iface: f.wanIface.trim(),
+			username: f.username.trim(),
+			password: f.password,
+			service_name: f.serviceName.trim() ? f.serviceName.trim() : null,
+			ac_name: f.acName.trim() ? f.acName.trim() : null,
+			auth: f.auth,
+			mru: num(f.mru, 1492),
+			lcp_echo_interval_secs: num(f.echoInterval, 20),
+			lcp_echo_max_failures: num(f.echoMaxFailures, 5),
+			reconnect_delay_secs: num(f.reconnectDelay, 10),
+			send_padt_on_shutdown: f.sendPadt,
+			discovery_padi_retries: num(f.padiRetries, 5),
+			discovery_padi_timeout_secs: num(f.padiTimeout, 3),
+			terminal_probe: {
+				enabled: f.probeEnabled,
+				target_ip: f.probeTargetIp.trim() || "192.168.1.1",
+				sender_ip: f.probeSenderIp.trim() ? f.probeSenderIp.trim() : null,
+				iface: f.probeIface.trim() ? f.probeIface.trim() : null,
+				timeout_ms: num(f.probeTimeoutMs, 1000),
+				poll_interval_secs: num(f.probePollIntervalSecs, 2),
+				max_wait_secs: num(f.probeMaxWaitSecs, 10),
+			},
+			nftables: config?.nftables ?? {
+				enabled: true,
+				table_name: "lanforge_pppoe",
+				flow_offload: true,
+				mss_clamping: true,
+				bypass_dns: true,
+				bypass_vowifi: true,
+				masquerade: true,
+			},
+		};
 
-			await pppoeUpdateConfig(payload);
-			toast.success("PPPoE configuration saved and reloaded");
-			await loadAll(true);
-		} catch (err) {
-			toast.error(errorMessage(err, "Failed to save PPPoE configuration"));
-		} finally {
-			saving = false;
-		}
+		await pppoeUpdateConfig(payload);
+		toast.success("PPPoE configuration saved and reloaded");
+		const c = await pppoeConfig();
+		configLoadedAt = Date.now();
+		config = c;
+		return toForm(c);
 	}
 
 	async function handleConnectOrReconnect() {
@@ -417,9 +393,9 @@ import { errorMessage } from "$lib/utils";
 	<PppoeStatsCards
 		{status}
 		{config}
-		{formWanIface}
-		{formAuth}
-		{formServiceName}
+		formWanIface={form.wanIface}
+		formAuth={form.auth}
+		formServiceName={form.serviceName}
 	/>
 
 	{#if !canEdit}
@@ -436,47 +412,45 @@ import { errorMessage } from "$lib/utils";
 
 		<Tabs.Content value="connection">
 			<PppoeConnectionTab
-				bind:formEnabled
-				bind:formWanIface
-				bind:formAuth
-				bind:formUsername
-				bind:formPassword
-				bind:formServiceName
-				bind:formAcName
+				bind:formEnabled={pp.form.enabled}
+				bind:formWanIface={pp.form.wanIface}
+				bind:formAuth={pp.form.auth}
+				bind:formUsername={pp.form.username}
+				bind:formPassword={pp.form.password}
+				bind:formServiceName={pp.form.serviceName}
+				bind:formAcName={pp.form.acName}
 				{interfaceOptions}
-				bind:formProbeEnabled
-				bind:formProbeTargetIp
-				bind:formProbeSenderIp
-				bind:formProbeIface
-				bind:formProbeTimeoutMs
-				bind:formProbePollIntervalSecs
-				bind:formProbeMaxWaitSecs
+				bind:formProbeEnabled={pp.form.probeEnabled}
+				bind:formProbeTargetIp={pp.form.probeTargetIp}
+				bind:formProbeSenderIp={pp.form.probeSenderIp}
+				bind:formProbeIface={pp.form.probeIface}
+				bind:formProbeTimeoutMs={pp.form.probeTimeoutMs}
+				bind:formProbePollIntervalSecs={pp.form.probePollIntervalSecs}
+				bind:formProbeMaxWaitSecs={pp.form.probeMaxWaitSecs}
 			/>
 		</Tabs.Content>
 
 		<Tabs.Content value="timers">
 			<PppoeTimersTab
-				bind:formMru
-				bind:formEchoInterval
-				bind:formEchoMaxFailures
-				bind:formReconnectDelay
-				bind:formSendPadt
-				bind:formPadiRetries
-				bind:formPadiTimeout
+				bind:formMru={pp.form.mru}
+				bind:formEchoInterval={pp.form.echoInterval}
+				bind:formEchoMaxFailures={pp.form.echoMaxFailures}
+				bind:formReconnectDelay={pp.form.reconnectDelay}
+				bind:formSendPadt={pp.form.sendPadt}
+				bind:formPadiRetries={pp.form.padiRetries}
+				bind:formPadiTimeout={pp.form.padiTimeout}
 			/>
 		</Tabs.Content>
 	</Tabs.Root>
 
 	<!-- Floating GPU-Accelerated Save/Discard Action Island -->
 	<FloatingSaveBar
-		show={isDirty}
+		draft={pp}
+		onSave={save}
 		title="Unsaved PPPoE Changes"
 		description="Configuration differs from active runtime parameters"
 		saveLabel="Save Configuration"
-		{saving}
 		disabled={loading}
-		onDiscard={handleDiscard}
-		onSave={handleSave}
 	/>
 	{/if}
 </div>

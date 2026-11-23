@@ -35,43 +35,62 @@ import { errorMessage } from "$lib/utils";
 	import RaStatsCards from "./components/RaStatsCards.svelte";
 	import RaStatusTab from "./components/RaStatusTab.svelte";
 	import RaConfigTab from "./components/RaConfigTab.svelte";
+	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 
 	const canEdit = $derived(auth.can("config_write"));
 
 	// Page state
 	let status = $state<RaStatusResponse | null>(null);
-	let config = $state<RaServerConfig | null>(null);
 	let loading = $state(true);
-	let saving = $state(false);
 	let triggering = $state(false);
 	let availableInterfaces = $state<NetworkInterfaceInfo[]>([]);
 	let activeTab = $state("status");
 
-	// Editable form fields
-	let formEnabled = $state(true);
-	let formIface = $state("");
-	let formManaged = $state(false);
-	let formOtherConfig = $state(false);
-	let formDeprecateOnRenumber = $state(true);
-	let formHopLimit = $state(64);
-	let formPriority = $state<RouterPriority>("medium");
-	let formMaxInterval = $state(200);
-	let formMinInterval = $state<number | null>(null);
-	let formLifetime = $state<number | null>(null);
-	let formReachableTime = $state(0);
-	let formRetransTimer = $state(0);
-	let formMtu = $state<number | null>(null);
+	/** The editable fields as the form shows them: RDNSS/DNSSL flattened to one list each. */
+	interface RaForm {
+		enabled: boolean;
+		iface: string;
+		managed: boolean;
+		otherConfig: boolean;
+		deprecateOnRenumber: boolean;
+		hopLimit: number;
+		priority: RouterPriority;
+		maxInterval: number;
+		minInterval: number | null;
+		lifetime: number | null;
+		reachableTime: number;
+		retransTimer: number;
+		mtu: number | null;
+		prefixes: RaPrefix[];
+		rdnss: string[];
+		dnssl: string[];
+	}
 
-	// Editable arrays
-	let formPrefixes = $state<RaPrefix[]>([]);
-	let formRdnss = $state<string[]>([]);
-	let formDnssl = $state<string[]>([]);
+	const ra = new Draft<RaForm>("the Router Advertisement configuration", {
+		enabled: true,
+		iface: "",
+		managed: false,
+		otherConfig: false,
+		deprecateOnRenumber: true,
+		hopLimit: 64,
+		priority: "medium",
+		maxInterval: 200,
+		minInterval: null,
+		lifetime: null,
+		reachableTime: 0,
+		retransTimer: 0,
+		mtu: null,
+		prefixes: [],
+		rdnss: [],
+		dnssl: [],
+	});
 
 	let interfaceOptions = $derived.by(() => {
 		const list = [...availableInterfaces];
-		if (formIface && !list.some((i) => i.name === formIface)) {
+		if (ra.form.iface && !list.some((i) => i.name === ra.form.iface)) {
 			list.unshift({
-				name: formIface,
+				name: ra.form.iface,
 				mac: null,
 				is_physical: false,
 				is_up: true,
@@ -83,70 +102,28 @@ import { errorMessage } from "$lib/utils";
 		return list;
 	});
 
-	let isDirty = $derived.by(() => {
-		if (!config) return false;
-		if (formEnabled !== config.enabled) return true;
-		if (formIface !== (config.iface ?? "")) return true;
-		if (formManaged !== config.managed) return true;
-		if (formOtherConfig !== config.other_config) return true;
-		if (formDeprecateOnRenumber !== (config.deprecate_on_renumber ?? true)) return true;
-		if (formHopLimit !== config.hop_limit) return true;
-		if (formPriority !== config.priority) return true;
-		if (formMaxInterval !== config.max_interval_secs) return true;
-		if (formMinInterval !== (config.min_interval_secs ?? null)) return true;
-		if (formLifetime !== (config.lifetime_secs ?? null)) return true;
-		if (formReachableTime !== config.reachable_time_ms) return true;
-		if (formRetransTimer !== config.retrans_timer_ms) return true;
-		if (formMtu !== (config.mtu ?? null)) return true;
+	/** Lists without repeats, in order: the daemon may hold one entry per lifetime group. */
+	const unique = (items: string[]) => [...new Set(items)];
 
-		if (JSON.stringify(formPrefixes) !== JSON.stringify(config.prefixes || [])) return true;
-
-		const cfgRdnss = (config.rdnss || []).flatMap((r) => r.servers || []);
-		if (formRdnss.length !== cfgRdnss.length) return true;
-		for (let i = 0; i < formRdnss.length; i++) {
-			if (formRdnss[i] !== cfgRdnss[i]) return true;
-		}
-
-		const cfgDnssl = (config.dnssl || []).flatMap((d) => d.domains || []);
-		if (formDnssl.length !== cfgDnssl.length) return true;
-		for (let i = 0; i < formDnssl.length; i++) {
-			if (formDnssl[i] !== cfgDnssl[i]) return true;
-		}
-
-		return false;
-	});
-
-	function syncFormFromConfig(c: RaServerConfig) {
-		formEnabled = c.enabled;
-		formIface = c.iface ?? "";
-		formManaged = c.managed;
-		formOtherConfig = c.other_config;
-		formDeprecateOnRenumber = c.deprecate_on_renumber ?? true;
-		formHopLimit = c.hop_limit;
-		formPriority = c.priority;
-		formMaxInterval = c.max_interval_secs;
-		formMinInterval = c.min_interval_secs ?? null;
-		formLifetime = c.lifetime_secs ?? null;
-		formReachableTime = c.reachable_time_ms;
-		formRetransTimer = c.retrans_timer_ms;
-		formMtu = c.mtu ?? null;
-		formPrefixes = JSON.parse(JSON.stringify(c.prefixes || []));
-
-		const rdnssList: string[] = [];
-		for (const r of c.rdnss || []) {
-			for (const addr of r.servers || []) {
-				if (!rdnssList.includes(addr)) rdnssList.push(addr);
-			}
-		}
-		formRdnss = rdnssList;
-
-		const dnsslList: string[] = [];
-		for (const d of c.dnssl || []) {
-			for (const dom of d.domains || []) {
-				if (!dnsslList.includes(dom)) dnsslList.push(dom);
-			}
-		}
-		formDnssl = dnsslList;
+	function toForm(c: RaServerConfig): RaForm {
+		return {
+			enabled: c.enabled,
+			iface: c.iface ?? "",
+			managed: c.managed,
+			otherConfig: c.other_config,
+			deprecateOnRenumber: c.deprecate_on_renumber ?? true,
+			hopLimit: c.hop_limit,
+			priority: c.priority,
+			maxInterval: c.max_interval_secs,
+			minInterval: c.min_interval_secs ?? null,
+			lifetime: c.lifetime_secs ?? null,
+			reachableTime: c.reachable_time_ms,
+			retransTimer: c.retrans_timer_ms,
+			mtu: c.mtu ?? null,
+			prefixes: c.prefixes || [],
+			rdnss: unique((c.rdnss || []).flatMap((r) => r.servers || [])),
+			dnssl: unique((c.dnssl || []).flatMap((d) => d.domains || [])),
+		};
 	}
 
 	// Status is polled; the config (and its form re-sync) refreshes at most this often.
@@ -169,12 +146,7 @@ import { errorMessage } from "$lib/utils";
 			}
 			if (c) {
 				configLoadedAt = Date.now();
-				if (!config || !isDirty) {
-					config = c;
-					syncFormFromConfig(c);
-				} else {
-					config = c;
-				}
+				ra.load(toForm(c));
 			}
 		} catch (err) {
 			console.error("Failed to load RA data:", err);
@@ -184,43 +156,38 @@ import { errorMessage } from "$lib/utils";
 		}
 	}
 
-	async function handleSaveConfig() {
-		if (!isDirty) return;
-		saving = true;
-		try {
-			const rdnssObj: RdnssConfig[] =
-				formRdnss.length > 0 ? [{ servers: formRdnss, lifetime: null }] : [];
-			const dnsslObj: DnsslConfig[] =
-				formDnssl.length > 0 ? [{ domains: formDnssl, lifetime: null }] : [];
+	/** Save hook of the bar: sends the form, then reloads it from the daemon. */
+	async function save(f: RaForm): Promise<RaForm> {
+		const rdnssObj: RdnssConfig[] =
+			f.rdnss.length > 0 ? [{ servers: f.rdnss, lifetime: null }] : [];
+		const dnsslObj: DnsslConfig[] =
+			f.dnssl.length > 0 ? [{ domains: f.dnssl, lifetime: null }] : [];
 
-			const payload: RaServerConfig = {
-				enabled: formEnabled,
-				iface: formIface.trim() || null,
-				managed: formManaged,
-				other_config: formOtherConfig,
-				deprecate_on_renumber: formDeprecateOnRenumber,
-				// 0 is a legal value (RFC 4861: unspecified); only an empty field takes the default.
-				hop_limit: Number.isFinite(formHopLimit) ? formHopLimit : 64,
-				priority: formPriority,
-				max_interval_secs: Number(formMaxInterval) || 200,
-				min_interval_secs: formMinInterval ?? null,
-				lifetime_secs: formLifetime ?? null,
-				reachable_time_ms: Number(formReachableTime) || 0,
-				retrans_timer_ms: Number(formRetransTimer) || 0,
-				mtu: formMtu ?? null,
-				prefixes: formPrefixes,
-				rdnss: rdnssObj,
-				dnssl: dnsslObj,
-			};
+		const payload: RaServerConfig = {
+			enabled: f.enabled,
+			iface: f.iface.trim() || null,
+			managed: f.managed,
+			other_config: f.otherConfig,
+			deprecate_on_renumber: f.deprecateOnRenumber,
+			// 0 is a legal value (RFC 4861: unspecified); only an empty field takes the default.
+			hop_limit: Number.isFinite(f.hopLimit) ? f.hopLimit : 64,
+			priority: f.priority,
+			max_interval_secs: Number(f.maxInterval) || 200,
+			min_interval_secs: f.minInterval ?? null,
+			lifetime_secs: f.lifetime ?? null,
+			reachable_time_ms: Number(f.reachableTime) || 0,
+			retrans_timer_ms: Number(f.retransTimer) || 0,
+			mtu: f.mtu ?? null,
+			prefixes: f.prefixes,
+			rdnss: rdnssObj,
+			dnssl: dnsslObj,
+		};
 
-			await raUpdateConfig(payload);
-			toast.success("Router Advertisement configuration saved!");
-			await loadAll(true);
-		} catch (err) {
-			toast.error(errorMessage(err, "Failed to update RA configuration"));
-		} finally {
-			saving = false;
-		}
+		await raUpdateConfig(payload);
+		toast.success("Router Advertisement configuration saved!");
+		const c = await raConfig();
+		configLoadedAt = Date.now();
+		return toForm(c);
 	}
 
 	async function handleTriggerBurst() {
@@ -233,13 +200,6 @@ import { errorMessage } from "$lib/utils";
 			toast.error(errorMessage(err, "Failed to trigger RA burst"));
 		} finally {
 			triggering = false;
-		}
-	}
-
-	function handleDiscard() {
-		if (config) {
-			syncFormFromConfig(config);
-			toast.info("Unsaved configuration changes reverted");
 		}
 	}
 
@@ -341,7 +301,7 @@ import { errorMessage } from "$lib/utils";
 					<Tabs.Trigger value="config" class="flex items-center gap-2">
 						<SlidersIcon class="size-4" />
 						Configuration
-						{#if isDirty}
+						{#if ra.dirty}
 							<span class="size-2 rounded-full bg-warning animate-pulse"></span>
 						{/if}
 					</Tabs.Trigger>
@@ -357,29 +317,33 @@ import { errorMessage } from "$lib/utils";
 			<Tabs.Content value="config">
 				<fieldset disabled={!canEdit} class="contents">
 				<RaConfigTab
-					bind:formEnabled
-					bind:formIface
-					bind:formManaged
-					bind:formOtherConfig
-					bind:formDeprecateOnRenumber
-					bind:formHopLimit
-					bind:formPriority
-					bind:formMaxInterval
-					bind:formMinInterval
-					bind:formLifetime
-					bind:formReachableTime
-					bind:formRetransTimer
-					bind:formMtu
-					bind:formPrefixes
-					bind:formRdnss
-					bind:formDnssl
+					bind:formEnabled={ra.form.enabled}
+					bind:formIface={ra.form.iface}
+					bind:formManaged={ra.form.managed}
+					bind:formOtherConfig={ra.form.otherConfig}
+					bind:formDeprecateOnRenumber={ra.form.deprecateOnRenumber}
+					bind:formHopLimit={ra.form.hopLimit}
+					bind:formPriority={ra.form.priority}
+					bind:formMaxInterval={ra.form.maxInterval}
+					bind:formMinInterval={ra.form.minInterval}
+					bind:formLifetime={ra.form.lifetime}
+					bind:formReachableTime={ra.form.reachableTime}
+					bind:formRetransTimer={ra.form.retransTimer}
+					bind:formMtu={ra.form.mtu}
+					bind:formPrefixes={ra.form.prefixes}
+					bind:formRdnss={ra.form.rdnss}
+					bind:formDnssl={ra.form.dnssl}
 					{interfaceOptions}
-					{isDirty}
-					{saving}
-					onSave={handleSaveConfig}
-					onDiscard={handleDiscard}
 				/>
 				</fieldset>
+				<FloatingSaveBar
+					draft={ra}
+					onSave={save}
+					title="Unsaved RA Changes"
+					description="Configuration differs from active runtime parameters"
+					saveLabel="Save Configuration"
+					savingLabel="Applying..."
+				/>
 			</Tabs.Content>
 		</Tabs.Root>
 	{/if}

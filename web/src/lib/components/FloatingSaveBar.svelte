@@ -1,17 +1,22 @@
-<script lang="ts">
+<script lang="ts" generics="T extends object">
 	import { fly } from "svelte/transition";
 	import { cubicOut } from "svelte/easing";
 	import { Portal } from "bits-ui";
+	import { toast } from "svelte-sonner";
 	import { Button } from "$lib/components/ui/button";
+	import type { Draft } from "$lib/utils/draft.svelte";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
 	import SaveIcon from "@lucide/svelte/icons/save";
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-	import type { Component, Snippet } from "svelte";
+	import type { Component } from "svelte";
 
 	interface Props {
-		show: boolean;
-		count?: number;
-		saving?: boolean;
+		/** The page's settings: the bar shows while it differs from what was loaded. */
+		draft: Draft<T>;
+		/** Applies the form (see `Draft.save`); resolve to the reloaded form to re-sync. */
+		onSave: (form: T) => Promise<T | void>;
+		/** Hides the bar while the page shows its own dialog for the change. */
+		hidden?: boolean;
 		disabled?: boolean;
 		title?: string;
 		description?: string;
@@ -19,15 +24,12 @@
 		savingLabel?: string;
 		discardLabel?: string;
 		saveIcon?: Component<Record<string, unknown>>;
-		onDiscard: () => void;
-		onSave: () => void;
-		customActions?: Snippet;
 	}
 
 	let {
-		show,
-		count = 0,
-		saving = false,
+		draft,
+		onSave,
+		hidden = false,
 		disabled = false,
 		title = "",
 		description = "Review and apply to commit new parameters to the daemon",
@@ -35,20 +37,19 @@
 		savingLabel = "Saving...",
 		discardLabel = "Discard",
 		saveIcon: CustomSaveIcon,
-		onDiscard,
-		onSave,
-		customActions,
 	}: Props = $props();
 
 	const displayTitle = $derived(
-		title ||
-		(count > 0
-			? `${count} unsaved change${count === 1 ? "" : "s"}`
-			: "Unsaved Changes")
+		title || `${draft.changes} unsaved change${draft.changes === 1 ? "" : "s"}`
 	);
+
+	function discard() {
+		draft.discard();
+		toast.info("Changes discarded");
+	}
 </script>
 
-{#if show}
+{#if draft.dirty && !hidden}
 	<Portal>
 		<div
 			transition:fly={{ y: 24, duration: 220, easing: cubicOut }}
@@ -71,42 +72,38 @@
 				</div>
 			</div>
 
-			{#if customActions}
-				{@render customActions()}
-			{:else}
-				<div class="flex items-center gap-2 shrink-0">
-					<Button
-						variant="outline"
-						size="sm"
-						onclick={onDiscard}
-						disabled={saving || disabled}
-						class="h-8 text-xs transition-transform duration-150 active:scale-95 transform-gpu cursor-pointer"
-					>
-						<RotateCcwIcon class="size-3.5" data-icon="inline-start" />
-						{discardLabel}
-					</Button>
+			<div class="flex items-center gap-2 shrink-0">
+				<Button
+					variant="outline"
+					size="sm"
+					onclick={discard}
+					disabled={draft.saving || disabled}
+					class="h-8 text-xs transition-transform duration-150 active:scale-95 transform-gpu cursor-pointer"
+				>
+					<RotateCcwIcon class="size-3.5" data-icon="inline-start" />
+					{discardLabel}
+				</Button>
 
-					<Button
-						variant="default"
-						size="sm"
-						onclick={onSave}
-						disabled={saving || disabled}
-						class="h-8 text-xs transition-all duration-150 active:scale-95 transform-gpu cursor-pointer"
-					>
-						{#if saving}
-							<RefreshCwIcon class="animate-spin size-3.5" data-icon="inline-start" />
-							{savingLabel}
+				<Button
+					variant="default"
+					size="sm"
+					onclick={() => draft.save(onSave)}
+					disabled={draft.saving || disabled}
+					class="h-8 text-xs transition-all duration-150 active:scale-95 transform-gpu cursor-pointer"
+				>
+					{#if draft.saving}
+						<RefreshCwIcon class="animate-spin size-3.5" data-icon="inline-start" />
+						{savingLabel}
+					{:else}
+						{#if CustomSaveIcon}
+							<CustomSaveIcon class="size-3.5" data-icon="inline-start" />
 						{:else}
-							{#if CustomSaveIcon}
-								<CustomSaveIcon class="size-3.5" data-icon="inline-start" />
-							{:else}
-								<SaveIcon class="size-3.5" data-icon="inline-start" />
-							{/if}
-							{saveLabel}
+							<SaveIcon class="size-3.5" data-icon="inline-start" />
 						{/if}
-					</Button>
-				</div>
-			{/if}
+						{saveLabel}
+					{/if}
+				</Button>
+			</div>
 		</div>
 	</Portal>
 {/if}
