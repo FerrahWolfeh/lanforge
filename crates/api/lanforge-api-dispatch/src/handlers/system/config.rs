@@ -5,6 +5,7 @@ use lanforge_api::api::{
 };
 use lanforge_api::config_file::{NamedUpstream, SectionSet};
 use lanforge_core::context::ConfigPatch;
+use lanforge_types::device::Origin;
 use lanforge_types::network::dns::AdblockUrlEntry;
 use lanforge_types::network::dns::adblock::rules_file::RulesFile;
 use lanforge_types::network::dns::adblock::{AdblockRuleAction, AdblockRuleEntry};
@@ -37,9 +38,13 @@ fn import_result(
 
 impl ClientContext {
     pub async fn handle_system_config_export(&self) -> Response {
-        // 1. Hosts
+        // 1. Hosts: the static ones. The router itself is listed among the hosts but is never
+        // one (importing it is refused).
         let hosts = if let Response::Hosts(res) = self.handle_hosts().await {
             res.hosts
+                .into_iter()
+                .filter(|h| h.origin != Origin::System)
+                .collect()
         } else {
             Vec::new()
         };

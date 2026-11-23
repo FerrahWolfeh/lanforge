@@ -262,9 +262,11 @@ impl ClientContext {
     /// sets their DNS log settings on the devices.
     pub(crate) fn import_hosts(
         &self,
-        hosts: Vec<HostConfigEntry>,
+        mut hosts: Vec<HostConfigEntry>,
         replace: bool,
     ) -> Result<usize, ChangeError> {
+        // Exports made before the router was left out list it: it is not a static host.
+        hosts.retain(|h| h.origin != Origin::System);
         let count = hosts.len();
         let devices: Vec<_> = hosts.iter().map(|h| self.ctx.get_device(&h.mac)).collect();
         let wanted: Vec<StaticHost> = hosts
