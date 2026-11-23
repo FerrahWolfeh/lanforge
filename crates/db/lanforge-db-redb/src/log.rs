@@ -994,6 +994,7 @@ impl LogStore for RedbDatabase {
     fn get_dns_query_rate_detailed(
         &self,
         since_secs: u64,
+        now_secs: u64,
         bucket_secs: u64,
     ) -> Result<Vec<DnsQueryRateBucket>, DbError> {
         let read_txn = self
@@ -1009,7 +1010,7 @@ impl LogStore for RedbDatabase {
             let mut buckets: Vec<DnsQueryRateBucket> = Vec::new();
 
             for item in table_telemetry
-                .range(rounded_since..)
+                .range(rounded_since..=now_secs)
                 .map_err(|e| DbError::Backend(e.to_string()))?
             {
                 let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
@@ -1063,7 +1064,7 @@ impl LogStore for RedbDatabase {
         let bsize = if bucket_secs == 0 { 30 } else { bucket_secs };
         let mut buckets: HashMap<u64, DnsQueryRateBucket> = HashMap::new();
         for item in table
-            .range((since_secs, 0)..)
+            .range((since_secs, 0)..=(now_secs, u64::MAX))
             .map_err(|e| DbError::Backend(e.to_string()))?
         {
             let (k, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
@@ -1139,12 +1140,11 @@ impl LogStore for RedbDatabase {
         Ok(rows)
     }
 
-    fn get_dns_blocked_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError> {
-        let cutoff = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .saturating_sub(since_secs);
+    fn get_dns_blocked_query_rate(
+        &self,
+        since_secs: u64,
+        now_secs: u64,
+    ) -> Result<Vec<(u64, u64)>, DbError> {
         let txn = self
             .db
             .begin_read()
@@ -1155,9 +1155,8 @@ impl LogStore for RedbDatabase {
             Err(error) => return Err(DbError::Backend(error.to_string())),
         };
         table
-            .range((cutoff / 3600) * 3600..)
+            .range((since_secs / 3600) * 3600..=now_secs)
             .map_err(|e| DbError::Backend(e.to_string()))?
-            .take(168)
             .map(|row| {
                 let (key, value) = row.map_err(|e| DbError::Backend(e.to_string()))?;
                 let stats: HourlyDnsStats = decode(value.value())?;

@@ -2277,6 +2277,59 @@ async fn dns_views_leave_out_lines_from_the_future() {
     assert_eq!(dns.clients[0].total, 2);
 }
 
+/// The analytics timelines cover the last day and nothing else: not a line from three days ago
+/// (still in the hourly table, kept for a week) and not one stamped after now.
+#[tokio::test]
+async fn dns_analytics_timelines_cover_only_the_last_day() {
+    use QueryResult::Blocked;
+    let client = served_client().await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    query_line(&client, "192.168.1.63", None, "ads.example", Blocked, 2);
+    query_line_at(
+        &client,
+        "192.168.1.63",
+        None,
+        "ads.example",
+        Blocked,
+        5,
+        now - 3 * 86400,
+    );
+    query_line_at(
+        &client,
+        "192.168.1.63",
+        None,
+        "ads.example",
+        Blocked,
+        7,
+        now + 3 * 3600,
+    );
+    sleep(Duration::from_millis(50)).await;
+    // Analytics reads what the worker has written; write its batch now.
+    client
+        .ctx
+        .storage_handle()
+        .unwrap()
+        .flush_dns_log()
+        .await
+        .unwrap();
+
+    let Response::DnsAnalytics(analytics) = client.handle_dns_analytics(None, None).await else {
+        panic!("dns analytics");
+    };
+    assert_eq!(analytics.query_rate.iter().map(|b| b.count).sum::<u64>(), 2);
+    assert_eq!(
+        analytics
+            .blocked_query_rate
+            .iter()
+            .map(|b| b.count)
+            .sum::<u64>(),
+        2
+    );
+}
+
 /// The device DNS view counts every line of the device: by its MAC, by its LAN address and by
 /// its linked addresses; a line carrying another device's MAC is not the device's even from an
 /// address it holds. Repeats count as queries, blocked lines apart.

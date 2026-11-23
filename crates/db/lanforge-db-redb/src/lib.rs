@@ -982,7 +982,7 @@ mod tests {
         );
         let rate = db.get_dns_query_rate(now - 60).unwrap();
         assert_eq!(rate.iter().map(|(_, n)| n).sum::<u64>(), 1);
-        let detailed = db.get_dns_query_rate_detailed(now - 60, 30).unwrap();
+        let detailed = db.get_dns_query_rate_detailed(now - 60, now, 30).unwrap();
         assert_eq!(detailed.iter().map(|b| b.total).sum::<u64>(), 1);
     }
 
@@ -1152,7 +1152,10 @@ mod tests {
         let query_rate = db.get_dns_query_rate(since_secs).unwrap();
         assert_eq!(query_rate.iter().map(|(_, n)| n).sum::<u64>(), 4);
 
-        let detailed_rates = db.get_dns_query_rate_detailed(since_secs, 900).unwrap();
+        // The lines are stamped up to 120 s past the bucket start, possibly after now.
+        let detailed_rates = db
+            .get_dns_query_rate_detailed(since_secs, bucket_base + 900, 900)
+            .unwrap();
         assert_eq!(detailed_rates.len(), 1);
         assert_eq!(detailed_rates[0].total, 4);
         assert_eq!(detailed_rates[0].forwarded, 3);
