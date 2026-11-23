@@ -90,6 +90,13 @@ export class ApiError extends Error {
 	}
 }
 
+/**
+ * Every API call answers in well under a second. A connection that stalls (the WAN or the
+ * Tailscale path dropping mid-request, e.g. when a PPPoE change reconnects the session) would
+ * otherwise leave the request, and the page's "Saving..." state, pending forever.
+ */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 /** localStorage key of the session token; the client owns it, the auth store mirrors it. */
 export const TOKEN_KEY = 'lf_session';
 
@@ -235,11 +242,25 @@ async function requestCore<T>(
 		...extraHeaders
 	});
 
-	const res = await fetch(`/api/v1${path}`, {
-		method,
-		headers,
-		body: body !== undefined ? JSON.stringify(body) : undefined
-	});
+	let res: Response;
+	try {
+		res = await fetch(`/api/v1${path}`, {
+			method,
+			headers,
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+		});
+	} catch (err) {
+		if (err instanceof DOMException && err.name === 'TimeoutError') {
+			throw new ApiError(
+				0,
+				method === 'GET'
+					? 'No answer from the router'
+					: 'No answer from the router: the change may have been applied, check before retrying'
+			);
+		}
+		throw err;
+	}
 
 	if (res.status === 204) return undefined as T;
 
