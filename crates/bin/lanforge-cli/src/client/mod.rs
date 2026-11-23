@@ -1506,20 +1506,26 @@ impl LanforgeClient {
     ) -> Result<SimpleSuccess> {
         #[cfg(feature = "remote")]
         if self.remote.is_some() {
+            // Only the fields given: a `null` blocking address clears it.
+            let mut body = serde_json::Map::new();
+            if let Some(mode) = mode {
+                body.insert("blocking_mode".into(), serde_json::json!(mode));
+            }
+            if let Some(ip) = ipv4 {
+                body.insert("blocking_ip_v4".into(), serde_json::json!(ip));
+            }
+            if let Some(ip) = ipv6 {
+                body.insert("blocking_ip_v6".into(), serde_json::json!(ip));
+            }
+            if let Some(time) = refresh_time {
+                body.insert("refresh_time".into(), serde_json::json!(time));
+            }
             return self
-                .http_post(
-                    "/dns/adblock/config",
-                    &serde_json::json!({
-                        "blocking_mode": mode,
-                        "blocking_ip_v4": ipv4,
-                        "blocking_ip_v6": ipv6,
-                        "refresh_time": refresh_time,
-                    }),
-                )
+                .http_post("/dns/adblock/config", &serde_json::Value::Object(body))
                 .await;
         }
         let mut rpc = self.connect_rpc().await?;
-        rpc.dns_adblock_config_set(mode, ipv4, ipv6, refresh_time)
+        rpc.dns_adblock_config_set(mode, ipv4.map(Some), ipv6.map(Some), refresh_time)
             .await
             .map_err(|e| eyre!("{e}"))
     }
