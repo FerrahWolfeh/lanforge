@@ -516,13 +516,12 @@ pub trait LogStore: Send + Sync {
     /// Retrieves query counts by type.
     fn get_dns_query_types(&self) -> Result<Vec<(u16, u64)>, DbError>;
 
-    /// Retrieves query rate timeline.
-    fn get_dns_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError>;
-
-    /// Retrieves detailed query rate timeline with disposition breakdown.
+    /// Query rate timeline with disposition breakdown, from `since_secs` up to `now_secs` (unix
+    /// seconds): a line stamped after `now_secs` (the clock was set back) is left out.
     fn get_dns_query_rate_detailed(
         &self,
         since_secs: u64,
+        now_secs: u64,
         bucket_secs: u64,
     ) -> Result<Vec<DnsQueryRateBucket>, DbError>;
 
@@ -538,8 +537,12 @@ pub trait LogStore: Send + Sync {
     /// Retrieves top blocked clients by query count.
     fn get_dns_top_blocked_clients(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError>;
 
-    /// Retrieves blocked query rate timeline.
-    fn get_dns_blocked_query_rate(&self, since_secs: u64) -> Result<Vec<(u64, u64)>, DbError>;
+    /// Blocked queries per hour from the hour holding `since_secs` up to `now_secs` (unix seconds).
+    fn get_dns_blocked_query_rate(
+        &self,
+        since_secs: u64,
+        now_secs: u64,
+    ) -> Result<Vec<(u64, u64)>, DbError>;
 
     /// One client's activity in the query log from `since_secs` on, in `bucket_secs` buckets
     /// up to `now_secs`. `is_client(src_ip, src_mac)` says which lines are the client's.
@@ -601,14 +604,14 @@ pub trait LogStore: Send + Sync {
             .as_secs();
         let since_secs = now_secs.saturating_sub(86400);
         let detailed_rates = self
-            .get_dns_query_rate_detailed(since_secs, 900)
+            .get_dns_query_rate_detailed(since_secs, now_secs, 900)
             .unwrap_or_default();
         let top_clients = self.get_dns_top_clients(limit).unwrap_or_default();
         let protocol_stats = self.get_dns_protocol_stats().unwrap_or_default();
         let top_blocked_domains = self.get_dns_top_blocked_domains(limit).unwrap_or_default();
         let top_blocked_clients = self.get_dns_top_blocked_clients(limit).unwrap_or_default();
         let blocked_query_rate = self
-            .get_dns_blocked_query_rate(since_secs)
+            .get_dns_blocked_query_rate(since_secs, now_secs)
             .unwrap_or_default();
 
         Ok(DnsAnalyticsData {

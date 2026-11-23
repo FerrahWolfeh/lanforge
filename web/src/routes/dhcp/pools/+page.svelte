@@ -6,10 +6,10 @@
 	import { toast } from "svelte-sonner";
 	import { toastReconcileResult } from "../reconcile";
 	import HelpPopover from "$lib/components/HelpPopover.svelte";
+	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-	import SaveIcon from "@lucide/svelte/icons/save";
-	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
 	import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
 	import SlidersIcon from "@lucide/svelte/icons/sliders";
 
@@ -36,16 +36,20 @@
 	const canEdit = $derived(auth.can("config_write"));
 
 	let loading = $state(true);
-	let saving = $state(false);
 	let reconciling = $state(false);
 	let isRefreshing = $state(false);
 
 	let poolStats = $state<DhcpPoolsResponse>({ v4_pools: [], v6_pools: [] });
-	let v4Pools = $state<Dhcpv4PoolConfig[]>([]);
-	let v6Pools = $state<Dhcpv6PoolConfig[]>([]);
+	/** The configured scopes; edited through the dialogs, applied with the save bar. */
+	interface PoolsForm {
+		v4_pools: Dhcpv4PoolConfig[];
+		v6_pools: Dhcpv6PoolConfig[];
+	}
+	const d = new Draft<PoolsForm>("the DHCP scopes", { v4_pools: [], v6_pools: [] });
+	const v4Pools = $derived(d.form.v4_pools);
+	const v6Pools = $derived(d.form.v6_pools);
 	let activeUlaPrefix = $state<string | null>(null);
 	let activeGuaPrefix = $state<string | null>(null);
-	let pristinePoolsJson = $state("");
 
 	// Global Fallbacks from server options
 	let globalV4Router = $state("");
@@ -71,15 +75,6 @@
 	let v6Start = $state("");
 	let v6End = $state("");
 	let v6Addr = $state("");
-
-	const isDirty = $derived.by(() => {
-		if (loading) return false;
-		const currentStr = JSON.stringify({
-			v4_pools: v4Pools,
-			v6_pools: v6Pools,
-		});
-		return currentStr !== pristinePoolsJson;
-	});
 
 	// Derived metrics
 	const totalConfiguredCount = $derived(v4Pools.length + v6Pools.length);
@@ -109,15 +104,9 @@
 				poolStats = statsRes.value;
 			}
 			if (configRes.status === "fulfilled") {
-				v4Pools = JSON.parse(JSON.stringify(configRes.value.v4_pools));
-				v6Pools = JSON.parse(JSON.stringify(configRes.value.v6_pools));
+				d.load({ v4_pools: configRes.value.v4_pools, v6_pools: configRes.value.v6_pools });
 				activeUlaPrefix = configRes.value.active_ula_prefix ?? null;
 				activeGuaPrefix = configRes.value.active_gua_prefix ?? null;
-
-				pristinePoolsJson = JSON.stringify({
-					v4_pools: v4Pools,
-					v6_pools: v6Pools,
-				});
 			}
 			if (optsRes.status === "fulfilled") {
 				globalV4Router = optsRes.value.v4?.router ?? "";
@@ -134,26 +123,13 @@
 
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-	async function saveScopes() {
-		saving = true;
-		try {
-			await dhcpPoolsConfigUpdate(v4Pools, v6Pools);
-			pristinePoolsJson = JSON.stringify({
-				v4_pools: v4Pools,
-				v6_pools: v6Pools,
-			});
-			toast.success("DHCP address scopes and pools saved successfully");
-			refreshTimer = setTimeout(() => loadAllData(false), 500);
-		} catch (err) {
-			toast.error(`Failed to save scopes: ${errorMessage(err, String(err))}`);
-		} finally {
-			saving = false;
-		}
-	}
-
-	function discardChanges() {
-		loadAllData(true);
-		toast.info("Scope modifications discarded");
+	/** Save hook of the bar: applies the scopes, then reloads them as the daemon named them. */
+	async function save(form: PoolsForm): Promise<PoolsForm> {
+		await dhcpPoolsConfigUpdate(form.v4_pools, form.v6_pools);
+		toast.success("DHCP address scopes and pools saved successfully");
+		const fresh = await dhcpPoolsConfigGet();
+		refreshTimer = setTimeout(() => loadAllData(false), 500);
+		return { v4_pools: fresh.v4_pools, v6_pools: fresh.v6_pools };
 	}
 
 	async function handleReconcile() {
@@ -176,9 +152,10 @@
 		v4Start = "";
 		v4End = "";
 		v4Router = "";
-		v4SubnetMask = globalV4SubnetMask;
+		// Empty inherits the global options (the dialog shows them as placeholders).
+		v4SubnetMask = "";
 		v4Dns = "";
-		v4Lease = globalV4LeaseTime;
+		v4Lease = "";
 		v4BootFile = "";
 		v4TftpServer = "";
 		v4ModalOpen = true;
@@ -191,9 +168,9 @@
 		v4Start = p.range_start ?? "";
 		v4End = p.range_end ?? "";
 		v4Router = p.router ?? "";
-		v4SubnetMask = p.subnet_mask ?? globalV4SubnetMask;
+		v4SubnetMask = p.subnet_mask ?? "";
 		v4Dns = (p.dns_servers ?? []).join(", ");
-		v4Lease = p.lease_time ?? globalV4LeaseTime;
+		v4Lease = p.lease_time ?? "";
 		v4BootFile = p.boot_file ?? "";
 		v4TftpServer = p.tftp_server ?? "";
 		v4ModalOpen = true;
@@ -223,7 +200,9 @@
 			toast.error("Lease time must be a whole number of seconds, at least 1 (leave empty to inherit)");
 			return;
 		}
+		// Fields the dialog does not show (domain, search domains, NTP) are kept as they were.
 		const pool: Dhcpv4PoolConfig = {
+			...(editingV4Index !== null ? v4Pools[editingV4Index] : {}),
 			name: v4Name.trim() || null,
 			range_start: v4Start.trim(),
 			range_end: v4End.trim(),
@@ -236,18 +215,17 @@
 		};
 
 		if (editingV4Index !== null) {
-			v4Pools[editingV4Index] = pool;
-			v4Pools = [...v4Pools];
+			d.form.v4_pools[editingV4Index] = pool;
 			toast.info("Updated IPv4 scope. Click 'Save Scopes' to apply.");
 		} else {
-			v4Pools = [...v4Pools, pool];
+			d.form.v4_pools.push(pool);
 			toast.info("Added new IPv4 scope. Click 'Save Scopes' to apply.");
 		}
 		v4ModalOpen = false;
 	}
 
 	function deleteV4(idx: number) {
-		v4Pools = v4Pools.filter((_, i) => i !== idx);
+		d.form.v4_pools.splice(idx, 1);
 		toast.info("Removed IPv4 scope. Click 'Save Scopes' to apply.");
 	}
 
@@ -277,6 +255,7 @@
 			return;
 		}
 		const pool: Dhcpv6PoolConfig = {
+			...(editingV6Index !== null ? v6Pools[editingV6Index] : {}),
 			name: v6Name.trim() || null,
 			range_start: v6Start.trim() || null,
 			range_end: v6End.trim() || null,
@@ -284,18 +263,17 @@
 		};
 
 		if (editingV6Index !== null) {
-			v6Pools[editingV6Index] = pool;
-			v6Pools = [...v6Pools];
+			d.form.v6_pools[editingV6Index] = pool;
 			toast.info("Updated IPv6 scope. Click 'Save Scopes' to apply.");
 		} else {
-			v6Pools = [...v6Pools, pool];
+			d.form.v6_pools.push(pool);
 			toast.info("Added new IPv6 scope. Click 'Save Scopes' to apply.");
 		}
 		v6ModalOpen = false;
 	}
 
 	function deleteV6(idx: number) {
-		v6Pools = v6Pools.filter((_, i) => i !== idx);
+		d.form.v6_pools.splice(idx, 1);
 		toast.info("Removed IPv6 scope. Click 'Save Scopes' to apply.");
 	}
 
@@ -341,7 +319,7 @@
 						</div>
 					{/snippet}
 				</HelpPopover>
-				{#if isDirty}
+				{#if d.dirty}
 					<Badge
 						variant="outline"
 						class="text-warning border-warning/30 bg-warning/10 text-xs font-semibold"
@@ -376,7 +354,7 @@
 				variant="outline"
 				size="sm"
 				onclick={handleReconcile}
-				disabled={reconciling || loading || saving}
+				disabled={reconciling || loading || d.saving}
 				title="Audit active dynamic leases against current subnet & pools (RFC 3203 ForceRenew)"
 				class="h-8 text-xs"
 			>
@@ -397,31 +375,6 @@
 				<SlidersIcon data-icon="inline-start" class="size-3.5 mr-1" />
 				Global Options
 			</Button>
-
-			{#if isDirty && canEdit}
-				<Button
-					variant="ghost"
-					size="sm"
-					onclick={discardChanges}
-					disabled={saving}
-					class="h-8 text-xs"
-				>
-					<RotateCcwIcon data-icon="inline-start" class="size-3.5 mr-1" />
-					Discard
-				</Button>
-				<Button
-					size="sm"
-					onclick={saveScopes}
-					disabled={saving || loading}
-					class="h-8 text-xs"
-				>
-					<SaveIcon
-						data-icon="inline-start"
-						class={`size-3.5 mr-1 ${saving ? "animate-spin" : ""}`}
-					/>
-					Save Scopes
-				</Button>
-			{/if}
 		</div>
 	</div>
 
@@ -452,6 +405,17 @@
 	/>
 	</fieldset>
 </div>
+
+{#if canEdit}
+	<FloatingSaveBar
+		draft={d}
+		onSave={save}
+		title="Unsaved Scope Changes"
+		description="Added, edited or removed scopes are applied together"
+		saveLabel="Save Scopes"
+		disabled={loading}
+	/>
+{/if}
 
 <!-- Modal: Add / Edit IPv4 Scope -->
 <PoolV4Dialog

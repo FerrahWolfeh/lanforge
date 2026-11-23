@@ -332,8 +332,8 @@ impl ClientContext {
     pub async fn handle_dns_adblock_config_set(
         &self,
         blocking_mode: Option<BlockingMode>,
-        blocking_ip_v4: Option<Ipv4Addr>,
-        blocking_ip_v6: Option<Ipv6Addr>,
+        blocking_ip_v4: Option<Option<Ipv4Addr>>,
+        blocking_ip_v6: Option<Option<Ipv6Addr>>,
         refresh_time: Option<TimeOfDay>,
     ) -> Response {
         dns_reply(
@@ -342,11 +342,12 @@ impl ClientContext {
                 if let Some(mode) = blocking_mode {
                     cfg.blocking_mode = mode;
                 }
+                // `Some(None)` clears the address; `None` leaves it.
                 if let Some(ip) = blocking_ip_v4 {
-                    cfg.blocking_ip_v4 = Some(ip);
+                    cfg.blocking_ip_v4 = ip;
                 }
                 if let Some(ip) = blocking_ip_v6 {
-                    cfg.blocking_ip_v6 = Some(ip);
+                    cfg.blocking_ip_v6 = ip;
                 }
                 if let Some(time) = refresh_time {
                     cfg.refresh_time = time;
@@ -360,8 +361,8 @@ impl ClientContext {
     pub async fn handle_dns_adblock_config_set(
         &self,
         _blocking_mode: Option<BlockingMode>,
-        _blocking_ip_v4: Option<Ipv4Addr>,
-        _blocking_ip_v6: Option<Ipv6Addr>,
+        _blocking_ip_v4: Option<Option<Ipv4Addr>>,
+        _blocking_ip_v6: Option<Option<Ipv6Addr>>,
         _refresh_time: Option<TimeOfDay>,
     ) -> Response {
         Response::Error {

@@ -60,8 +60,6 @@ import type {
 	RaServerConfig,
 	RaStatusResponse,
 	DbMetrics,
-	SystemConfigExport,
-	SystemConfigImportResponse,
 	GenerateTokenRequest,
 	FirewallConfig,
 	FirewallStatus,
@@ -89,6 +87,13 @@ export class ApiError extends Error {
 		this.name = 'ApiError';
 	}
 }
+
+/**
+ * Every API call answers in well under a second. A connection that stalls (the WAN or the
+ * Tailscale path dropping mid-request, e.g. when a PPPoE change reconnects the session) would
+ * otherwise leave the request, and the page's "Saving..." state, pending forever.
+ */
+const REQUEST_TIMEOUT_MS = 30_000;
 
 /** localStorage key of the session token; the client owns it, the auth store mirrors it. */
 export const TOKEN_KEY = 'lf_session';
@@ -235,11 +240,25 @@ async function requestCore<T>(
 		...extraHeaders
 	});
 
-	const res = await fetch(`/api/v1${path}`, {
-		method,
-		headers,
-		body: body !== undefined ? JSON.stringify(body) : undefined
-	});
+	let res: Response;
+	try {
+		res = await fetch(`/api/v1${path}`, {
+			method,
+			headers,
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+		});
+	} catch (err) {
+		if (err instanceof DOMException && err.name === 'TimeoutError') {
+			throw new ApiError(
+				0,
+				method === 'GET'
+					? 'No answer from the router'
+					: 'No answer from the router: the change may have been applied, check before retrying'
+			);
+		}
+		throw err;
+	}
 
 	if (res.status === 204) return undefined as T;
 
@@ -292,21 +311,40 @@ const requestRaw = <T>(
 	extraHeaders?: Record<string, string>
 ) => requestCore<T>(method, path, body, extraHeaders, true);
 
-// `/system/config` needs the config_write permission but no elevation (authz.rs `requirement`),
-// so this skips the re-authentication retry of `requestCore`.
+// Text in and out, no JSON envelope handling: `/system/config` as TOML (config_write, no
+// elevation, so no re-authentication retry) and the backup bundle, whose bytes must not go
+// through JSON.parse.
 async function requestText(
+	method: string,
 	path: string,
-	params?: Record<string, string | number | boolean | undefined>
+	params?: Record<string, string | number | boolean | undefined>,
+	body?: Uint8Array<ArrayBuffer>
 ): Promise<string> {
-	const res = await fetch(`/api/v1${buildPath(path, params)}`, {
-		method: 'GET',
-		headers: authHeaders()
-	});
+	let res: Response;
+	try {
+		res = await fetch(`/api/v1${buildPath(path, params)}`, {
+			method,
+			headers: authHeaders(body ? { 'Content-Type': 'application/json' } : undefined),
+			body,
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+		});
+	} catch (err) {
+		if (err instanceof DOMException && err.name === 'TimeoutError') {
+			throw new ApiError(0, 'No answer from the router');
+		}
+		throw err;
+	}
 
 	if (!res.ok) {
 		if (res.status === 401) handleUnauthorized(path);
 		const text = await res.text();
-		throw new ApiError(res.status, text || `HTTP ${res.status}`);
+		let message = text;
+		try {
+			message = JSON.parse(text)?.error ?? text;
+		} catch {
+			// plain-text error
+		}
+		throw new ApiError(res.status, message || `HTTP ${res.status}`);
 	}
 
 	return res.text();
@@ -319,7 +357,7 @@ const getRaw = <T>(path: string, params?: Record<string, string | number | boole
 	requestRaw<T>('GET', buildPath(path, params));
 
 const getText = (path: string, params?: Record<string, string | number | boolean | undefined>) =>
-	requestText(path, params);
+	requestText('GET', path, params);
 
 const post = <T>(path: string, body?: unknown) => request<T>('POST', path, body);
 const put = <T>(path: string, body?: unknown) => request<T>('PUT', path, body);
@@ -684,10 +722,26 @@ export const dbStats = () => get<DbMetrics>('/db/stats');
 export const dbPrune = () => post<void>('/db/prune');
 export const dbLogClean = () => post<void>('/db/log-clean');
 export const dbReset = () => del<void>('/db', undefined, { 'x-confirm': 'wipe' });
-export const exportSystemConfig = () => get<SystemConfigExport>('/system/config');
 export const exportSystemConfigToml = () => getText('/system/config', { format: 'toml' });
-export const importSystemConfig = (config: SystemConfigExport) =>
-	post<SystemConfigImportResponse>('/system/config', config);
+
+/**
+ * The backup bundle (config files, users, tokens, device settings) as the daemon serialised it:
+ * its JSON bytes, never parsed, since it holds 64-bit numbers a JS number cannot carry.
+ */
+export async function backupBundle(): Promise<Uint8Array<ArrayBuffer>> {
+	const text = await requestText('GET', '/system/backup');
+	const prefix = '{"data":';
+	if (!text.startsWith(prefix) || !text.endsWith('}')) {
+		throw new ApiError(0, 'Unexpected backup response from the router');
+	}
+	return new TextEncoder().encode(text.slice(prefix.length, -1));
+}
+
+/** Restores a bundle (the bytes `backupBundle` gave); resolves to the daemon's summary. */
+export async function restoreBundle(bundle: Uint8Array<ArrayBuffer>): Promise<string> {
+	const text = await requestText('POST', '/system/restore', undefined, bundle);
+	return (JSON.parse(text) as { data?: { message?: string } }).data?.message ?? 'Backup restored';
+}
 
 // ---------------------------------------------------------------------------
 // Users

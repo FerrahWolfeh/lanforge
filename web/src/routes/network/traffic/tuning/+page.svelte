@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { auth } from "$lib/stores/auth.svelte";
 	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 	import {
 		trafficConfig,
 		trafficUpdateConfig,
@@ -30,29 +31,34 @@
 	let pppoeCfg = $state<PppoeConfig | null>(null);
 
 	let loading = $state(true);
-	let saving = $state(false);
 
-	// Editable reactive form fields (Tuning)
-	let tuningEnabled = $state(false);
-	let tuningInterfaces = $state<string[]>([]);
-	let tuningCpuMask = $state("auto");
-	let tuningRxRing = $state("auto");
-	let tuningTxRing = $state("auto");
-	let tuningDisableEee = $state(true);
-	let tuningUdpGroForwarding = $state(true);
-	let tuningRpsFlowEntries = $state(32768);
-	let tuningRpsFlowCnt = $state(4096);
+	/** The tuning fields as the form shows them ("auto" for unset masks and rings). */
+	interface TuningForm {
+		enabled: boolean;
+		interfaces: string[];
+		cpuMask: string;
+		rxRing: string;
+		txRing: string;
+		disableEee: boolean;
+		udpGroForwarding: boolean;
+		rpsFlowEntries: number;
+		rpsFlowCnt: number;
+	}
 
-	function syncFormFromConfig(c: TrafficConfig) {
-		tuningEnabled = c.tuning.enabled;
-		tuningInterfaces = [...(c.tuning.interfaces || [])];
-		tuningCpuMask = c.tuning.cpu_mask || "auto";
-		tuningRxRing = c.tuning.rx_ring || "auto";
-		tuningTxRing = c.tuning.tx_ring || "auto";
-		tuningDisableEee = c.tuning.disable_eee ?? true;
-		tuningUdpGroForwarding = c.tuning.udp_gro_forwarding ?? true;
-		tuningRpsFlowEntries = c.tuning.rps_flow_entries || 32768;
-		tuningRpsFlowCnt = c.tuning.rps_flow_cnt || 4096;
+	const d = new Draft<TuningForm>("the tuning configuration");
+
+	function toForm(c: TrafficConfig): TuningForm {
+		return {
+			enabled: c.tuning.enabled,
+			interfaces: [...(c.tuning.interfaces || [])],
+			cpuMask: c.tuning.cpu_mask || "auto",
+			rxRing: c.tuning.rx_ring || "auto",
+			txRing: c.tuning.tx_ring || "auto",
+			disableEee: c.tuning.disable_eee ?? true,
+			udpGroForwarding: c.tuning.udp_gro_forwarding ?? true,
+			rpsFlowEntries: c.tuning.rps_flow_entries || 32768,
+			rpsFlowCnt: c.tuning.rps_flow_cnt || 4096,
+		};
 	}
 
 	// Physical LAN port
@@ -71,36 +77,6 @@
 		return found?.name || "wan0";
 	});
 
-	// Dirty tracking
-	const isDirty = $derived.by(() => {
-		if (!serverConfig) return false;
-		if (tuningEnabled !== serverConfig.tuning.enabled) return true;
-		if (tuningCpuMask !== (serverConfig.tuning.cpu_mask || "auto")) return true;
-		if (tuningRxRing !== (serverConfig.tuning.rx_ring || "auto")) return true;
-		if (tuningTxRing !== (serverConfig.tuning.tx_ring || "auto")) return true;
-		if (tuningDisableEee !== (serverConfig.tuning.disable_eee ?? true)) return true;
-		if (tuningUdpGroForwarding !== (serverConfig.tuning.udp_gro_forwarding ?? true)) return true;
-		if (Number(tuningRpsFlowEntries) !== (serverConfig.tuning.rps_flow_entries || 32768)) return true;
-		if (Number(tuningRpsFlowCnt) !== (serverConfig.tuning.rps_flow_cnt || 4096)) return true;
-		if (JSON.stringify(tuningInterfaces) !== JSON.stringify(serverConfig.tuning.interfaces)) return true;
-		return false;
-	});
-
-	const changeCount = $derived.by(() => {
-		if (!isDirty || !serverConfig) return 0;
-		let count = 0;
-		if (tuningEnabled !== serverConfig.tuning.enabled) count++;
-		if (tuningCpuMask !== (serverConfig.tuning.cpu_mask || "auto")) count++;
-		if (tuningRxRing !== (serverConfig.tuning.rx_ring || "auto")) count++;
-		if (tuningTxRing !== (serverConfig.tuning.tx_ring || "auto")) count++;
-		if (tuningDisableEee !== (serverConfig.tuning.disable_eee ?? true)) count++;
-		if (tuningUdpGroForwarding !== (serverConfig.tuning.udp_gro_forwarding ?? true)) count++;
-		if (Number(tuningRpsFlowEntries) !== (serverConfig.tuning.rps_flow_entries || 32768)) count++;
-		if (Number(tuningRpsFlowCnt) !== (serverConfig.tuning.rps_flow_cnt || 4096)) count++;
-		if (JSON.stringify(tuningInterfaces) !== JSON.stringify(serverConfig.tuning.interfaces)) count++;
-		return Math.max(count, 1);
-	});
-
 	async function loadAll(silent = false) {
 		if (!silent) loading = true;
 		try {
@@ -117,12 +93,8 @@
 				availableInterfaces = setupRes.interfaces;
 			}
 			if (c) {
-				if (!serverConfig || !isDirty) {
-					serverConfig = c;
-					syncFormFromConfig(c);
-				} else {
-					serverConfig = c;
-				}
+				serverConfig = c;
+				d.load(toForm(c));
 			}
 		} catch {
 			if (!silent) toast.error("Failed to load hardware tuning configuration");
@@ -131,46 +103,34 @@
 		}
 	}
 
-	function handleDiscard() {
-		if (!serverConfig) return;
-		syncFormFromConfig(serverConfig);
-		toast.info("Changes discarded");
-	}
-
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-	async function handleSave() {
-		if (!isDirty || !serverConfig) return;
-		saving = true;
-		try {
-			const payload: TrafficConfig = {
-				sqm: serverConfig.sqm,
-				tuning: {
-					enabled: tuningEnabled,
-					interfaces: tuningInterfaces,
-					cpu_mask: tuningCpuMask || "auto",
-					rx_ring: tuningRxRing || "auto",
-					tx_ring: tuningTxRing || "auto",
-					disable_eee: tuningDisableEee,
-					udp_gro_forwarding: tuningUdpGroForwarding,
-					rps_flow_entries: Number(tuningRpsFlowEntries) || 32768,
-					rps_flow_cnt: Number(tuningRpsFlowCnt) || 4096,
-				},
-			};
+	/** Save hook of the bar: sends the tuning part, keeps the SQM part as loaded. */
+	async function save(f: TuningForm): Promise<TuningForm | void> {
+		if (!serverConfig) return;
+		const payload: TrafficConfig = {
+			sqm: serverConfig.sqm,
+			tuning: {
+				enabled: f.enabled,
+				interfaces: f.interfaces,
+				cpu_mask: f.cpuMask || "auto",
+				rx_ring: f.rxRing || "auto",
+				tx_ring: f.txRing || "auto",
+				disable_eee: f.disableEee,
+				udp_gro_forwarding: f.udpGroForwarding,
+				rps_flow_entries: Number(f.rpsFlowEntries) || 32768,
+				rps_flow_cnt: Number(f.rpsFlowCnt) || 4096,
+			},
+		};
 
-			await trafficUpdateConfig(payload);
-			serverConfig = payload;
-			syncFormFromConfig(payload);
-			toast.success("Hardware NIC tuning applied successfully");
+		await trafficUpdateConfig(payload);
+		serverConfig = payload;
+		toast.success("Hardware NIC tuning applied successfully");
 
-			refreshTimer = setTimeout(async () => {
-				await shared.refresh();
-			}, 600);
-		} catch (err) {
-			toast.error(`Failed to save: ${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			saving = false;
-		}
+		refreshTimer = setTimeout(async () => {
+			await shared.refresh();
+		}, 600);
+		return toForm(payload);
 	}
 
 	onMount(() => {
@@ -188,15 +148,15 @@
 	{:else if serverConfig}
 		<fieldset disabled={!canEdit} class="contents">
 		<TrafficTuningTab
-			bind:enabled={tuningEnabled}
-			bind:interfaces={tuningInterfaces}
-			bind:cpuMask={tuningCpuMask}
-			bind:rxRing={tuningRxRing}
-			bind:txRing={tuningTxRing}
-			bind:disableEee={tuningDisableEee}
-			bind:udpGroForwarding={tuningUdpGroForwarding}
-			bind:rpsFlowEntries={tuningRpsFlowEntries}
-			bind:rpsFlowCnt={tuningRpsFlowCnt}
+			bind:enabled={d.form.enabled}
+			bind:interfaces={d.form.interfaces}
+			bind:cpuMask={d.form.cpuMask}
+			bind:rxRing={d.form.rxRing}
+			bind:txRing={d.form.txRing}
+			bind:disableEee={d.form.disableEee}
+			bind:udpGroForwarding={d.form.udpGroForwarding}
+			bind:rpsFlowEntries={d.form.rpsFlowEntries}
+			bind:rpsFlowCnt={d.form.rpsFlowCnt}
 			{availableInterfaces}
 			effectiveCpuMask={status?.effective_cpu_mask}
 			{detectedLan}
@@ -206,11 +166,5 @@
 	{/if}
 
 	<!-- Floating Save / Discard Bar -->
-	<FloatingSaveBar
-		show={isDirty}
-		count={changeCount}
-		{saving}
-		onDiscard={handleDiscard}
-		onSave={handleSave}
-	/>
+	<FloatingSaveBar draft={d} onSave={save} />
 </div>

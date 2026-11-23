@@ -42,6 +42,7 @@
 	import HelpPopover from "$lib/components/HelpPopover.svelte";
 	import InfoPopover from "$lib/components/InfoPopover.svelte";
 	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 	import { createPolling } from "$lib/utils";
 
 	import FirewallStatsCards from "./components/FirewallStatsCards.svelte";
@@ -61,14 +62,14 @@
 	// ---------------------------------------------------------------------------
 
 	let fwStatus = $state<FirewallStatus | null>(null);
-	let serverConfig = $state<FirewallConfig | null>(null);
-	let draft = $state<FirewallConfig | null>(null);
+	// The edited config: compared with the one last loaded, kept across polls while edited.
+	const fw = new Draft<FirewallConfig>("the firewall configuration");
+	const draft = $derived(fw.loaded ? fw.form : null);
 	let availableInterfaces = $state<NetworkInterfaceInfo[]>([]);
 	// SQM switched on in `[traffic]`: the firewall then runs without the flowtable, WAN up or not.
 	let sqmEnabled = $state(false);
 
 	let loading = $state(true);
-	let proposing = $state(false);
 	let committing = $state(false);
 
 	let activeTab = $state("zones");
@@ -87,23 +88,6 @@
 	// ---------------------------------------------------------------------------
 	// Derived
 	// ---------------------------------------------------------------------------
-
-	const isDirty = $derived.by(() => {
-		if (!draft || !serverConfig) return false;
-		return JSON.stringify(draft) !== JSON.stringify(serverConfig);
-	});
-
-	const changeCount = $derived.by(() => {
-		if (!isDirty || !draft || !serverConfig) return 0;
-		let count = 0;
-		if (draft.mode !== serverConfig.mode) count++;
-		if (draft.enabled !== serverConfig.enabled) count++;
-		if (draft.flow_offload !== serverConfig.flow_offload) count++;
-		if (JSON.stringify(draft.zones) !== JSON.stringify(serverConfig.zones)) count++;
-		if (JSON.stringify(draft.forwardings) !== JSON.stringify(serverConfig.forwardings)) count++;
-		if (JSON.stringify(draft.port_forwards) !== JSON.stringify(serverConfig.port_forwards)) count++;
-		return Math.max(count, 1);
-	});
 
 	// ---------------------------------------------------------------------------
 	// Data loading
@@ -125,15 +109,7 @@
 			if (setupRes?.interfaces) {
 				availableInterfaces = setupRes.interfaces;
 			}
-			if (c) {
-				// Capture before replacing serverConfig: the check compares against it
-				const wasDirty = isDirty;
-				serverConfig = c;
-				// Only reset draft if user hasn't made local changes
-				if (!wasDirty) {
-					draft = structuredClone(c);
-				}
-			}
+			if (c) fw.load(c);
 		} catch {
 			if (!silent) toast.error("Failed to load firewall configuration");
 		} finally {
@@ -147,8 +123,8 @@
 
 	function handleModeChange(newMode: FirewallMode) {
 		if (!draft) return;
-		draft = {
-			...draft,
+		fw.form = {
+			...fw.form,
 			mode: newMode,
 			enabled: newMode !== "disabled",
 		};
@@ -156,20 +132,19 @@
 
 	function handleGlobalToggle(key: "enabled" | "flow_offload", value: boolean) {
 		if (!draft) return;
-		draft = { ...draft, [key]: value };
+		fw.form = { ...fw.form, [key]: value };
 	}
 
 	// ---------------------------------------------------------------------------
 	// 3-way handshake
 	// ---------------------------------------------------------------------------
 
-	async function handlePropose() {
-		if (!draft) return;
-		proposing = true;
+	/** Save hook: validates the draft and opens the review; committing happens from there. */
+	async function propose(form: FirewallConfig) {
 		validationReport = null;
 		showProposeModal = true;
 		try {
-			const report = await firewallPropose(draft);
+			const report = await firewallPropose(form);
 			validationReport = report;
 			if (report.valid && report.tx_id) {
 				activeTxId = report.tx_id;
@@ -177,8 +152,6 @@
 		} catch (e: unknown) {
 			showProposeModal = false;
 			toast.error(e instanceof Error ? e.message : "Failed to validate firewall configuration");
-		} finally {
-			proposing = false;
 		}
 	}
 
@@ -235,8 +208,7 @@
 	}
 
 	function handleDiscard() {
-		if (!serverConfig) return;
-		draft = structuredClone(serverConfig);
+		fw.discard();
 		toast.info("Pending changes discarded");
 	}
 
@@ -345,12 +317,12 @@
 				Refresh
 			</Button>
 
-			{#if isDirty && canEdit}
+			{#if fw.dirty && canEdit}
 				<Button
 					variant="outline"
 					size="sm"
 					onclick={handleDiscard}
-					disabled={proposing}
+					disabled={fw.saving}
 					class="transition-transform duration-150 active:scale-95 transform-gpu"
 				>
 					<RotateCcwIcon data-icon="inline-start" />
@@ -359,11 +331,11 @@
 				<Button
 					variant="default"
 					size="sm"
-					onclick={handlePropose}
-					disabled={proposing}
+					onclick={() => fw.save(propose)}
+					disabled={fw.saving}
 					class="shadow-xs transition-transform duration-150 active:scale-95 transform-gpu"
 				>
-					{#if proposing}
+					{#if fw.saving}
 						<Spinner data-icon="inline-start" />
 						Validating…
 					{:else}
@@ -411,7 +383,7 @@
 			<FirewallModeSelector
 				mode={draft.mode}
 				onSelect={handleModeChange}
-				disabled={committing || proposing || !canEdit}
+				disabled={committing || fw.saving || !canEdit}
 			/>
 		</Card.Root>
 	{/if}
@@ -456,7 +428,7 @@
 						{highlightedZone}
 						{availableInterfaces}
 						activeWan={fwStatus?.active_wan ?? null}
-						onUpdate={(zones) => { if (draft) draft = { ...draft, zones }; }}
+						onUpdate={(zones) => { if (draft) fw.form = { ...fw.form, zones }; }}
 					/>
 					</fieldset>
 				</Tabs.Content>
@@ -467,7 +439,7 @@
 						zones={draft.zones}
 						forwardings={draft.forwardings}
 						{highlightedZone}
-						onUpdate={(forwardings) => { if (draft) draft = { ...draft, forwardings }; }}
+						onUpdate={(forwardings) => { if (draft) fw.form = { ...fw.form, forwardings }; }}
 					/>
 					</fieldset>
 				</Tabs.Content>
@@ -479,7 +451,7 @@
 						zones={draft.zones}
 						prefill={pendingForward}
 						onPrefillUsed={() => (pendingForward = null)}
-						onUpdate={(port_forwards) => { if (draft) draft = { ...draft, port_forwards }; }}
+						onUpdate={(port_forwards) => { if (draft) fw.form = { ...fw.form, port_forwards }; }}
 					/>
 					</fieldset>
 				</Tabs.Content>
@@ -488,7 +460,7 @@
 					<fieldset disabled={!canEdit} class="contents">
 					<HostRulesTab
 						zones={draft.zones}
-						onZonesUpdate={(zones) => { if (draft) draft = { ...draft, zones }; }}
+						onZonesUpdate={(zones) => { if (draft) fw.form = { ...fw.form, zones }; }}
 					/>
 					</fieldset>
 				</Tabs.Content>
@@ -565,17 +537,16 @@
 	/>
 
 	<!-- Floating pending changes bar -->
-	<FloatingSaveBar
-		show={isDirty && !showProposeModal && canEdit}
-		count={changeCount}
-		title={`${changeCount} pending ${changeCount === 1 ? "change" : "changes"}`}
-		description="Review and apply to commit new rules to the daemon"
-		saveLabel="Review & Apply"
-		savingLabel="Validating…"
-		saveIcon={ShieldIcon}
-		saving={proposing}
-		disabled={proposing}
-		onDiscard={handleDiscard}
-		onSave={handlePropose}
-	/>
+	{#if canEdit}
+		<FloatingSaveBar
+			draft={fw}
+			onSave={propose}
+			hidden={showProposeModal}
+			title={`${fw.changes} pending ${fw.changes === 1 ? "change" : "changes"}`}
+			description="Review and apply to commit new rules to the daemon"
+			saveLabel="Review & Apply"
+			savingLabel="Validating…"
+			saveIcon={ShieldIcon}
+		/>
+	{/if}
 </div>

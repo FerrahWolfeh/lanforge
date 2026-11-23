@@ -962,6 +962,46 @@ async fn test_dns_rewrite_remove_works_for_a_javascript_client() {
     );
 }
 
+/// The WebUI sends every field: a `null` blocking address clears it; a field left out (the CLI
+/// sets one at a time) keeps it.
+#[cfg(feature = "adblock")]
+#[tokio::test]
+async fn adblock_config_null_clears_a_blocking_address_and_absent_keeps_it() {
+    let app = TestApp::no_auth().await;
+    let set = |body: Value| {
+        let app = &app;
+        async move {
+            let (status, reply) = app.post("/api/v1/dns/adblock/config", &body).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
+        }
+    };
+    let addresses = || async {
+        let (_, body) = app.get("/api/v1/system/config").await;
+        let cfg = &body["data"]["dns_adblock_config"];
+        (cfg["blocking_ip_v4"].clone(), cfg["blocking_ip_v6"].clone())
+    };
+
+    set(json!({
+        "blocking_mode": "custom_ip",
+        "blocking_ip_v4": "192.0.2.1",
+        "blocking_ip_v6": "2001:db8::1",
+    }))
+    .await;
+    set(json!({"blocking_mode": "custom_ip"})).await;
+    assert_eq!(
+        addresses().await,
+        (json!("192.0.2.1"), json!("2001:db8::1"))
+    );
+
+    set(json!({
+        "blocking_mode": "custom_ip",
+        "blocking_ip_v4": null,
+        "blocking_ip_v6": "2001:db8::1",
+    }))
+    .await;
+    assert_eq!(addresses().await, (Value::Null, json!("2001:db8::1")));
+}
+
 /// Manual adblock rules are disabled and removed by their text, as the listing gives it.
 #[cfg(feature = "adblock")]
 #[tokio::test]

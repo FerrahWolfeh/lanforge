@@ -193,8 +193,8 @@ pub trait LanforgeRpc {
     fn dns_adblock_config_set(
         &self,
         blocking_mode: Option<BlockingMode>,
-        blocking_ip_v4: Option<Ipv4Addr>,
-        blocking_ip_v6: Option<Ipv6Addr>,
+        blocking_ip_v4: Option<Option<Ipv4Addr>>,
+        blocking_ip_v6: Option<Option<Ipv6Addr>>,
         refresh_time: Option<TimeOfDay>,
     ) -> impl Future<Output = Result<SimpleSuccess, RpcCallError>> + Send;
     fn dns_adblock_reload(

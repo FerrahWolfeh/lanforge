@@ -12,7 +12,7 @@ use lanforge_types::network::dns::adblock::rules_file::RulesFile;
 use lanforge_types::network::dns::adblock::{
     AdblockSourceFormat, AdblockUrlKind, BlockingMode, TimeOfDay,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
@@ -44,9 +44,27 @@ pub struct AdblockCheckQuery {
 #[derive(Debug, Deserialize)]
 pub struct AdblockConfigSetRequest {
     pub blocking_mode: Option<BlockingMode>,
-    pub blocking_ip_v4: Option<Ipv4Addr>,
-    pub blocking_ip_v6: Option<Ipv6Addr>,
+    /// Absent keeps the address, `null` clears it (`custom_ip` then answers `0.0.0.0`).
+    #[serde(default, deserialize_with = "present")]
+    pub blocking_ip_v4: Option<Option<Ipv4Addr>>,
+    /// Absent keeps the address, `null` clears it (`custom_ip` then answers `::`).
+    #[serde(default, deserialize_with = "present")]
+    pub blocking_ip_v6: Option<Option<Ipv6Addr>>,
     pub refresh_time: Option<TimeOfDay>,
+}
+
+/// A JSON field that is there, `null` included (`Some(None)`); an absent one is `None` through
+/// `#[serde(default)]`.
+#[expect(
+    clippy::option_option,
+    reason = "three states on purpose: absent keeps, null clears, a value sets"
+)]
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Deserialize)]

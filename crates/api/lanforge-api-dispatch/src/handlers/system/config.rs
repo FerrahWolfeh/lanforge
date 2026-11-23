@@ -5,6 +5,7 @@ use lanforge_api::api::{
 };
 use lanforge_api::config_file::{NamedUpstream, SectionSet};
 use lanforge_core::context::ConfigPatch;
+use lanforge_types::device::Origin;
 use lanforge_types::network::dns::AdblockUrlEntry;
 use lanforge_types::network::dns::adblock::rules_file::RulesFile;
 use lanforge_types::network::dns::adblock::{AdblockRuleAction, AdblockRuleEntry};
@@ -37,9 +38,13 @@ fn import_result(
 
 impl ClientContext {
     pub async fn handle_system_config_export(&self) -> Response {
-        // 1. Hosts
+        // 1. Hosts: the static ones. The router itself is listed among the hosts but is never
+        // one (importing it is refused).
         let hosts = if let Response::Hosts(res) = self.handle_hosts().await {
             res.hosts
+                .into_iter()
+                .filter(|h| h.origin != Origin::System)
+                .collect()
         } else {
             Vec::new()
         };
@@ -76,9 +81,6 @@ impl ClientContext {
                 .with_config(|c| RulesFile::new(&c.dns_adblock_rules.0).rule_entries()),
         );
 
-        // 7. API tokens are stored as digests and never leave the daemon.
-        let api_tokens = None;
-
         // 8. Dynamic Configs (pools, prefixes, pppoe, options, reverse resolvers)
         let dhcp_v4_pools = Some(self.ctx.get_dhcp_v4_pools());
         let dhcp_v6_pools = Some(self.ctx.get_dhcp_v6_pools());
@@ -100,7 +102,6 @@ impl ClientContext {
             dns_adblock_urls,
             dns_allowlist,
             dns_adblock_rules,
-            api_tokens,
             dhcp_v4_pools,
             dhcp_v6_pools,
             ra_prefixes,
@@ -125,7 +126,6 @@ impl ClientContext {
             dns_adblock_urls,
             dns_allowlist,
             dns_adblock_rules,
-            api_tokens,
             dhcp_v4_pools,
             dhcp_v6_pools,
             ra_prefixes,
@@ -330,16 +330,6 @@ impl ClientContext {
         }
         if adblock_outcome.is_err() || rules_outcome.is_err() {
             total_success = false;
-        }
-
-        // 7. API tokens are not imported: the database keeps only their digests.
-        if api_tokens.is_some() {
-            results.push(ImportResult {
-                section: ImportSection::ApiTokens,
-                success: false,
-                count: 0,
-                error: Some("API tokens are not imported".to_string()),
-            });
         }
 
         // 8. Import Dynamic Configs

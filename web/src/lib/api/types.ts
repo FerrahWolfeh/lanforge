@@ -1504,15 +1504,6 @@ export interface DbMetrics {
 	last_error: boolean | number;
 }
 
-export interface ExportedApiToken {
-	token: string;
-	name: string;
-	created_at: number;
-	last_used?: number | null;
-	scopes: string;
-	expires_at?: number | null;
-}
-
 export interface DnsUpstreamConfig {
 	name?: string | null;
 	/** The target as written: `"tls://dns.google"`, `"udp://9.9.9.9:53#corp"`. */
@@ -1556,7 +1547,6 @@ export interface SystemConfigExport {
 	dns_adblock_urls: DnsAdblockUrlEntry[];
 	dns_allowlist: AllowlistEntry[];
 	dns_adblock_rules?: AdblockRuleEntry[] | null;
-	api_tokens?: ExportedApiToken[] | null;
 	dhcp_v4_pools?: Dhcpv4PoolConfig[] | null;
 	dhcp_v6_pools?: Dhcpv6PoolConfig[] | null;
 	ra_prefixes?: RaPrefix[] | null;

@@ -13,7 +13,6 @@
 	import PlusIcon from "@lucide/svelte/icons/plus";
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import InfoPopover from "$lib/components/InfoPopover.svelte";
-	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
 
 	import type { RouterPriority, RaPrefix, PrefixSource, NetworkInterfaceInfo } from "$lib/api/types";
 
@@ -35,10 +34,6 @@
 		formRdnss = $bindable<string[]>([]),
 		formDnssl = $bindable<string[]>([]),
 		interfaceOptions = [],
-		isDirty = false,
-		saving = false,
-		onSave = async () => {},
-		onDiscard = () => {},
 	}: {
 		formEnabled?: boolean;
 		formIface?: string;
@@ -57,10 +52,6 @@
 		formRdnss?: string[];
 		formDnssl?: string[];
 		interfaceOptions?: NetworkInterfaceInfo[];
-		isDirty?: boolean;
-		saving?: boolean;
-		onSave?: () => Promise<void>;
-		onDiscard?: () => void;
 	} = $props();
 
 	// Local helper inputs
@@ -671,16 +662,4 @@
 			</Card.Root>
 		</div>
 	</div>
-
-	<!-- Floating Save/Discard Action Island -->
-	<FloatingSaveBar
-		show={isDirty}
-		title="Unsaved RA Changes"
-		description="Configuration differs from active runtime parameters"
-		saveLabel="Save Configuration"
-		savingLabel="Applying..."
-		{saving}
-		onDiscard={onDiscard}
-		onSave={onSave}
-	/>
 </div>

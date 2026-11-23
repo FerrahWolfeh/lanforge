@@ -192,6 +192,71 @@ async fn test_dispatch_hosts_crud() {
     }
 }
 
+/// An export imports back: the router itself (listed among the hosts, never a static host) is
+/// neither exported nor, from a file written before it was left out, refused with the section.
+#[tokio::test]
+async fn system_config_export_imports_back_with_its_hosts() {
+    let client = init_test_context().await;
+    let router = MacAddr::parse("02:00:00:00:00:01").unwrap();
+    let _ = client.ctx.apply(DeviceUpdate::CliHostUpdated {
+        mac: router,
+        update: Box::new(CliHostUpdate {
+            hostname: FieldUpdate::Set("router".into()),
+            duid: FieldUpdate::NoChange,
+            v4_static: FieldUpdate::Set("192.168.1.1".parse().unwrap()),
+            v6_suffix: FieldUpdate::NoChange,
+            boot_file: FieldUpdate::NoChange,
+            dns_fallback: FieldUpdate::NoChange,
+            class: FieldUpdate::NoChange,
+            origin: Origin::System,
+        }),
+    });
+    let nas = MacAddr::parse("02:00:00:00:00:20").unwrap();
+    let res = client
+        .handle_host_add(HostConfigEntry {
+            mac: nas,
+            hostname: "nas".to_string(),
+            v4_fixed: Some("192.168.1.20".parse().unwrap()),
+            v6_suffix: None,
+            origin: Origin::Static,
+            ignore_dns_log: false,
+            ignored_log_domains: Vec::new(),
+            boot_file: None,
+        })
+        .await;
+    assert!(matches!(res, Response::Success(_)), "{res:?}");
+
+    let Response::SystemConfig(export) = client.handle_system_config_export().await else {
+        panic!("export");
+    };
+    let macs: Vec<_> = export.hosts.iter().map(|h| h.mac).collect();
+    assert_eq!(macs, [nas]);
+
+    // A file exported before the router was left out still lists it.
+    let mut old = *export;
+    let Response::Hosts(hosts) = client.handle_hosts().await else {
+        panic!("hosts");
+    };
+    old.hosts = hosts.hosts;
+    assert_eq!(old.hosts.len(), 2);
+    old.overwrite = true;
+    let Response::SystemConfigImport(res) = client.handle_system_config_import(old).await else {
+        panic!("import");
+    };
+    let hosts = res
+        .results
+        .iter()
+        .find(|r| r.section.as_str() == "hosts")
+        .unwrap();
+    assert!(hosts.success, "{hosts:?}");
+    assert_eq!(hosts.count, 1);
+    assert_eq!(client.ctx.get_device(&nas).unwrap().origin, Origin::Static);
+    assert_eq!(
+        client.ctx.get_device(&router).unwrap().origin,
+        Origin::System
+    );
+}
+
 #[tokio::test]
 async fn test_dispatch_system_config_import_export() {
     let client_ctx = init_test_context().await;
@@ -2275,6 +2340,59 @@ async fn dns_views_leave_out_lines_from_the_future() {
     assert_eq!(dns.total, 2);
     assert_eq!(dns.rate.iter().map(|b| b.total).sum::<u64>(), 2);
     assert_eq!(dns.clients[0].total, 2);
+}
+
+/// The analytics timelines cover the last day and nothing else: not a line from three days ago
+/// (still in the hourly table, kept for a week) and not one stamped after now.
+#[tokio::test]
+async fn dns_analytics_timelines_cover_only_the_last_day() {
+    use QueryResult::Blocked;
+    let client = served_client().await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    query_line(&client, "192.168.1.63", None, "ads.example", Blocked, 2);
+    query_line_at(
+        &client,
+        "192.168.1.63",
+        None,
+        "ads.example",
+        Blocked,
+        5,
+        now - 3 * 86400,
+    );
+    query_line_at(
+        &client,
+        "192.168.1.63",
+        None,
+        "ads.example",
+        Blocked,
+        7,
+        now + 3 * 3600,
+    );
+    sleep(Duration::from_millis(50)).await;
+    // Analytics reads what the worker has written; write its batch now.
+    client
+        .ctx
+        .storage_handle()
+        .unwrap()
+        .flush_dns_log()
+        .await
+        .unwrap();
+
+    let Response::DnsAnalytics(analytics) = client.handle_dns_analytics(None, None).await else {
+        panic!("dns analytics");
+    };
+    assert_eq!(analytics.query_rate.iter().map(|b| b.count).sum::<u64>(), 2);
+    assert_eq!(
+        analytics
+            .blocked_query_rate
+            .iter()
+            .map(|b| b.count)
+            .sum::<u64>(),
+        2
+    );
 }
 
 /// The device DNS view counts every line of the device: by its MAC, by its LAN address and by
