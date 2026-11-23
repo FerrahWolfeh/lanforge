@@ -211,7 +211,6 @@ fn base() -> SystemConfigExport {
             action: AdblockRuleAction::Block,
             enabled: true,
         }]),
-        api_tokens: None,
         dhcp_v4_pools: Some(vec![Dhcpv4Pool {
             name: Some("lan".into()),
             range_start: "192.168.1.100".parse().unwrap(),

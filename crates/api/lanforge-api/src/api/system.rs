@@ -170,19 +170,8 @@ use lanforge_types::network::dns::{
     adblock::{AdblockDbConfig, AdblockRuleEntry, RewriteRule},
 };
 
-use lanforge_types::auth::ApiScopes;
 use lanforge_types::network::DnsReverseResolver;
 use lanforge_types::network::dhcp::DhcpOptionsConfig;
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct ExportedApiToken {
-    pub token: String,
-    pub name: String,
-    pub created_at: i64,
-    pub last_used: Option<i64>,
-    pub scopes: ApiScopes,
-    pub expires_at: Option<i64>,
-}
 
 /// Unified system configuration export aggregating all persistent database tables.
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -195,7 +184,6 @@ pub struct SystemConfigExport {
     pub dns_allowlist: Vec<AllowlistEntry>,
     #[serde(default)]
     pub dns_adblock_rules: Option<Vec<AdblockRuleEntry>>,
-    pub api_tokens: Option<Vec<ExportedApiToken>>,
     pub dhcp_v4_pools: Option<Vec<Dhcpv4Pool>>,
     pub dhcp_v6_pools: Option<Vec<Dhcpv6Pool>>,
     pub ra_prefixes: Option<Vec<RAPrefix>>,
@@ -274,7 +262,6 @@ pub enum ImportSection {
     DnsAdblockUrls,
     DnsAllowlist,
     DnsAdblockRules,
-    ApiTokens,
     DhcpV4Pools,
     DhcpV6Pools,
     RaPrefixes,
@@ -298,7 +285,6 @@ impl ImportSection {
             Self::DnsAdblockUrls => "dns_adblock_urls",
             Self::DnsAllowlist => "dns_allowlist",
             Self::DnsAdblockRules => "dns_adblock_rules",
-            Self::ApiTokens => "api_tokens",
             Self::DhcpV4Pools => "dhcp_v4_pools",
             Self::DhcpV6Pools => "dhcp_v6_pools",
             Self::RaPrefixes => "ra_prefixes",

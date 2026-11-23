@@ -1049,7 +1049,6 @@ impl From<&ConfigFile> for SystemConfigExport {
             dns_adblock_urls,
             dns_allowlist: Vec::new(),
             dns_adblock_rules: None,
-            api_tokens: None,
             dhcp_v4_pools: Some(dhcp_v4_pools),
             dhcp_v6_pools: Some(dhcp_v6_pools),
             ra_prefixes: Some(ra_prefixes),

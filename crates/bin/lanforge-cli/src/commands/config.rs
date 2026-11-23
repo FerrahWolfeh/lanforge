@@ -210,14 +210,6 @@ fn render_config_summary(config: &SystemConfigExport, printer: &Printer) {
         );
     }
 
-    // API Tokens
-    let tokens_count = config.api_tokens.as_ref().map_or(0, Vec::len);
-    println!(
-        "   {:<22} {}",
-        "API Tokens:".bold(),
-        format!("{tokens_count} token(s)").cyan()
-    );
-
     println!();
     printer.info("Use 'lanforge config backup' to save an encrypted backup, or 'lanforge config restore' to restore it.");
 }
@@ -548,7 +540,6 @@ pub const fn format_import_section(section: ImportSection) -> &'static str {
         ImportSection::DnsAdblockUrls => "DNS adblock URLs",
         ImportSection::DnsAllowlist => "DNS allowlist entries",
         ImportSection::DnsAdblockRules => "DNS adblock rules",
-        ImportSection::ApiTokens => "API tokens",
         ImportSection::DhcpV4Pools => "DHCPv4 pools",
         ImportSection::DhcpV6Pools => "DHCPv6 pools",
         ImportSection::RaPrefixes => "RA prefixes",
