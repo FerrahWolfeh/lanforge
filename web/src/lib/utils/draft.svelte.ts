@@ -2,6 +2,18 @@ import { toast } from "svelte-sonner";
 import { errorMessage } from "./format";
 
 /**
+ * JSON with object keys sorted: the same value gives the same text whichever order its keys were
+ * built in (a dialog rebuilding a list entry, the daemon's field order).
+ */
+function canonical(value: unknown): string {
+	return JSON.stringify(value, (_key, v) =>
+		v && typeof v === "object" && !Array.isArray(v)
+			? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+			: v,
+	);
+}
+
+/**
  * The editable copy of a settings page: the whole form is one object (`form`), compared with the
  * form made from the last value loaded from the daemon. Comparing form with form (never with the
  * raw server value) means a field typed back to what it was is clean again, whatever defaults
@@ -29,7 +41,7 @@ export class Draft<T extends object> {
 	}
 
 	readonly loaded = $derived(this.#base !== null);
-	readonly dirty = $derived(this.#base !== null && JSON.stringify(this.form) !== this.#base);
+	readonly dirty = $derived(this.#base !== null && canonical(this.form) !== this.#base);
 
 	/** Top-level fields that differ from the loaded value. */
 	readonly changes = $derived.by(() => {
@@ -39,14 +51,14 @@ export class Draft<T extends object> {
 		const keys = new Set([...Object.keys(base), ...Object.keys(form)]);
 		let n = 0;
 		for (const key of keys) {
-			if (JSON.stringify(base[key]) !== JSON.stringify(form[key])) n++;
+			if (canonical(base[key]) !== canonical(form[key])) n++;
 		}
 		return Math.max(n, 1);
 	});
 
 	load(value: T) {
 		const keepEdits = this.dirty;
-		this.#base = JSON.stringify(value);
+		this.#base = canonical(value);
 		if (!keepEdits) this.form = JSON.parse(this.#base);
 	}
 
@@ -60,7 +72,7 @@ export class Draft<T extends object> {
 		try {
 			const saved = await action($state.snapshot(this.form) as T);
 			if (saved) {
-				this.#base = JSON.stringify(saved);
+				this.#base = canonical(saved);
 				this.form = JSON.parse(this.#base);
 			}
 		} catch (err) {

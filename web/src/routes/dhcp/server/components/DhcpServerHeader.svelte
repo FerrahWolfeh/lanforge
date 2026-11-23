@@ -4,28 +4,20 @@
 	import SlidersIcon from "@lucide/svelte/icons/sliders";
 	import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
-	import SaveIcon from "@lucide/svelte/icons/save";
 
 	let {
 		isDirty = false,
 		loading = false,
-		saving = false,
 		reconciling = false,
-		// Reconcile and save are hidden when left out (the session may not do them).
+		// Reconcile is hidden when left out (the session may not do it). Saving is the save bar's.
 		onReconcile,
 		onRefresh = () => {},
-		onDiscard = () => {},
-		onSave,
 	}: {
 		isDirty?: boolean;
 		loading?: boolean;
-		saving?: boolean;
 		reconciling?: boolean;
 		onReconcile?: () => void;
 		onRefresh?: () => void;
-		onDiscard?: () => void;
-		onSave?: () => void;
 	} = $props();
 </script>
 
@@ -58,7 +50,7 @@
 			variant="outline"
 			size="sm"
 			onclick={onReconcile}
-			disabled={reconciling || loading || saving}
+			disabled={reconciling || loading}
 			title="Audit active dynamic leases against current subnet & pools (RFC 3203 ForceRenew)"
 			class="h-8 text-xs"
 		>
@@ -73,36 +65,11 @@
 			variant="outline"
 			size="sm"
 			onclick={onRefresh}
-			disabled={loading || saving || reconciling}
+			disabled={loading || reconciling}
 			class="h-8 text-xs"
 		>
 			<RefreshCwIcon class={`size-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
 			Refresh
 		</Button>
-
-		{#if onSave}
-		{#if isDirty}
-			<Button
-				variant="ghost"
-				size="sm"
-				onclick={onDiscard}
-				disabled={saving}
-				class="h-8 text-xs"
-			>
-				<RotateCcwIcon class="size-3.5 mr-1.5" />
-				Discard
-			</Button>
-		{/if}
-
-		<Button
-			size="sm"
-			onclick={onSave}
-			disabled={!isDirty || saving || loading}
-			class="h-8 text-xs"
-		>
-			<SaveIcon class={`size-3.5 mr-1.5 ${saving ? "animate-spin" : ""}`} />
-			{saving ? "Saving..." : "Save Server Options"}
-		</Button>
-		{/if}
 	</div>
 </div>

@@ -4,13 +4,13 @@
 	import { onDestroy, onMount } from "svelte";
 	import { Button } from "$lib/components/ui/button";
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-	import SaveIcon from "@lucide/svelte/icons/save";
-	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
 	import { toast } from "svelte-sonner";
 	import HelpPopover from "$lib/components/HelpPopover.svelte";
 	import HardDriveDownloadIcon from "@lucide/svelte/icons/hard-drive-download";
 	import PageHeader from "$lib/components/PageHeader.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
+	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 
 	import TftpVitalsCards from "./components/TftpVitalsCards.svelte";
 	import TftpServerCard from "./components/TftpServerCard.svelte";
@@ -25,7 +25,6 @@
 	} from "$lib/api/client";
 	import type {
 		DhcpOptionsConfig,
-		TftpOptions,
 		StatusResponse,
 		ServiceBanner,
 	} from "$lib/api/types";
@@ -37,10 +36,8 @@
 	const canEdit = $derived(auth.can("config_write"));
 
 	let loading = $state(true);
-	let saving = $state(false);
 	let serviceActionLoading = $state<string | null>(null);
 
-	let fullOptions = $state<DhcpOptionsConfig | null>(null);
 	let systemStatus = $state<StatusResponse | null>(null);
 	let tftpBanner = $state<ServiceBanner | null>(null);
 
@@ -50,30 +47,44 @@
 		);
 	}
 
-	// TFTP Server form fields
-	let enabled = $state(false);
-	let listenAddr = $state("0.0.0.0:69");
-	let rootDir = $state("/var/lib/lanforge/tftp");
-	let blockSize = $state(512);
-	let timeoutSecs = $state(5);
-	let maxRetries = $state(3);
+	/** The TFTP server and its DHCP boot options (66/67), as the form shows them. */
+	interface TftpForm {
+		enabled: boolean;
+		listenAddr: string;
+		rootDir: string;
+		blockSize: number;
+		timeoutSecs: number;
+		maxRetries: number;
+		dhcpV4TftpServer: string;
+		dhcpV4BootFile: string;
+		dhcpV6BootFile: string;
+	}
 
-	// DHCP PXE Integration fields
-	let dhcpV4TftpServer = $state("");
-	let dhcpV4BootFile = $state("");
-	let dhcpV6BootFile = $state("");
+	const d = new Draft<TftpForm>("the TFTP configuration", {
+		enabled: false,
+		listenAddr: "0.0.0.0:69",
+		rootDir: "/var/lib/lanforge/tftp",
+		blockSize: 512,
+		timeoutSecs: 5,
+		maxRetries: 3,
+		dhcpV4TftpServer: "",
+		dhcpV4BootFile: "",
+		dhcpV6BootFile: "",
+	});
+	const f = $derived(d.form);
 
-	let pristineTftpJson = $state("");
-	let pristineDhcpPxeJson = $state("");
-
-	function currentTftpPayload(): TftpOptions {
+	function toForm(opts: DhcpOptionsConfig): TftpForm {
+		const tftp = opts.tftp;
 		return {
-			enabled,
-			listen_addr: listenAddr.trim() || "0.0.0.0:69",
-			root_dir: rootDir.trim() || "/var/lib/lanforge/tftp",
-			block_size: Number(blockSize),
-			timeout: Number(timeoutSecs),
-			max_retries: Number(maxRetries),
+			enabled: tftp?.enabled ?? false,
+			listenAddr: tftp?.listen_addr || "0.0.0.0:69",
+			rootDir: tftp?.root_dir || "/var/lib/lanforge/tftp",
+			blockSize: tftp?.block_size ?? 512,
+			timeoutSecs: tftp?.timeout ?? 5,
+			maxRetries: tftp?.max_retries ?? 3,
+			dhcpV4TftpServer: opts.v4?.tftp_server || "",
+			dhcpV4BootFile: opts.v4?.boot_file || "",
+			dhcpV6BootFile: opts.v6?.boot_file || "",
 		};
 	}
 
@@ -84,24 +95,9 @@
 
 	// RFC 2348 limits block size to 8..65464; timeout and retries follow the server limits.
 	const tftpIssues = $derived({
-		blockSize: intIssue(blockSize, 8, 65464),
-		timeoutSecs: intIssue(timeoutSecs, 1, 60),
-		maxRetries: intIssue(maxRetries, 1, 10),
-	});
-
-	function currentDhcpPxePayload() {
-		return {
-			tftp_server: dhcpV4TftpServer.trim() || null,
-			v4_boot_file: dhcpV4BootFile.trim() || null,
-			v6_boot_file: dhcpV6BootFile.trim() || null,
-		};
-	}
-
-	const isDirty = $derived.by(() => {
-		if (loading) return false;
-		const tftpChanged = JSON.stringify(currentTftpPayload()) !== pristineTftpJson;
-		const dhcpChanged = JSON.stringify(currentDhcpPxePayload()) !== pristineDhcpPxeJson;
-		return tftpChanged || dhcpChanged;
+		blockSize: intIssue(f.blockSize, 8, 65464),
+		timeoutSecs: intIssue(f.timeoutSecs, 1, 60),
+		maxRetries: intIssue(f.maxRetries, 1, 10),
 	});
 
 	async function loadAllData() {
@@ -124,31 +120,8 @@
 			}
 
 			if (optsRes.status === "fulfilled") {
-				fullOptions = optsRes.value;
-				const tftp = optsRes.value.tftp ?? {
-					enabled: false,
-					listen_addr: "0.0.0.0:69",
-					root_dir: "/var/lib/lanforge/tftp",
-					block_size: 512,
-					timeout: 5,
-					max_retries: 3,
-				};
-
-				enabled = tftp.enabled ?? false;
-				listenAddr = tftp.listen_addr || "0.0.0.0:69";
-				rootDir = tftp.root_dir || "/var/lib/lanforge/tftp";
-				blockSize = tftp.block_size ?? 512;
-				timeoutSecs = tftp.timeout ?? 5;
-				maxRetries = tftp.max_retries ?? 3;
-
-				dhcpV4TftpServer = optsRes.value.v4?.tftp_server || "";
-				dhcpV4BootFile = optsRes.value.v4?.boot_file || "";
-				dhcpV6BootFile = optsRes.value.v6?.boot_file || "";
-
-				pristineTftpJson = JSON.stringify(currentTftpPayload());
-				pristineDhcpPxeJson = JSON.stringify(currentDhcpPxePayload());
+				d.load(toForm(optsRes.value));
 			}
-
 			if (sysRes.status === "fulfilled") {
 				systemStatus = sysRes.value;
 			}
@@ -164,77 +137,45 @@
 		}
 	}
 
-	function resetForm() {
-		if (!pristineTftpJson) return;
-		const origTftp: TftpOptions = JSON.parse(pristineTftpJson);
-		enabled = origTftp.enabled ?? false;
-		listenAddr = origTftp.listen_addr ?? "0.0.0.0:69";
-		rootDir = origTftp.root_dir ?? "/var/lib/lanforge/tftp";
-		blockSize = origTftp.block_size ?? 512;
-		timeoutSecs = origTftp.timeout ?? 5;
-		maxRetries = origTftp.max_retries ?? 3;
-
-		if (pristineDhcpPxeJson) {
-			const origDhcp = JSON.parse(pristineDhcpPxeJson);
-			dhcpV4TftpServer = origDhcp.tftp_server || "";
-			dhcpV4BootFile = origDhcp.v4_boot_file || "";
-			dhcpV6BootFile = origDhcp.v6_boot_file || "";
-		}
-		toast.info("Form reset to saved configuration");
-	}
-
-	async function saveAll() {
-		if (!fullOptions) {
-			toast.error("Settings have not loaded yet: refresh the page before saving");
-			return;
-		}
+	/** Save hook of the bar: merges into the daemon's current options (the DHCP page edits them too). */
+	async function save(form: TftpForm): Promise<TftpForm | void> {
 		const issue = tftpIssues.blockSize ?? tftpIssues.timeoutSecs ?? tftpIssues.maxRetries;
 		if (issue) {
 			toast.error("Fix the highlighted TFTP transmission settings before saving");
 			return;
 		}
-		saving = true;
-		try {
-			// Merge into the current server state: DHCP options may have changed since page load.
-			const base = await dhcpOptionsGet();
-			const tftp = currentTftpPayload();
-			const dhcp = currentDhcpPxePayload();
+		const base = await dhcpOptionsGet();
+		await dhcpOptionsUpdate({
+			...base,
+			tftp: {
+				enabled: form.enabled,
+				listen_addr: form.listenAddr.trim() || "0.0.0.0:69",
+				root_dir: form.rootDir.trim() || "/var/lib/lanforge/tftp",
+				block_size: Number(form.blockSize),
+				timeout: Number(form.timeoutSecs),
+				max_retries: Number(form.maxRetries),
+			},
+			v4: {
+				...base.v4,
+				tftp_server: form.dhcpV4TftpServer.trim() || null,
+				boot_file: form.dhcpV4BootFile.trim() || null,
+			},
+			v6: {
+				...base.v6,
+				boot_file: form.dhcpV6BootFile.trim() || null,
+			},
+		});
+		toast.success("TFTP and PXE server settings saved successfully");
 
-			const mergedPayload: DhcpOptionsConfig = {
-				...base,
-				tftp,
-				v4: {
-					...base.v4,
-					tftp_server: dhcp.tftp_server,
-					boot_file: dhcp.v4_boot_file,
-				},
-				v6: {
-					...base.v6,
-					boot_file: dhcp.v6_boot_file,
-				},
-			};
-
-			await dhcpOptionsUpdate(mergedPayload);
-			fullOptions = mergedPayload;
-			pristineTftpJson = JSON.stringify(tftp);
-			pristineDhcpPxeJson = JSON.stringify(dhcp);
-
-			toast.success("TFTP and PXE server settings saved successfully");
-
-			// Refresh banners to sync state
-			later(async () => {
-				try {
-					tftpBanner = findTftpBanner(await serviceBanners());
-				} catch {
-					// non-critical
-				}
-			}, 750);
-		} catch (err: unknown) {
-			const msg = err instanceof Error ? err.message : "Unknown error";
-			toast.error(`Failed to save TFTP configuration: ${msg}`);
-		} finally {
-			saving = false;
-		}
+		// Refresh banners to sync state
+		later(async () => {
+			try {
+				tftpBanner = findTftpBanner(await serviceBanners());
+			} catch {
+				// non-critical
+			}
+		}, 750);
+		return toForm(await dhcpOptionsGet());
 	}
 
 	// Pending banner refreshes, cleared on unmount.
@@ -273,7 +214,7 @@
 	function useLanforgeIp() {
 		const ip = systemStatus?.network?.lan_ipv4;
 		if (ip) {
-			dhcpV4TftpServer = ip;
+			d.form.dhcpV4TftpServer = ip;
 			toast.success(`Option 66 set to Lanforge IP: ${ip}`);
 		} else {
 			toast.error("Lanforge LAN IPv4 address unavailable in system status");
@@ -282,7 +223,7 @@
 
 	onMount(loadAllData);
 
-	const serviceState = $derived(tftpBanner?.state?.toLowerCase() ?? (enabled ? "active" : "inactive"));
+	const serviceState = $derived(tftpBanner?.state?.toLowerCase() ?? (f.enabled ? "active" : "inactive"));
 	const isServiceActive = $derived(serviceState === "active" || serviceState === "online");
 </script>
 
@@ -311,7 +252,7 @@
 					<div class="flex flex-col gap-2.5 text-xs text-muted-foreground">
 						<div class="flex flex-col gap-0.5 border-l-2 border-primary/50 pl-2">
 							<span class="font-semibold text-foreground">1. Root Directory</span>
-							<span>Copy kernels or bootloaders (e.g. <code class="text-foreground">ipxe.efi</code>) to <code class="text-foreground">{rootDir}</code>.</span>
+							<span>Copy kernels or bootloaders (e.g. <code class="text-foreground">ipxe.efi</code>) to <code class="text-foreground">{f.rootDir}</code>.</span>
 						</div>
 						<div class="flex flex-col gap-0.5 border-l-2 border-primary/50 pl-2">
 							<span class="font-semibold text-foreground">2. Active Daemon</span>
@@ -344,31 +285,6 @@
 				/>
 				Refresh
 			</Button>
-
-			{#if isDirty && canEdit}
-				<Button
-					variant="ghost"
-					size="sm"
-					class="cursor-pointer"
-					onclick={resetForm}
-					disabled={saving}
-				>
-					<RotateCcwIcon data-icon="inline-start" />
-					Discard
-				</Button>
-				<Button
-					size="sm"
-					class="cursor-pointer"
-					onclick={saveAll}
-					disabled={saving}
-				>
-					<SaveIcon
-						data-icon="inline-start"
-						class={saving ? "animate-spin" : ""}
-					/>
-					Save Changes
-				</Button>
-			{/if}
 		{/snippet}
 	</PageHeader>
 
@@ -377,9 +293,9 @@
 		{loading}
 		{isServiceActive}
 		{serviceState}
-		{enabled}
-		{listenAddr}
-		{rootDir}
+		enabled={f.enabled}
+		listenAddr={f.listenAddr}
+		rootDir={f.rootDir}
 		{serviceActionLoading}
 		onServiceControl={auth.can("admin") ? handleServiceControl : undefined}
 	/>
@@ -389,25 +305,36 @@
 	<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
 		<TftpServerCard
 			{loading}
-			bind:enabled
-			bind:rootDir
-			bind:listenAddr
-			bind:blockSize
-			bind:timeoutSecs
-			bind:maxRetries
+			bind:enabled={d.form.enabled}
+			bind:rootDir={d.form.rootDir}
+			bind:listenAddr={d.form.listenAddr}
+			bind:blockSize={d.form.blockSize}
+			bind:timeoutSecs={d.form.timeoutSecs}
+			bind:maxRetries={d.form.maxRetries}
 			issues={tftpIssues}
 		/>
 
 		<TftpNetbootCard
 			{loading}
-			bind:dhcpV4TftpServer
-			bind:dhcpV4BootFile
-			bind:dhcpV6BootFile
+			bind:dhcpV4TftpServer={d.form.dhcpV4TftpServer}
+			bind:dhcpV4BootFile={d.form.dhcpV4BootFile}
+			bind:dhcpV6BootFile={d.form.dhcpV6BootFile}
 			lanIpv4={systemStatus?.network?.lan_ipv4}
 			onUseLanforgeIp={useLanforgeIp}
 		/>
 	</div>
 	</fieldset>
 </div>
+
+{#if canEdit}
+	<FloatingSaveBar
+		draft={d}
+		onSave={save}
+		title="Unsaved TFTP Changes"
+		description="TFTP server and DHCP boot options 66/67"
+		saveLabel="Save Changes"
+		disabled={loading}
+	/>
+{/if}
 
 <StopImpactDialog bind:this={stopDialog} />

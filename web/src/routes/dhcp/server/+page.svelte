@@ -6,7 +6,9 @@
 	import { toastReconcileResult } from "../reconcile";
 	import { dhcpOptionsGet, dhcpOptionsUpdate, dhcpReconcile } from "$lib/api/client";
 	import { errorMessage, parseCsvList as parseList } from "$lib/utils";
-	import type { DhcpOptionsConfig, TftpOptions } from "$lib/api/types";
+	import type { DhcpOptionsConfig } from "$lib/api/types";
+	import FloatingSaveBar from "$lib/components/FloatingSaveBar.svelte";
+	import { Draft } from "$lib/utils/draft.svelte";
 
 	import DhcpServerHeader from "./components/DhcpServerHeader.svelte";
 	import DhcpV4OptionsCard from "./components/DhcpV4OptionsCard.svelte";
@@ -17,87 +19,119 @@
 	const canEdit = $derived(auth.can("config_write"));
 
 	let loading = $state(true);
-	let saving = $state(false);
 	let reconciling = $state(false);
-	let pristineJson = $state("");
-	let currentTftpConfig = $state<TftpOptions>({
-		enabled: false,
-		listen_addr: "0.0.0.0:69",
-		root_dir: "/var/lib/lanforge/tftp",
-		block_size: 512,
-		timeout: 5,
-		max_retries: 3,
+
+	/** The editable options as the form shows them: lists as comma-separated text. */
+	interface DhcpServerForm {
+		v4Enabled: boolean;
+		v4Router: string;
+		v4SubnetMask: string;
+		v4DnsStr: string;
+		v4DomainName: string;
+		v4SearchDomainsStr: string;
+		v4NtpStr: string;
+		v4LeaseTime: number;
+		v4TftpServer: string;
+		v4BootFile: string;
+		v6Enabled: boolean;
+		v6LeaseTime: number;
+		v6DnsStr: string;
+		v6SearchDomainsStr: string;
+		v6NtpStr: string;
+		v6BootFile: string;
+		v4RawOptions: Array<{ code: number; value: string }>;
+		v6RawOptions: Array<{ code: number; value: string }>;
+	}
+
+	const d = new Draft<DhcpServerForm>("the DHCP server options", {
+		v4Enabled: true,
+		v4Router: "",
+		v4SubnetMask: "255.255.255.0",
+		v4DnsStr: "",
+		v4DomainName: "",
+		v4SearchDomainsStr: "",
+		v4NtpStr: "",
+		v4LeaseTime: 86400,
+		v4TftpServer: "",
+		v4BootFile: "",
+		v6Enabled: true,
+		v6LeaseTime: 86400,
+		v6DnsStr: "",
+		v6SearchDomainsStr: "",
+		v6NtpStr: "",
+		v6BootFile: "",
+		v4RawOptions: [],
+		v6RawOptions: [],
 	});
+	const f = $derived(d.form);
 
-	// IPv4 Global Settings
-	let v4Enabled = $state(true);
-	let v4Router = $state("192.168.0.1");
-	let v4SubnetMask = $state("255.255.255.0");
-	let v4DnsStr = $state("192.168.0.1");
-	let v4DomainName = $state("");
-	let v4SearchDomainsStr = $state("");
-	let v4NtpStr = $state("162.159.200.1, 216.239.35.0");
-	let v4LeaseTime = $state(86400);
-	let v4TftpServer = $state("");
-	let v4BootFile = $state("");
+	const rawList = (raw: Record<string, string> | undefined) =>
+		Object.entries(raw ?? {}).map(([k, v]) => ({ code: Number(k), value: v }));
 
-	// IPv6 Global Settings
-	let v6Enabled = $state(true);
-	let v6LeaseTime = $state(86400);
-	let v6DnsStr = $state("");
-	let v6SearchDomainsStr = $state("");
-	let v6NtpStr = $state("time.cloudflare.com, time.google.com");
-	let v6BootFile = $state("");
-
-	// Custom Raw Options
-	let v4RawOptions = $state<Array<{ code: number; value: string }>>([]);
-	let v6RawOptions = $state<Array<{ code: number; value: string }>>([]);
-
-	function currentPayload(): DhcpOptionsConfig {
-		const v4RawMap: Record<number, string> = {};
-		for (const opt of v4RawOptions) {
-			if (opt.code) v4RawMap[opt.code] = opt.value;
-		}
-		const v6RawMap: Record<number, string> = {};
-		for (const opt of v6RawOptions) {
-			if (opt.code) v6RawMap[opt.code] = opt.value;
-		}
-
+	function toForm(opts: DhcpOptionsConfig): DhcpServerForm {
 		return {
-			v4: {
-				enabled: v4Enabled,
-				lease_time: Number(v4LeaseTime),
-				router: v4Router.trim() || null,
-				subnet_mask: v4SubnetMask.trim() || null,
-				dns_servers: parseList(v4DnsStr),
-				domain_name: v4DomainName.trim() || null,
-				search_domains: parseList(v4SearchDomainsStr),
-				ntp_servers: parseList(v4NtpStr),
-				tftp_server: v4TftpServer.trim() || null,
-				boot_file: v4BootFile.trim() || null,
-				raw_options: v4RawMap,
-			},
-			v6: {
-				enabled: v6Enabled,
-				lease_time: Number(v6LeaseTime),
-				dns_servers: parseList(v6DnsStr),
-				search_domains: parseList(v6SearchDomainsStr),
-				ntp_servers: parseList(v6NtpStr),
-				boot_file: v6BootFile.trim() || null,
-				raw_options: v6RawMap,
-			},
-			tftp: currentTftpConfig,
+			v4Enabled: opts.v4?.enabled ?? true,
+			v4Router: opts.v4?.router ?? "",
+			v4SubnetMask: opts.v4?.subnet_mask ?? "255.255.255.0",
+			v4DnsStr: (opts.v4?.dns_servers ?? []).join(", "),
+			v4DomainName: opts.v4?.domain_name ?? "",
+			v4SearchDomainsStr: (opts.v4?.search_domains ?? []).join(", "),
+			v4NtpStr: (opts.v4?.ntp_servers ?? []).join(", "),
+			v4LeaseTime: opts.v4?.lease_time ?? 86400,
+			v4TftpServer: opts.v4?.tftp_server ?? "",
+			v4BootFile: opts.v4?.boot_file ?? "",
+			v6Enabled: opts.v6?.enabled ?? true,
+			v6LeaseTime: opts.v6?.lease_time ?? 86400,
+			v6DnsStr: (opts.v6?.dns_servers ?? []).join(", "),
+			v6SearchDomainsStr: (opts.v6?.search_domains ?? []).join(", "),
+			v6NtpStr: (opts.v6?.ntp_servers ?? []).join(", "),
+			v6BootFile: opts.v6?.boot_file ?? "",
+			v4RawOptions: rawList(opts.v4?.raw_options),
+			v6RawOptions: rawList(opts.v6?.raw_options),
 		};
 	}
 
-	const isDirty = $derived.by(() => {
-		if (loading) return false;
-		return JSON.stringify(currentPayload()) !== pristineJson;
-	});
+	/** The options to send: the form over `base`, the daemon's current options (TFTP kept). */
+	function toPayload(form: DhcpServerForm, base: DhcpOptionsConfig): DhcpOptionsConfig {
+		const rawMap = (list: Array<{ code: number; value: string }>) => {
+			const map: Record<number, string> = {};
+			for (const opt of list) {
+				if (opt.code) map[opt.code] = opt.value;
+			}
+			return map;
+		};
+		return {
+			...base,
+			v4: {
+				...base.v4,
+				enabled: form.v4Enabled,
+				lease_time: Number(form.v4LeaseTime),
+				router: form.v4Router.trim() || null,
+				subnet_mask: form.v4SubnetMask.trim() || null,
+				dns_servers: parseList(form.v4DnsStr),
+				domain_name: form.v4DomainName.trim() || null,
+				search_domains: parseList(form.v4SearchDomainsStr),
+				ntp_servers: parseList(form.v4NtpStr),
+				tftp_server: form.v4TftpServer.trim() || null,
+				boot_file: form.v4BootFile.trim() || null,
+				raw_options: rawMap(form.v4RawOptions),
+			},
+			v6: {
+				...base.v6,
+				enabled: form.v6Enabled,
+				lease_time: Number(form.v6LeaseTime),
+				dns_servers: parseList(form.v6DnsStr),
+				search_domains: parseList(form.v6SearchDomainsStr),
+				ntp_servers: parseList(form.v6NtpStr),
+				boot_file: form.v6BootFile.trim() || null,
+				raw_options: rawMap(form.v6RawOptions),
+			},
+		};
+	}
 
 	// Subnet Mask calculation helper
 	const subnetInfo = $derived.by(() => {
-		const trimmed = v4SubnetMask.trim();
+		const trimmed = f.v4SubnetMask.trim();
 		const parts = trimmed.split(".").map(Number);
 		if (parts.length === 4 && parts.every((p) => !isNaN(p) && p >= 0 && p <= 255)) {
 			const u32 =
@@ -136,7 +170,7 @@
 	});
 
 	const humanLeaseDuration = $derived.by(() => {
-		const secs = Number(v4LeaseTime) || 0;
+		const secs = Number(f.v4LeaseTime) || 0;
 		if (secs <= 0) return "invalid (needs at least 1 second)";
 		const d = Math.floor(secs / 86400);
 		const h = Math.floor((secs % 86400) / 3600);
@@ -152,44 +186,7 @@
 	async function loadOptions() {
 		loading = true;
 		try {
-			const opts = await dhcpOptionsGet();
-			v4Enabled = opts.v4?.enabled ?? true;
-			v4Router = opts.v4?.router ?? "";
-			v4SubnetMask = opts.v4?.subnet_mask ?? "255.255.255.0";
-			v4DnsStr = (opts.v4?.dns_servers ?? []).join(", ");
-			v4DomainName = opts.v4?.domain_name ?? "";
-			v4SearchDomainsStr = (opts.v4?.search_domains ?? []).join(", ");
-			v4NtpStr = (opts.v4?.ntp_servers ?? []).join(", ");
-			v4LeaseTime = opts.v4?.lease_time ?? 86400;
-			v4TftpServer = opts.v4?.tftp_server ?? "";
-			v4BootFile = opts.v4?.boot_file ?? "";
-
-			v4RawOptions = Object.entries(opts.v4?.raw_options ?? {}).map(
-				([k, v]) => ({
-					code: Number(k),
-					value: v,
-				}),
-			);
-
-			v6Enabled = opts.v6?.enabled ?? true;
-			v6LeaseTime = opts.v6?.lease_time ?? 86400;
-			v6DnsStr = (opts.v6?.dns_servers ?? []).join(", ");
-			v6SearchDomainsStr = (opts.v6?.search_domains ?? []).join(", ");
-			v6NtpStr = (opts.v6?.ntp_servers ?? []).join(", ");
-			v6BootFile = opts.v6?.boot_file ?? "";
-
-			v6RawOptions = Object.entries(opts.v6?.raw_options ?? {}).map(
-				([k, v]) => ({
-					code: Number(k),
-					value: v,
-				}),
-			);
-
-			if (opts.tftp) {
-				currentTftpConfig = { ...opts.tftp };
-			}
-
-			pristineJson = JSON.stringify(currentPayload());
+			d.load(toForm(await dhcpOptionsGet()));
 		} catch (err) {
 			toast.error(`Failed to load DHCP server options: ${errorMessage(err, String(err))}`);
 		} finally {
@@ -202,31 +199,19 @@
 		return Number.isInteger(secs) && secs >= 1 && secs <= 0xffffffff;
 	}
 
-	async function saveOptions() {
-		if (!validLease(Number(v4LeaseTime))) {
+	/** Save hook of the bar: merges into the daemon's current options (the TFTP page edits them too). */
+	async function save(form: DhcpServerForm): Promise<DhcpServerForm | void> {
+		if (!validLease(Number(form.v4LeaseTime))) {
 			toast.error("IPv4 lease duration must be a whole number of seconds, at least 1");
 			return;
 		}
-		if (!validLease(Number(v6LeaseTime))) {
+		if (!validLease(Number(form.v6LeaseTime))) {
 			toast.error("IPv6 lease duration must be a whole number of seconds, at least 1");
 			return;
 		}
-		saving = true;
-		try {
-			const payload = currentPayload();
-			await dhcpOptionsUpdate(payload);
-			pristineJson = JSON.stringify(payload);
-			toast.success("DHCP server options saved and propagated successfully");
-		} catch (err) {
-			toast.error(`Failed to save options: ${errorMessage(err, String(err))}`);
-		} finally {
-			saving = false;
-		}
-	}
-
-	function discardChanges() {
-		loadOptions();
-		toast.info("Changes discarded");
+		await dhcpOptionsUpdate(toPayload(form, await dhcpOptionsGet()));
+		toast.success("DHCP server options saved and propagated successfully");
+		return toForm(await dhcpOptionsGet());
 	}
 
 	async function reconcileLeases() {
@@ -249,14 +234,11 @@
 <div class="flex flex-col gap-6 w-full">
 	<!-- Action Header -->
 	<DhcpServerHeader
-		{isDirty}
+		isDirty={d.dirty}
 		{loading}
-		{saving}
 		{reconciling}
 		onReconcile={auth.can("device_write") ? reconcileLeases : undefined}
 		onRefresh={loadOptions}
-		onDiscard={discardChanges}
-		onSave={canEdit ? saveOptions : undefined}
 	/>
 
 	{#if loading}
@@ -268,39 +250,50 @@
 		<fieldset disabled={!canEdit} class="contents">
 		<!-- 1. PRIMARY IPv4 SERVER OPTIONS -->
 		<DhcpV4OptionsCard
-			bind:v4Enabled
-			bind:v4Router
-			bind:v4SubnetMask
-			bind:v4DnsStr
-			bind:v4DomainName
-			bind:v4SearchDomainsStr
-			bind:v4NtpStr
-			bind:v4LeaseTime
+			bind:v4Enabled={d.form.v4Enabled}
+			bind:v4Router={d.form.v4Router}
+			bind:v4SubnetMask={d.form.v4SubnetMask}
+			bind:v4DnsStr={d.form.v4DnsStr}
+			bind:v4DomainName={d.form.v4DomainName}
+			bind:v4SearchDomainsStr={d.form.v4SearchDomainsStr}
+			bind:v4NtpStr={d.form.v4NtpStr}
+			bind:v4LeaseTime={d.form.v4LeaseTime}
 			{subnetInfo}
 			{humanLeaseDuration}
 		/>
 
 		<!-- 2. PRIMARY IPv6 SERVER OPTIONS -->
 		<DhcpV6OptionsCard
-			bind:v6Enabled
-			bind:v6LeaseTime
-			bind:v6DnsStr
-			bind:v6SearchDomainsStr
-			bind:v6NtpStr
+			bind:v6Enabled={d.form.v6Enabled}
+			bind:v6LeaseTime={d.form.v6LeaseTime}
+			bind:v6DnsStr={d.form.v6DnsStr}
+			bind:v6SearchDomainsStr={d.form.v6SearchDomainsStr}
+			bind:v6NtpStr={d.form.v6NtpStr}
 		/>
 
 		<!-- 3. PXE & NETWORK BOOT OPTIONS -->
 		<DhcpNetbootCard
-			bind:v4TftpServer
-			bind:v4BootFile
-			bind:v6BootFile
+			bind:v4TftpServer={d.form.v4TftpServer}
+			bind:v4BootFile={d.form.v4BootFile}
+			bind:v6BootFile={d.form.v6BootFile}
 		/>
 
 		<!-- 4. CUSTOM RAW OPTIONS -->
 		<DhcpRawOptionsCard
-			bind:v4RawOptions
-			bind:v6RawOptions
+			bind:v4RawOptions={d.form.v4RawOptions}
+			bind:v6RawOptions={d.form.v6RawOptions}
 		/>
 		</fieldset>
+	{/if}
+
+	{#if canEdit}
+		<FloatingSaveBar
+			draft={d}
+			onSave={save}
+			title="Unsaved DHCP Server Changes"
+			description="Global options sent to every DHCP client"
+			saveLabel="Save Options"
+			disabled={loading}
+		/>
 	{/if}
 </div>
