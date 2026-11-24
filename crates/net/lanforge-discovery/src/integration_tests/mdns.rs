@@ -212,39 +212,87 @@ async fn hostname_of(ctx: &LanforgeContext, mac: MacAddr) -> String {
     String::new()
 }
 
-/// A device known without a name is asked for the name of its address by reverse mDNS (RFC
-/// 6762 §4); its answer names it and it is not asked again. Before, nothing ever sent this
-/// query (the box's capture showed lanforge silent while the AP asked the Echo's name).
+/// Devices known without a name are asked for the name of their address by reverse mDNS (RFC
+/// 6762 §4), IPv4 on the IPv4 group and IPv6-only ones by nibble name on the IPv6 group; their
+/// answers name them and they are not asked again. A device that already has a name (DHCP) is
+/// never asked. Before, nothing ever sent this query (the box's capture showed lanforge silent
+/// while the AP asked the Echo's name).
 #[tokio::test(start_paused = true)]
-async fn unnamed_device_is_asked_for_its_name() {
+async fn unnamed_devices_are_asked_for_their_name_once() {
     let ctx = context();
-    let mac = MacAddr([0x02, 0, 0, 0, 0, 0x32]);
-    let ip = Ipv4Addr::new(192, 168, 1, 32);
+    let mac4 = MacAddr([0x02, 0, 0, 0, 0, 0x32]);
+    let ip4 = Ipv4Addr::new(192, 168, 1, 32);
     let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip,
+        mac: mac4,
+        ip: ip4,
+        is_active: true,
+    });
+    let named = MacAddr([0x02, 0, 0, 0, 0, 0x34]);
+    let _ = ctx.apply(DeviceUpdate::ArpSeen {
+        mac: named,
+        ip: Ipv4Addr::new(192, 168, 1, 34),
+        is_active: true,
+    });
+    let _ = ctx.apply(DeviceUpdate::DhcpHostnameHint {
+        mac: named,
+        hostname: "laptop".to_string(),
+    });
+    let mac6 = MacAddr([0x02, 0, 0, 0, 0, 0x35]);
+    let ip6: Ipv6Addr = "fd00::1:2".parse().expect("address");
+    let _ = ctx.apply(DeviceUpdate::NdpSeen {
+        mac: mac6,
+        ip: ip6,
         is_active: true,
     });
     let (handle, running) = start_inert(&ctx).await;
 
-    let (q, to) = query_within(&handle, Duration::from_secs(10))
-        .await
-        .expect("asked");
-    assert_eq!(q, reverse_query("32.1.168.192.in-addr.arpa"));
-    assert_eq!(to, SocketAddr::from((MDNS_V4, 5353)));
+    let mut asked = Vec::new();
+    while let Some(query) = query_within(&handle, Duration::from_secs(10)).await {
+        asked.push(query);
+        if asked.len() == 2 {
+            break;
+        }
+    }
+    asked.sort_by_key(|(_, to)| *to);
+    assert_eq!(
+        asked,
+        vec![
+            (
+                reverse_query("32.1.168.192.in-addr.arpa"),
+                SocketAddr::from((MDNS_V4, 5353))
+            ),
+            (
+                reverse_query(
+                    "2.0.0.0.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa"
+                ),
+                SocketAddr::from((MDNS_V6, 5353))
+            ),
+        ],
+        "only the two unnamed devices are asked"
+    );
 
     handle
         .inject(
             answer(vec![ptr("32.1.168.192.in-addr.arpa", "echo-dot.local.")]),
-            SocketAddr::from((ip, 5353)),
+            SocketAddr::from((ip4, 5353)),
         )
         .await;
-    assert_eq!(hostname_of(&ctx, mac).await, "echo-dot");
+    handle
+        .inject(
+            answer(vec![ptr(
+                "2.0.0.0.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa",
+                "pixel.local.",
+            )]),
+            SocketAddr::from((ip6, 5353)),
+        )
+        .await;
+    assert_eq!(hostname_of(&ctx, mac4).await, "echo-dot");
+    assert_eq!(hostname_of(&ctx, mac6).await, "pixel");
 
     assert_eq!(
         query_within(&handle, Duration::from_hours(3)).await,
         None,
-        "a named device is not asked again"
+        "named devices are not asked again"
     );
     running.stop().await;
 }
@@ -285,53 +333,12 @@ async fn new_device_is_asked_with_back_off() {
     running.stop().await;
 }
 
-/// A device that already has a name (DHCP) is never asked.
+/// An answer names the device its reverse name belongs to, not whoever sent it. A Bonjour Sleep
+/// Proxy answers the reverse query of a sleeping host from its own address: that answer names
+/// neither the proxy nor its address. An IPv6 answer comes from the responder's link-local
+/// address; a reverse name of another of its addresses still names it.
 #[tokio::test(start_paused = true)]
-async fn named_device_is_not_asked() {
-    let ctx = context();
-    let mac = MacAddr([0x02, 0, 0, 0, 0, 0x34]);
-    let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip: Ipv4Addr::new(192, 168, 1, 34),
-        is_active: true,
-    });
-    let _ = ctx.apply(DeviceUpdate::DhcpHostnameHint {
-        mac,
-        hostname: "laptop".to_string(),
-    });
-    let (handle, running) = start_inert(&ctx).await;
-    assert_eq!(query_within(&handle, Duration::from_hours(2)).await, None);
-    running.stop().await;
-}
-
-/// A device seen only by IPv6 is asked by its nibble name on the IPv6 group.
-#[tokio::test(start_paused = true)]
-async fn ipv6_only_device_is_asked_on_the_ipv6_group() {
-    let ctx = context();
-    let (handle, running) = start_inert(&ctx).await;
-    let mac = MacAddr([0x02, 0, 0, 0, 0, 0x35]);
-    let ip: Ipv6Addr = "fd00::1:2".parse().expect("address");
-    let _ = ctx.apply(DeviceUpdate::NdpSeen {
-        mac,
-        ip,
-        is_active: true,
-    });
-
-    let (q, to) = query_within(&handle, Duration::from_secs(10))
-        .await
-        .expect("asked");
-    assert_eq!(
-        q,
-        reverse_query("2.0.0.0.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa")
-    );
-    assert_eq!(to, SocketAddr::from((MDNS_V6, 5353)));
-    running.stop().await;
-}
-
-/// A Bonjour Sleep Proxy answers the reverse query of a sleeping host from its own address:
-/// that answer names neither the proxy nor its address.
-#[tokio::test(start_paused = true)]
-async fn sleep_proxy_answer_does_not_name_the_proxy() {
+async fn answers_name_the_device_of_the_reverse_name() {
     let ctx = context();
     let proxy = MacAddr([0x02, 0, 0, 0, 0, 0x41]);
     let proxy_ip = Ipv4Addr::new(192, 168, 1, 41);
@@ -340,12 +347,29 @@ async fn sleep_proxy_answer_does_not_name_the_proxy() {
         ip: proxy_ip,
         is_active: true,
     });
+    let v6 = MacAddr([0x02, 0, 0, 0, 0, 0x42]);
+    let ula: Ipv6Addr = "fd00::42".parse().expect("address");
+    let link_local: Ipv6Addr = "fe80::42".parse().expect("address");
+    for ip in [ula, link_local] {
+        let _ = ctx.apply(DeviceUpdate::NdpSeen {
+            mac: v6,
+            ip,
+            is_active: true,
+        });
+    }
     let (handle, running) = start_inert(&ctx).await;
 
     handle
         .inject(
             answer(vec![ptr("40.1.168.192.in-addr.arpa", "macbook.local.")]),
             SocketAddr::from((proxy_ip, 5353)),
+        )
+        .await;
+    let name = "2.4.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa";
+    handle
+        .inject(
+            answer(vec![ptr(name, "pixel.local.")]),
+            SocketAddr::from((link_local, 5353)),
         )
         .await;
     // The proxy's own answer, sent after, is applied: the first one was handled before it.
@@ -355,39 +379,12 @@ async fn sleep_proxy_answer_does_not_name_the_proxy() {
             SocketAddr::from((proxy_ip, 5353)),
         )
         .await;
+    assert_eq!(hostname_of(&ctx, v6).await, "pixel");
     assert_eq!(hostname_of(&ctx, proxy).await, "apple-tv");
     let transient = ctx
         .get_transient_host(&IpAddr::V4(proxy_ip))
         .expect("transient host");
     assert_eq!(transient.hostname.name, "apple-tv");
-    running.stop().await;
-}
-
-/// An IPv6 answer comes from the responder's link-local address; a reverse name of another of
-/// its addresses still names it.
-#[tokio::test(start_paused = true)]
-async fn ipv6_answer_from_link_local_names_the_device() {
-    let ctx = context();
-    let mac = MacAddr([0x02, 0, 0, 0, 0, 0x42]);
-    let ula: Ipv6Addr = "fd00::42".parse().expect("address");
-    let link_local: Ipv6Addr = "fe80::42".parse().expect("address");
-    for ip in [ula, link_local] {
-        let _ = ctx.apply(DeviceUpdate::NdpSeen {
-            mac,
-            ip,
-            is_active: true,
-        });
-    }
-    let (handle, running) = start_inert(&ctx).await;
-
-    let name = "2.4.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa";
-    handle
-        .inject(
-            answer(vec![ptr(name, "pixel.local.")]),
-            SocketAddr::from((link_local, 5353)),
-        )
-        .await;
-    assert_eq!(hostname_of(&ctx, mac).await, "pixel");
     running.stop().await;
 }
 

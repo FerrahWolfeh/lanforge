@@ -127,5 +127,21 @@ mod tests {
             matches!(update_dhcp, Some(DeviceUpdate::SlaacObserved { .. })),
             "Custom suffix (potential Privacy Extension) should also be SlaacObserved at the NDP layer"
         );
+
+        // Outside the prefixes (link-local) or with no prefix configured: never assume SLAAC.
+        let link_local = NeighborEvent::Added {
+            ip: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).into(),
+            mac,
+            ifindex: 1,
+            is_active: true,
+        };
+        assert!(matches!(
+            link_local.to_device_update(None, Some(&prefix)),
+            Some(DeviceUpdate::NdpSeen { .. })
+        ));
+        assert!(matches!(
+            event_slaac.to_device_update(None, None),
+            Some(DeviceUpdate::NdpSeen { .. })
+        ));
     }
 }

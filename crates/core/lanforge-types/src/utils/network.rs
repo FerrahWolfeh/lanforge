@@ -87,3 +87,22 @@ pub const fn is_slaac_iid(ip: &Ipv6Addr, mac: &MacAddr) -> bool {
 
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eui64_link_local_recovers_the_mac_and_rejects_everything_else() {
+        // MAC 3c:0a:7a:d8:11:78, U/L bit inverted in the IID: 0x3c ^ 0x02 = 0x3e.
+        let ll: Ipv6Addr = "fe80::3e0a:7aff:fed8:1178".parse().unwrap();
+        let mac = MacAddr([0x3c, 0x0a, 0x7a, 0xd8, 0x11, 0x78]);
+        assert_eq!(mac_from_eui64_link_local(&ll), Some(mac));
+        assert_eq!(compute_eui64_ip(&"fe80::".parse().unwrap(), &mac), ll);
+
+        let global: Ipv6Addr = "2001:db8::3e0a:7aff:fed8:1178".parse().unwrap();
+        assert_eq!(mac_from_eui64_link_local(&global), None, "not fe80::/10");
+        let privacy: Ipv6Addr = "fe80::1234:5678:9abc:def0".parse().unwrap();
+        assert_eq!(mac_from_eui64_link_local(&privacy), None, "no ff:fe marker");
+    }
+}
