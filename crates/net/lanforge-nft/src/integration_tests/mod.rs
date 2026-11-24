@@ -2,5 +2,6 @@
 //! user would, but live in the lib's test build so `cargo test` links one binary per crate.
 //! Add new test files as modules here, never as new `tests/*.rs` files.
 
+mod common;
 mod sanity_tests;
 mod service_lifecycle;

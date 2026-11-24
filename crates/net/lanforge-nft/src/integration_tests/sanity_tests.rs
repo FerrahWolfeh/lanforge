@@ -1,496 +1,62 @@
+use super::common::{
+    Rule, chain_names, has_flowtable, iface_names, in_chain, input_opens, mentions_dport, objects,
+    rules,
+};
 use crate::ruleset::RulesetBuilder;
 use lanforge_types::network::firewall::{
-    DynamicPortRequest, FirewallConfig, FirewallMode, FirewallPolicy, FirewallZone, L4Protocol,
-    PortForwardRule, ZoneForwarding,
+    DynamicPortRequest, FirewallConfig, FirewallMode, FirewallPolicy, FirewallZone, HostPortRule,
+    L4Protocol, PortForwardRule, ZoneForwarding,
 };
 use nftables::schema::{NfCmd, NfListObject, NfObject, Nftables};
 use nftables::types::NfChainPolicy;
-use std::net::IpAddr;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
-#[test]
-fn test_sanity_host_protection_baseline() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg).build();
-    let json = serde_json::to_string_pretty(&ruleset).unwrap();
-
-    // 1. Must define table inet lanforge and flush command
-    assert!(json.contains("\"lanforge\""), "Table lanforge missing");
-    assert!(json.contains("\"inet\""), "Family inet missing");
-    assert!(json.contains("\"flush\""), "Flush command missing");
-
-    // 2. Must have input chain with base hook
-    assert!(json.contains("\"input\""), "Input chain missing");
-    assert!(json.contains("\"filter\""), "Filter chain type missing");
-
-    // 3. Must allow loopback
-    assert!(json.contains("\"lo\""), "Loopback interface allow missing");
-}
-
-#[test]
-fn test_sanity_primary_lan_auto_bind() {
-    let cfg = FirewallConfig::default(); // default internal zone has empty interfaces
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_primary_lan(Some("lan0"))
+/// The ruleset with ppp0 as WAN and lan0 as the primary LAN.
+fn build(cfg: &FirewallConfig) -> Nftables<'static> {
+    RulesetBuilder::new(cfg)
         .with_active_wan(Some("ppp0"))
-        .build();
-    let json = serde_json::to_string_pretty(&ruleset).unwrap();
-
-    // 1. Must accept input on lan0
-    assert!(
-        json.contains("\"lan0\""),
-        "lan0 should be auto-bound to internal zone"
-    );
-    // 2. Must forward from lan0 to ppp0
-    assert!(
-        json.contains("\"ppp0\""),
-        "ppp0 should be auto-bound to external zone"
-    );
+        .with_primary_lan(Some("lan0"))
+        .build()
 }
 
-#[test]
-fn test_sanity_dynamic_port_registration() {
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["eth0".into()];
+fn zone_mut<'a>(cfg: &'a mut FirewallConfig, name: &str) -> &'a mut FirewallZone {
+    cfg.zones.iter_mut().find(|z| z.name == name).unwrap()
+}
+
+fn forward_rule(ip: &str, external: u16, internal: u16, hairpin: bool) -> PortForwardRule {
+    PortForwardRule {
+        comment: None,
+        src_zone: "external".into(),
+        internal_ip: ip.parse().unwrap(),
+        external_port: external,
+        internal_port: internal,
+        protocol: L4Protocol::Tcp,
+        enable_hairpin: hairpin,
+        family: None,
     }
-
-    let dynamic_ports = vec![
-        DynamicPortRequest {
-            service: "http".into(),
-            zone: "internal".into(),
-            port: 3000,
-            protocol: L4Protocol::Tcp,
-            comment: Some("WebUI dynamic port".into()),
-        },
-        DynamicPortRequest {
-            service: "postgres".into(),
-            zone: "internal".into(),
-            port: 5432,
-            protocol: L4Protocol::Tcp,
-            comment: Some("Internal database".into()),
-        },
-        DynamicPortRequest {
-            service: "web_quic".into(),
-            zone: "internal".into(),
-            port: 443,
-            protocol: L4Protocol::Both,
-            comment: Some("HTTPS and HTTP/3 QUIC".into()),
-        },
-    ];
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_dynamic_ports(&dynamic_ports)
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Verify dynamic ports are included for the zone's interface
-    assert!(json.contains("3000"), "HTTP port 3000 missing");
-    assert!(json.contains("5432"), "Postgres port 5432 missing");
-    assert!(json.contains("443"), "QUIC port 443 missing");
 }
 
-#[test]
-fn test_sanity_zone_policies_and_forwarding_matrix() {
-    let mut cfg = FirewallConfig::default();
-    cfg.zones.push(FirewallZone {
-        name: "guest".into(),
-        interfaces: vec!["vlan20".into()],
+fn zone(name: &str, iface: &str) -> FirewallZone {
+    FirewallZone {
+        name: name.into(),
+        interfaces: vec![iface.into()],
         open_ports: Vec::new(),
         input_policy: FirewallPolicy::Drop,
         forward_policy: FirewallPolicy::Drop,
         masquerade: false,
         mtu_fix: false,
-    });
-    cfg.forwardings.push(ZoneForwarding {
-        from: "guest".into(),
-        to: "external".into(),
-    });
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-    assert!(json.contains("\"forward\""));
-}
-
-#[test]
-fn test_sanity_port_forwarding_and_hairpin_nat() {
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["eth0".into()];
     }
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("Web server".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.100".parse::<IpAddr>().unwrap().into(),
-        external_port: 8080,
-        internal_port: 80,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: true,
-        family: None,
-    });
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-    // Verify NAT table and PREROUTING chain
-    assert!(json.contains("\"prerouting\""), "PREROUTING chain missing");
-    assert!(json.contains("\"dnat\""), "DNAT statement missing");
-    assert!(json.contains("8080"), "External port 8080 missing");
-    assert!(json.contains("80"), "Internal port 80 missing");
-    assert!(json.contains("192.168.1.100"), "Internal target IP missing");
-
-    // Verify hairpin NAT in postrouting
-    assert!(
-        json.contains("\"postrouting\""),
-        "POSTROUTING chain missing"
-    );
-    assert!(
-        json.contains("\"masquerade\""),
-        "Masquerade statement missing"
-    );
 }
 
-#[test]
-fn test_sanity_ipv6_dual_stack_and_icmpv6() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Masquerade must be restricted to IPv4 so IPv6 is routed natively
-    assert!(json.contains("\"ipv4\"") || !cfg.zones.is_empty());
-    // TCP MSS clamping must cover both IPv4 (1452) and IPv6 (1432)
-    assert!(json.contains("1452"));
-    assert!(json.contains("1432"));
-}
-
-#[test]
-fn test_sanity_router_tuning_and_flowtable() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Flowtable offload
-    assert!(json.contains("\"flowtable\"") || json.contains("\"f\""));
-    assert!(json.contains("ppp0"));
-    assert!(json.contains("\"ingress\""));
-}
-
-#[test]
-fn test_sanity_soft_error_resilience() {
-    // A disabled firewall configuration should produce a minimal valid table batch
-    let cfg = FirewallConfig {
-        enabled: false,
-        ..FirewallConfig::default()
-    };
-    let ruleset = RulesetBuilder::new(&cfg).build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    assert!(json.contains("\"lanforge\""));
-    // Disabled config must not generate flowtables or chains
-    assert!(!json.contains("\"flowtable\""));
-    assert!(!json.contains("\"forward\""));
-}
-
-#[test]
-fn test_sanity_zone_policy_transitions() {
-    let mut cfg = FirewallConfig::default();
-    cfg.zones.push(FirewallZone {
-        name: "dmz".into(),
-        interfaces: vec!["eth2".into()],
-        open_ports: Vec::new(),
-        input_policy: FirewallPolicy::Drop,
-        forward_policy: FirewallPolicy::Drop,
-        masquerade: false,
-        mtu_fix: false,
-    });
-
-    // 1. Initial Drop policy
-    let json_drop = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json_drop.contains("\"eth2\""));
-    assert!(json_drop.contains("\"drop\""));
-
-    // 2. Change to Reject policy
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "dmz") {
-        zone.input_policy = FirewallPolicy::Reject;
-    }
-    let json_reject = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json_reject.contains("\"eth2\""));
-    assert!(json_reject.contains("\"reject\""));
-
-    // 3. Change to Accept policy
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "dmz") {
-        zone.input_policy = FirewallPolicy::Accept;
-    }
-    let json_accept = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json_accept.contains("\"eth2\""));
-    assert!(json_accept.contains("\"accept\""));
-}
-
-#[test]
-fn test_sanity_service_port_lifecycle() {
-    use lanforge_types::network::firewall::HostPortRule;
-
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["eth0".into()];
-    }
-
-    // 1. Enable Postgres (5432) on internal zone
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.open_ports.push(HostPortRule {
-            port: 5432,
-            protocol: L4Protocol::Tcp,
-            comment: Some("Postgres Database".into()),
-        });
-    }
-    let json1 = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json1.contains("5432"));
-
-    // 2. Add HTTP (8080) and QUIC (443)
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.open_ports.push(HostPortRule {
-            port: 8080,
-            protocol: L4Protocol::Tcp,
-            comment: Some("HTTP Proxy".into()),
-        });
-        zone.open_ports.push(HostPortRule {
-            port: 443,
-            protocol: L4Protocol::Both,
-            comment: Some("HTTPS QUIC".into()),
-        });
-    }
-    let json2 = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json2.contains("5432"));
-    assert!(json2.contains("8080"));
-    assert!(json2.contains("443"));
-
-    // 3. Remove Postgres (5432)
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.open_ports.retain(|p| p.port != 5432);
-    }
-    let json3 = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(!json3.contains("5432"));
-    assert!(json3.contains("8080"));
-    assert!(json3.contains("443"));
-}
-
-#[test]
-fn test_sanity_port_forwarding_crud() {
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["eth0".into()];
-    }
-
-    // 1. Create port forward (8080 -> 192.168.1.50:80)
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("Web Forward".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.50".parse().unwrap(),
-        external_port: 8080,
-        internal_port: 80,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: true,
-        family: None,
-    });
-    let json1 = serde_json::to_string(
-        &RulesetBuilder::new(&cfg)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(json1.contains("8080"));
-    assert!(json1.contains("192.168.1.50"));
-
-    // 2. Edit port forward (change external port to 8443, target IP to 192.168.1.60)
-    cfg.port_forwards[0].external_port = 8443;
-    cfg.port_forwards[0].internal_ip = "192.168.1.60".parse().unwrap();
-    let json2 = serde_json::to_string(
-        &RulesetBuilder::new(&cfg)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(!json2.contains("8080"));
-    assert!(json2.contains("8443"));
-    assert!(json2.contains("192.168.1.60"));
-
-    // 3. Remove port forward
-    cfg.port_forwards.clear();
-    let json3 = serde_json::to_string(
-        &RulesetBuilder::new(&cfg)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(!json3.contains("8443"));
-    assert!(!json3.contains("192.168.1.60"));
-    // No NAT prerouting chain left (the rpfilter chain also hooks prerouting).
-    assert!(!json3.contains("\"name\":\"prerouting\""));
-    assert!(!json3.contains("\"chain\":\"prerouting\""));
-}
-
-#[test]
-fn test_sanity_flowtable_toggle() {
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["eth0".into()];
-    }
-
-    // 1. Flow offload enabled with active WAN
-    cfg.flow_offload = true;
-    let json_on = serde_json::to_string(
-        &RulesetBuilder::new(&cfg)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(json_on.contains("\"flowtable\""));
-    assert!(json_on.contains("ppp0"));
-    assert!(json_on.contains("eth0"));
-
-    // 2. Flow offload disabled
-    cfg.flow_offload = false;
-    let json_off = serde_json::to_string(
-        &RulesetBuilder::new(&cfg)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(!json_off.contains("\"flowtable\""));
-}
-
-#[test]
-fn test_sanity_firewall_mode_minimal() {
-    let cfg = FirewallConfig {
-        mode: FirewallMode::Minimal,
-        flow_offload: true,
-        ..FirewallConfig::default()
-    };
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Minimal mode must have:
-    // 1. Table lanforge + flush
-    assert!(json.contains("\"lanforge\""));
-    // 2. Forward chain with policy accept and priority -10
-    assert!(json.contains("\"forward\""));
-    assert!(json.contains("-10"));
-    // 3. Output chain with policy accept and priority -10
-    assert!(json.contains("\"output\""));
-    // 4. MSS clamping 1452 and 1432
-    assert!(json.contains("1452"));
-    assert!(json.contains("1432"));
-    // 5. Must NOT have input chain with drop
-    assert!(!json.contains("\"input\""));
-    // 6. Masquerade on ppp0
-    assert!(json.contains("\"masquerade\""));
-    assert!(json.contains("ppp0"));
-}
-
-#[test]
-fn test_sanity_output_chain_and_dnat_in_full_mode() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Full mode must have:
-    // 1. Output chain with MSS clamping
-    assert!(json.contains("\"output\""));
-    // 2. Input chain with ct status dnat accept
-    assert!(json.contains("\"dnat\""));
-    // 3. ICMPv6 using meta l4proto ipv6-icmp
-    assert!(json.contains("\"ipv6-icmp\""));
-    // 4. MLD types
-    assert!(json.contains("mld-listener-query"));
-    assert!(json.contains("mld2-listener-report"));
-}
-
-#[test]
-fn test_sanity_podman_wildcard_in_trusted_zone() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg).build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // Trusted zone must resolve podman* wildcard
-    assert!(json.contains("podman*"));
-}
-
-#[test]
-fn test_sanity_dnat_restricted_to_internal_and_explicit_port_forwards() {
-    use lanforge_types::network::firewall::{L4Protocol, PortForwardRule};
-    use std::net::IpAddr;
-
-    let mut cfg = FirewallConfig::default();
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("qBittorrent IPv6 pinhole".into()),
-        src_zone: "external".into(),
-        protocol: L4Protocol::Tcp,
-        external_port: 6881,
-        internal_ip: "2804:cafe::1".parse::<IpAddr>().unwrap().into(),
-        internal_port: 6881,
-        enable_hairpin: false,
-        family: None,
-    });
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("Web port forward".into()),
-        src_zone: "external".into(),
-        protocol: L4Protocol::Tcp,
-        external_port: 8080,
-        internal_ip: "192.168.0.128".parse::<IpAddr>().unwrap().into(),
-        internal_port: 80,
-        enable_hairpin: true,
-        family: None,
-    });
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // 1. Internal interfaces must have DNAT rules in forward/input
-    assert!(json.contains("lan0"));
-    assert!(json.contains("podman*"));
-
-    // 2. Explicit port forward rules for ppp0 must exist matching target IP and internal port
-    assert!(json.contains("192.168.0.128"));
-    assert!(json.contains("2804:cafe::1"));
-    assert!(json.contains("6881"));
-
-    // 3. Without a rule for 443, no rule in forward allows ppp0 to 443
-    let cfg_clean = FirewallConfig::default();
-    let ruleset_clean = RulesetBuilder::new(&cfg_clean)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-
-    // Must NOT contain any rule matching ppp0 with dnat
-    for obj in ruleset_clean.objects.as_ref() {
-        let obj_str = serde_json::to_string(obj).unwrap();
-        if obj_str.contains("\"rule\"") && obj_str.contains("ppp0") {
-            assert!(
-                !obj_str.contains("\"dnat\""),
-                "ppp0 must NEVER have an unconditional ct status dnat rule! Found: {obj_str}"
-            );
-        }
-    }
+/// The zone's catch-all policy rule in `input`: `iifname X <verdict>` and nothing else.
+fn input_zone_policy<'a>(rules: &'a [Rule], iface: &str) -> Vec<(usize, &'a str)> {
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.chain == "input" && r.expr.len() == 2 && r.iif(iface))
+        .filter_map(|(i, r)| Some((i, r.verdict()?)))
+        .collect()
 }
 
 #[test]
@@ -538,129 +104,6 @@ fn test_sanity_strict_external_wan_drop_policy() {
         found_forward_policy_drop,
         "Forward chain with policy Drop must exist"
     );
-}
-
-#[test]
-fn test_sanity_hairpin_nat_multizone_reflection() {
-    let mut cfg = FirewallConfig::default();
-    if let Some(zone) = cfg.zones.iter_mut().find(|z| z.name == "internal") {
-        zone.interfaces = vec!["lan0".into()];
-    }
-    cfg.zones.push(FirewallZone {
-        name: "guest".into(),
-        interfaces: vec!["vlan20".into()],
-        open_ports: Vec::new(),
-        input_policy: FirewallPolicy::Drop,
-        forward_policy: FirewallPolicy::Drop,
-        masquerade: false,
-        mtu_fix: false,
-    });
-
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("Home Assistant".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.10".parse::<IpAddr>().unwrap().into(),
-        external_port: 8123,
-        internal_port: 8123,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: true,
-        family: None,
-    });
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // 1. Prerouting DNAT must be present for WAN (ppp0) AND internal zones (lan0, vlan20)
-    assert!(json.contains("ppp0"));
-    assert!(json.contains("lan0"));
-    assert!(json.contains("vlan20"));
-    assert!(json.contains("8123"));
-    assert!(json.contains("192.168.1.10"));
-
-    // 2. Postrouting Masquerade for hairpin must be present
-    assert!(json.contains("\"masquerade\""));
-}
-
-#[test]
-fn test_sanity_ipv6_pinhole_native_forwarding_and_no_masquerade() {
-    let mut cfg = FirewallConfig::default();
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("IPv6 Matrix Synapse Pinhole".into()),
-        src_zone: "external".into(),
-        internal_ip: "2001:db8:beef::50".parse::<IpAddr>().unwrap().into(),
-        external_port: 8448,
-        internal_port: 8448,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: false,
-        family: None,
-    });
-
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-
-    let json = serde_json::to_string(&ruleset).unwrap();
-
-    // 1. Forward chain must permit target IPv6 and destination port
-    assert!(json.contains("2001:db8:beef::50"));
-    assert!(json.contains("8448"));
-    assert!(json.contains("\"forward\""));
-
-    // 2. Postrouting masquerade must be restricted to IPv4 only (never masquerade IPv6)
-    for obj in ruleset.objects.as_ref() {
-        let obj_str = serde_json::to_string(obj).unwrap();
-        if obj_str.contains("\"masquerade\"") {
-            assert!(
-                obj_str.contains("\"ipv4\""),
-                "Masquerade rule must be strictly scoped to IPv4! Found: {obj_str}"
-            );
-            assert!(
-                !obj_str.contains("\"ipv6\""),
-                "Masquerade rule must NEVER match IPv6! Found: {obj_str}"
-            );
-        }
-    }
-}
-
-#[test]
-fn test_sanity_dns_and_vowifi_bypass_toggles() {
-    // 1. Enabled bypasses
-    let cfg_enabled = FirewallConfig {
-        bypass_dns: true,
-        bypass_vowifi: true,
-        ..FirewallConfig::default()
-    };
-    let json_enabled = serde_json::to_string(
-        &RulesetBuilder::new(&cfg_enabled)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    // DNS bypass: port 53
-    assert!(json_enabled.contains("\"dport\": 53") || json_enabled.contains("53"));
-    // VoWiFi bypass: ports 500 and 4500
-    assert!(json_enabled.contains("500"));
-    assert!(json_enabled.contains("4500"));
-
-    // 2. Disabled bypasses
-    let cfg_disabled = FirewallConfig {
-        bypass_dns: false,
-        bypass_vowifi: false,
-        ..FirewallConfig::default()
-    };
-    let json_disabled = serde_json::to_string(
-        &RulesetBuilder::new(&cfg_disabled)
-            .with_active_wan(Some("ppp0"))
-            .build(),
-    )
-    .unwrap();
-    // VoWiFi ports should not be in the ruleset
-    assert!(!json_disabled.contains("\"dport\": 500"));
-    assert!(!json_disabled.contains("\"dport\": 4500"));
 }
 
 /// AGENTS.md §4: the WAN is a closed wall. In `input` and `forward`, an `accept` that does not
@@ -728,34 +171,82 @@ fn nas_forwards_config() -> FirewallConfig {
     cfg
 }
 
-/// Every DNAT rule of the built ruleset, as JSON text.
-fn dnat_rules(cfg: &FirewallConfig) -> Vec<String> {
-    let ruleset = RulesetBuilder::new(cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let v = serde_json::to_value(&ruleset).unwrap();
-    v["nftables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|cmd| cmd.get("add").and_then(|a| a.get("rule")))
-        .map(|rule| rule["expr"].to_string())
-        // The DNAT statement, not a `ct status dnat` match.
-        .filter(|expr| expr.contains("{\"dnat\":{"))
-        .collect()
+/// `ct status dnat accept` is unconditional only for the internal and trusted interfaces. The WAN
+/// gets an accept for DNAT'd traffic only through an explicit forward (target address and port),
+/// and an IPv6 pinhole matches the target directly, with no DNAT involved.
+#[test]
+fn test_ct_dnat_accept_is_scoped_to_internal_and_trusted() {
+    let rs = rules(&build(&nas_forwards_config()));
+
+    for chain in ["input", "forward"] {
+        let open: BTreeSet<&str> = in_chain(&rs, chain)
+            .filter(|r| r.ct_dnat() && r.verdict() == Some("accept") && r.expr.len() == 3)
+            .filter_map(Rule::iifname)
+            .collect();
+        assert_eq!(
+            open,
+            BTreeSet::from(["lan0", "tailscale0", "podman*"]),
+            "{chain}: unconditional dnat accept"
+        );
+    }
+    assert!(
+        !in_chain(&rs, "input").any(|r| r.iif("ppp0") && r.ct_dnat()),
+        "a WAN packet carrying dnat flags must not be accepted by the host"
+    );
+
+    let wan: Vec<&Rule> = in_chain(&rs, "forward")
+        .filter(|r| r.iif("ppp0") && r.verdict() == Some("accept"))
+        .collect();
+    for r in &wan {
+        assert!(
+            r.any_payload_field("daddr") && r.dport(6881),
+            "the WAN is let through only to an explicit target: {:?}",
+            r.expr
+        );
+    }
+    assert!(
+        wan.iter()
+            .any(|r| r.ct_dnat() && r.payload("ip", "daddr", "192.168.0.128")),
+        "IPv4 forward: DNAT'd traffic to the target"
+    );
+    assert!(
+        wan.iter()
+            .any(|r| !r.ct_dnat() && r.payload("ip6", "daddr", "2001:db8:cafe:3731::501")),
+        "IPv6 pinhole: routed to the target"
+    );
 }
 
 /// An IPv6 pinhole is routed (AGENTS.md §4): no NAT. A DNAT for it matched the port on every
 /// address of the LAN prefix and rewrote it to the target, so any LAN address "answered" on
 /// that port from the WAN (seen on the box: a SYN to the desktop's GUA got a SYN-ACK from the
-/// NAS), and a ULA target looked reachable.
+/// NAS), and a ULA target looked reachable. Masquerade never touches IPv6.
 #[test]
 fn test_ipv6_pinhole_is_routed_never_nat66() {
-    let rules = dnat_rules(&nas_forwards_config());
-    assert!(!rules.is_empty(), "the IPv4 forward still DNATs");
-    let nat66: Vec<_> = rules.iter().filter(|r| r.contains("\"ip6\"")).collect();
-    assert!(nat66.is_empty(), "IPv6 forwards must not DNAT: {nat66:#?}");
+    let rs = rules(&build(&nas_forwards_config()));
+
+    let dnats: Vec<&Rule> = rs.iter().filter(|r| r.stmt("dnat").is_some()).collect();
+    assert!(!dnats.is_empty(), "the IPv4 forward still DNATs");
+    for r in dnats {
+        assert_eq!(
+            r.stmt("dnat").unwrap()["family"],
+            "ip",
+            "IPv6 forwards must not DNAT: {:?}",
+            r.expr
+        );
+    }
+    // The WAN masquerade is IPv4 only; the hairpin one only touches already DNAT'd (IPv4) flows.
+    let masq: Vec<&Rule> = rs
+        .iter()
+        .filter(|r| r.stmt("masquerade").is_some())
+        .collect();
+    assert!(!masq.is_empty());
+    for r in masq {
+        assert!(
+            r.meta("nfproto", "ipv4") || r.ct_dnat(),
+            "masquerade must be scoped to IPv4: {:?}",
+            r.expr
+        );
+    }
 }
 
 /// A DNAT only rewrites traffic for this router's own addresses (`fib daddr type local`). Without
@@ -763,11 +254,10 @@ fn test_ipv6_pinhole_is_routed_never_nat66() {
 /// to the NAS, and the WAN rule rewrote traffic routed to other addresses.
 #[test]
 fn test_dnat_only_for_the_routers_own_addresses() {
-    let rules = dnat_rules(&nas_forwards_config());
-    let open: Vec<_> = rules
-        .iter()
-        .filter(|r| !(r.contains("\"fib\"") && r.contains("\"daddr\"") && r.contains("\"local\"")))
-        .collect();
+    let rs = rules(&build(&nas_forwards_config()));
+    let dnats: Vec<&Rule> = rs.iter().filter(|r| r.stmt("dnat").is_some()).collect();
+    assert!(!dnats.is_empty());
+    let open: Vec<_> = dnats.iter().filter(|r| !r.fib_local()).collect();
     assert!(
         open.is_empty(),
         "DNAT without a local-destination match: {open:#?}"
@@ -776,58 +266,327 @@ fn test_dnat_only_for_the_routers_own_addresses() {
 
 fn default_with_internal(ifaces: &[&str]) -> FirewallConfig {
     let mut cfg = FirewallConfig::default();
-    cfg.zones
-        .iter_mut()
-        .find(|z| z.name == "internal")
-        .unwrap()
+    zone_mut(&mut cfg, "internal")
         .interfaces
         .extend(ifaces.iter().map(ToString::to_string));
     cfg
 }
 
-/// `ppp*` in `internal` is a prefix match that takes `ppp0`: it gave the WAN the internal
-/// zone's accept policy, the DNS/IKE bypasses, DNAT acceptance and intra-zone forwarding to the
-/// LAN (every LAN IPv6 host open to the internet). A config from the file reaches the compiler
-/// without the API's pre-flight check, so the compiler leaves the pattern out itself.
+/// Zone interface patterns reaching the compiler. A config from the file arrives without the
+/// API's pre-flight check, so the compiler leaves out what would be wrong itself:
+/// - `ppp*` in `internal` is a prefix match that takes `ppp0`: it gave the WAN the internal
+///   zone's accept policy, the DNS/IKE bypasses, DNAT acceptance and intra-zone forwarding to
+///   the LAN (every LAN IPv6 host open to the internet). Without a WAN up nothing can be taken;
+///   the pattern compiles and is left out again when the WAN comes up (recompile on `SessionUp`).
+/// - A bare `*` or an empty name makes nft refuse the whole ruleset (the firewall then keeps an
+///   older one).
+/// - `podman*` was put back into `trusted` (accept input, routed to the LAN) when the admin had
+///   removed it: any container on the router got the router and the LAN.
 #[test]
-fn test_sanity_non_wan_zone_pattern_matching_wan_left_out() {
-    let cfg = default_with_internal(&["ppp*", "br0"]);
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
+fn test_sanity_zone_interface_patterns_are_left_out_when_unsafe() {
+    let names = |cfg: &FirewallConfig, wan: Option<&str>| {
+        let ruleset = RulesetBuilder::new(cfg)
+            .with_active_wan(wan)
+            .with_primary_lan(Some("lan0"))
+            .build();
+        iface_names(&rules(&ruleset))
+    };
+
+    let wan_taken = names(&default_with_internal(&["ppp*", "br0"]), Some("ppp0"));
+    assert!(!wan_taken.contains("ppp*"), "{wan_taken:?}");
     assert!(
-        !json.contains("\"ppp*\""),
-        "a pattern taking the WAN reached the ruleset"
+        wan_taken.contains("br0"),
+        "the zone's other interfaces stay"
     );
-    assert!(json.contains("\"br0\""), "the zone's other interfaces stay");
-    assert!(json.contains("\"lan0\""), "the LAN stays internal");
+    assert!(wan_taken.contains("lan0"), "the LAN stays internal");
+
+    let no_wan = names(&default_with_internal(&["ppp*"]), None);
+    assert!(
+        no_wan.contains("ppp*"),
+        "nothing to take while no WAN is up"
+    );
+
+    let broken = names(&default_with_internal(&["*", ""]), Some("ppp0"));
+    assert!(!broken.contains("*"), "bare `*` reached the ruleset");
+    assert!(!broken.contains(""), "empty name reached the ruleset");
+    assert!(broken.contains("lan0"));
+
+    let mut cfg = FirewallConfig::default();
+    zone_mut(&mut cfg, "trusted")
+        .interfaces
+        .retain(|i| i != "podman*");
+    let running = cfg.effective(None, false, "lan0");
+    let trusted = names(&running, Some("ppp0"));
+    assert!(
+        !trusted.iter().any(|n| n.starts_with("podman")),
+        "podman came back: {trusted:?}"
+    );
+    assert!(trusted.contains("tailscale0"));
 }
 
-/// Without a WAN up nothing can be taken; the pattern compiles and is left out again when the
-/// WAN comes up (the firewall recompiles on `SessionUp`).
+/// The DNS (53) and VoWiFi IKE (500, 4500) bypasses open the router to LAN/trusted clients only:
+/// on a WAN-facing interface they would be an open resolver and an exposed IKE responder.
 #[test]
-fn test_sanity_wildcard_kept_while_no_wan_is_up() {
-    let cfg = default_with_internal(&["ppp*"]);
-    let json = serde_json::to_string(&RulesetBuilder::new(&cfg).build()).unwrap();
-    assert!(json.contains("\"ppp*\""));
+fn test_sanity_dns_and_vowifi_bypasses_follow_their_toggles() {
+    let internal = ["lan0", "tailscale0", "podman*"];
+    let on = rules(&build(&FirewallConfig {
+        bypass_dns: true,
+        bypass_vowifi: true,
+        ..FirewallConfig::default()
+    }));
+    for iface in internal {
+        assert!(input_opens(&on, iface, "udp", 53), "{iface}: dns udp");
+        assert!(input_opens(&on, iface, "tcp", 53), "{iface}: dns tcp");
+        for port in [500, 4500] {
+            assert!(input_opens(&on, iface, "udp", port), "{iface}: ike {port}");
+            // LAN phones reaching the carrier's ePDG.
+            assert!(
+                in_chain(&on, "forward").any(|r| r.iif(iface) && r.payload("udp", "dport", port)),
+                "{iface}: forwarded ike {port}"
+            );
+        }
+    }
+    for port in [53, 500, 4500] {
+        assert!(
+            !on.iter().any(|r| r.iif("ppp0") && r.dport(port)),
+            "the WAN got a bypass for {port}"
+        );
+    }
+
+    let off = rules(&build(&FirewallConfig {
+        bypass_dns: false,
+        bypass_vowifi: false,
+        ..FirewallConfig::default()
+    }));
+    for port in [500, 4500] {
+        assert!(
+            !mentions_dport(&off, port),
+            "port {port} bypass left behind"
+        );
+    }
+    // The default zones also open the DNS host port: only the bypass rules go.
+    let dns = |rs: &[Rule]| rs.iter().filter(|r| r.dport(53)).count();
+    assert_eq!(
+        dns(&on) - dns(&off),
+        2 * internal.len(),
+        "udp+tcp per interface"
+    );
 }
 
-/// A bare `*` makes nft refuse the whole ruleset (the firewall then keeps an older one).
+/// Host ports of a zone, the dynamic ones services register, and the zone's own policy. The
+/// zone's policy rule comes after its ports (a `drop` ahead of them would hide every port) and
+/// follows the configured verdict.
 #[test]
-fn test_sanity_bare_star_and_empty_interface_left_out() {
-    let cfg = default_with_internal(&["*", ""]);
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-    assert!(!json.contains("\"*\""), "bare `*` reached the ruleset");
+fn test_sanity_host_ports_and_zone_policy_follow_the_config() {
+    let mut cfg = FirewallConfig::default();
+    zone_mut(&mut cfg, "internal").interfaces = vec!["eth0".into()];
+    cfg.zones.push(zone("dmz", "eth2"));
+    let port = |port, protocol| HostPortRule {
+        port,
+        protocol,
+        comment: None,
+    };
+
+    zone_mut(&mut cfg, "internal")
+        .open_ports
+        .push(port(5432, L4Protocol::Tcp));
+    let rs = rules(&build(&cfg));
+    assert!(input_opens(&rs, "eth0", "tcp", 5432));
+    assert!(!input_opens(&rs, "eth0", "udp", 5432), "tcp only");
     assert!(
-        !json.contains("\"iifname\"}},\"right\":\"\""),
-        "empty name reached the ruleset"
+        !input_opens(&rs, "eth2", "tcp", 5432),
+        "only the zone's own interface"
     );
+    assert!(!input_opens(&rs, "ppp0", "tcp", 5432), "never the WAN");
+
+    // More ports, and a dynamic one the WebUI registers.
+    {
+        let internal = zone_mut(&mut cfg, "internal");
+        internal.open_ports.push(port(8080, L4Protocol::Tcp));
+        internal.open_ports.push(port(443, L4Protocol::Both));
+    }
+    let dynamic = [DynamicPortRequest {
+        service: "webui".into(),
+        zone: "internal".into(),
+        port: 3000,
+        protocol: L4Protocol::Both,
+        comment: None,
+    }];
+    let rs = rules(
+        &RulesetBuilder::new(&cfg)
+            .with_active_wan(Some("ppp0"))
+            .with_dynamic_ports(&dynamic)
+            .build(),
+    );
+    for (proto, p) in [
+        ("tcp", 5432),
+        ("tcp", 8080),
+        ("tcp", 443),
+        ("udp", 443),
+        ("tcp", 3000),
+        ("udp", 3000),
+    ] {
+        assert!(input_opens(&rs, "eth0", proto, p), "{proto} {p}");
+    }
+    assert!(
+        !input_opens(&rs, "eth2", "tcp", 3000),
+        "dynamic ports stay in their zone"
+    );
+
+    // Remove one: the others stay.
+    zone_mut(&mut cfg, "internal")
+        .open_ports
+        .retain(|p| p.port != 5432);
+    let rs = rules(&build(&cfg));
+    assert!(!mentions_dport(&rs, 5432));
+    assert!(input_opens(&rs, "eth0", "tcp", 8080) && input_opens(&rs, "eth0", "udp", 443));
+
+    // Zone policy: one catch-all per interface, after the zone's ports, with the set verdict.
+    let ports_before_policy = |rs: &[Rule]| {
+        let policy = input_zone_policy(rs, "eth0");
+        assert_eq!(policy.len(), 1, "{policy:?}");
+        let last_port = rs
+            .iter()
+            .rposition(|r| r.chain == "input" && r.iif("eth0") && r.dport(8080))
+            .unwrap();
+        assert!(
+            last_port < policy[0].0,
+            "the zone policy hides the zone's ports"
+        );
+    };
+    ports_before_policy(&rs);
+    for (policy, verdict) in [
+        (FirewallPolicy::Drop, "drop"),
+        (FirewallPolicy::Reject, "reject"),
+        (FirewallPolicy::Accept, "accept"),
+    ] {
+        zone_mut(&mut cfg, "dmz").input_policy = policy;
+        let rs = rules(&build(&cfg));
+        let got: Vec<&str> = input_zone_policy(&rs, "eth2").iter().map(|p| p.1).collect();
+        assert_eq!(got, [verdict]);
+    }
+}
+
+/// Port forwards through their lifecycle: a WAN DNAT plus the hairpin one on every internal
+/// interface (internal clients asking for the external port), the hairpin masquerade, and, once
+/// edited or removed, nothing of the old forward left in any rule.
+#[test]
+fn test_sanity_port_forward_and_hairpin_follow_the_config() {
+    let dnat_of = |rs: &[Rule]| -> Vec<(String, Value)> {
+        in_chain(rs, "prerouting")
+            .filter_map(|r| Some((r.iifname()?.to_string(), r.stmt("dnat")?.clone())))
+            .collect()
+    };
+
+    let mut cfg = FirewallConfig::default();
+    zone_mut(&mut cfg, "internal").interfaces = vec!["eth0".into()];
+    cfg.zones.push(zone("guest", "vlan20"));
+    cfg.forwardings.push(ZoneForwarding {
+        from: "guest".into(),
+        to: "external".into(),
+    });
+    cfg.port_forwards
+        .push(forward_rule("192.168.1.100", 8080, 80, true));
+
+    let rs = rules(&build(&cfg));
+    let ifaces: BTreeSet<String> = dnat_of(&rs).into_iter().map(|d| d.0).collect();
+    for iface in ["ppp0", "eth0", "lan0", "vlan20"] {
+        assert!(ifaces.contains(iface), "{iface}: {ifaces:?}");
+    }
+    for r in in_chain(&rs, "prerouting") {
+        assert!(r.payload("tcp", "dport", 8080), "{:?}", r.expr);
+        let dnat = r.stmt("dnat").unwrap();
+        assert_eq!(
+            (&dnat["addr"], &dnat["port"]),
+            (&json!("192.168.1.100"), &json!(80))
+        );
+    }
+    assert!(
+        in_chain(&rs, "postrouting").any(|r| r.iif("lan0")
+            && r.meta("oifname", "lan0")
+            && r.ct_dnat()
+            && r.verdict() == Some("masquerade")),
+        "hairpin masquerade"
+    );
+    assert!(
+        in_chain(&rs, "postrouting")
+            .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade")),
+        "WAN masquerade"
+    );
+
+    // Edit: another external port and target. Nothing of the old forward remains.
+    cfg.port_forwards[0].external_port = 8443;
+    cfg.port_forwards[0].internal_ip = "192.168.1.60".parse().unwrap();
+    let rs = rules(&build(&cfg));
+    assert!(
+        !mentions_dport(&rs, 8080),
+        "the old external port is still matched"
+    );
+    assert_eq!(dnat_of(&rs).len(), ifaces.len());
+    for r in in_chain(&rs, "prerouting") {
+        assert!(r.payload("tcp", "dport", 8443), "{:?}", r.expr);
+        assert_eq!(r.stmt("dnat").unwrap()["addr"], "192.168.1.60");
+    }
+    assert!(
+        !rs.iter().any(|r| r.payload("ip", "daddr", "192.168.1.100")),
+        "the old target is still matched"
+    );
+
+    // Remove: no NAT chain for it, no hairpin masquerade.
+    cfg.port_forwards.clear();
+    let built = build(&cfg);
+    let rs = rules(&built);
+    assert!(!chain_names(&built).iter().any(|c| c == "prerouting"));
+    assert!(!rs.iter().any(|r| r.stmt("dnat").is_some()));
+    assert!(!mentions_dport(&rs, 8443));
+    assert!(!in_chain(&rs, "postrouting").any(Rule::ct_dnat));
+}
+
+/// Modes: minimal filters nothing (no input chain, no reverse-path filter, accept policies) but
+/// still masquerades the WAN; a disabled firewall or one with no zone interface compiles to an
+/// empty table / no `rpfilter`.
+#[test]
+fn test_sanity_firewall_modes_compile_what_they_promise() {
+    let minimal = build(&FirewallConfig {
+        mode: FirewallMode::Minimal,
+        flow_offload: true,
+        ..FirewallConfig::default()
+    });
+    let names = chain_names(&minimal);
+    for expected in ["forward", "output", "postrouting"] {
+        assert!(names.iter().any(|n| n == expected), "{names:?}");
+    }
+    for refused in ["input", "rpfilter"] {
+        assert!(!names.iter().any(|n| n == refused), "minimal has {refused}");
+    }
+    for chain in objects(&minimal)
+        .iter()
+        .filter_map(|o| o.pointer("/add/chain"))
+        .filter(|c| c["name"] == "forward" || c["name"] == "output")
+    {
+        assert_eq!(chain["policy"], "accept", "{chain}");
+        assert_eq!(chain["prio"], -10, "{chain}");
+    }
+    assert!(has_flowtable(&minimal));
+    assert!(
+        rules(&minimal)
+            .iter()
+            .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade"))
+    );
+
+    let disabled = build(&FirewallConfig {
+        enabled: false,
+        ..FirewallConfig::default()
+    });
+    assert!(chain_names(&disabled).is_empty() && rules(&disabled).is_empty());
+    assert!(!has_flowtable(&disabled));
+
+    let mut bare = FirewallConfig::default();
+    for zone in &mut bare.zones {
+        zone.interfaces.clear();
+    }
+    let bare = RulesetBuilder::new(&bare).build();
+    assert!(!chain_names(&bare).iter().any(|n| n == "rpfilter"));
 }
 
 /// DHCPv6 client port: UDP 546 was accepted on every interface and both families, from
@@ -862,28 +621,6 @@ fn test_sanity_dhcpv6_client_port_only_to_link_local() {
         );
         assert!(rule.contains("\"right\":547}"), "server port: {rule}");
     }
-}
-
-/// `podman*` was put back into `trusted` (accept input, routed to the LAN) when the admin had
-/// removed it: any container on the router got the router and the LAN. The default zones still
-/// list it; a file without it keeps it out.
-#[test]
-fn test_sanity_podman_stays_out_of_trusted_when_removed() {
-    let mut cfg = FirewallConfig::default();
-    cfg.zones
-        .iter_mut()
-        .find(|z| z.name == "trusted")
-        .unwrap()
-        .interfaces
-        .retain(|i| i != "podman*");
-    let running = cfg.effective(None, false, "lan0");
-    let ruleset = RulesetBuilder::new(&running)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let json = serde_json::to_string(&ruleset).unwrap();
-    assert!(!json.contains("podman"), "podman came back");
-    assert!(json.contains("\"tailscale0\""));
 }
 
 /// The default config with its `external` zone renamed `isp`: an uplink by what it does
@@ -957,21 +694,19 @@ fn test_sanity_uplink_zone_with_another_name_faces_the_wan() {
 
 /// The `rpfilter` chain's rules, as JSON expressions.
 fn rpfilter_rules(ruleset: &Nftables<'static>) -> Vec<String> {
-    let v = serde_json::to_value(ruleset).unwrap();
-    v["nftables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|cmd| cmd.get("add").and_then(|a| a.get("rule")))
-        .filter(|rule| rule["chain"] == "rpfilter")
-        .map(|rule| rule["expr"].to_string())
+    rules(ruleset)
+        .into_iter()
+        .filter(|r| r.chain == "rpfilter")
+        .map(|r| Value::Array(r.expr).to_string())
         .collect()
 }
 
 /// §2.2 anti-spoofing: nothing checked a packet's source against the interface it came in on,
 /// so a LAN host could send as any address (another host, the internet) and the WAN could send
 /// as the LAN. Strict reverse-path filter (RFC 3704 §2.2) on every zone interface, the WAN
-/// too, in a raw-priority prerouting chain; the full and the lockdown ruleset alike.
+/// too, in a raw-priority prerouting chain; the full and the lockdown ruleset alike. The only
+/// sources with no route by design are exempt, and they come first: a DHCPv4 client's `0.0.0.0`
+/// (only to the server port) and IPv6 `::` (only ICMPv6: DAD, MLD); nothing else.
 #[test]
 fn test_sanity_rpfilter_drops_spoofed_sources_on_every_zone_interface() {
     let cfg = FirewallConfig::default();
@@ -979,12 +714,9 @@ fn test_sanity_rpfilter_drops_spoofed_sources_on_every_zone_interface() {
         .with_active_wan(Some("ppp0"))
         .with_primary_lan(Some("lan0"));
     for ruleset in [builder.build(), builder.build_lockdown()] {
-        let v = serde_json::to_value(&ruleset).unwrap();
-        let chain = v["nftables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|cmd| cmd.get("add").and_then(|a| a.get("chain")))
+        let chain = objects(&ruleset)
+            .into_iter()
+            .filter_map(|o| o.pointer("/add/chain").cloned())
             .find(|c| c["name"] == "rpfilter")
             .expect("rpfilter chain");
         assert_eq!(chain["hook"], "prerouting");
@@ -1011,66 +743,28 @@ fn test_sanity_rpfilter_drops_spoofed_sources_on_every_zone_interface() {
             !rules.iter().any(|r| r.contains("\"lo\"")),
             "the router's own traffic is not checked"
         );
+
+        let accepts: Vec<&String> = rules.iter().filter(|r| r.contains("\"accept\"")).collect();
+        assert_eq!(accepts.len(), 2, "{accepts:?}");
+        let first_drop = rules.iter().position(|r| r.contains("\"drop\"")).unwrap();
+        assert!(
+            rules[..first_drop].iter().all(|r| r.contains("\"accept\"")),
+            "exemptions come first: {rules:?}"
+        );
+        let dhcp = accepts
+            .iter()
+            .find(|r| r.contains("\"0.0.0.0\""))
+            .expect("DHCPv4 exemption");
+        assert!(
+            dhcp.contains("\"right\":68}") && dhcp.contains("\"right\":67}"),
+            "{dhcp}"
+        );
+        let unspecified = accepts
+            .iter()
+            .find(|r| r.contains("\"right\":\"::\""))
+            .expect(":: exemption");
+        assert!(unspecified.contains("\"ipv6-icmp\""), "{unspecified}");
     }
-}
-
-/// The sources with no route by design: a DHCPv4 client's `0.0.0.0` (only to the server
-/// port) and IPv6 `::` (only ICMPv6: DAD, MLD). They are let through before the drop rules;
-/// nothing else is.
-#[test]
-fn test_sanity_rpfilter_exempts_only_dhcp_discover_and_unspecified_icmpv6() {
-    let cfg = FirewallConfig::default();
-    let ruleset = RulesetBuilder::new(&cfg)
-        .with_active_wan(Some("ppp0"))
-        .with_primary_lan(Some("lan0"))
-        .build();
-    let rules = rpfilter_rules(&ruleset);
-    let accepts: Vec<&String> = rules.iter().filter(|r| r.contains("\"accept\"")).collect();
-    assert_eq!(accepts.len(), 2, "{accepts:?}");
-    let first_drop = rules.iter().position(|r| r.contains("\"drop\"")).unwrap();
-    assert!(
-        rules[..first_drop].iter().all(|r| r.contains("\"accept\"")),
-        "exemptions come first: {rules:?}"
-    );
-
-    let dhcp = accepts
-        .iter()
-        .find(|r| r.contains("\"0.0.0.0\""))
-        .expect("DHCPv4 exemption");
-    assert!(
-        dhcp.contains("\"right\":68}") && dhcp.contains("\"right\":67}"),
-        "{dhcp}"
-    );
-    let unspecified = accepts
-        .iter()
-        .find(|r| r.contains("\"right\":\"::\""))
-        .expect(":: exemption");
-    assert!(unspecified.contains("\"ipv6-icmp\""), "{unspecified}");
-}
-
-/// Minimal mode filters nothing (no input chain); it gets no reverse-path filter either. A
-/// firewall with no zone interface at all has nothing to check.
-#[test]
-fn test_sanity_rpfilter_absent_in_minimal_mode_and_without_interfaces() {
-    let minimal = FirewallConfig {
-        mode: FirewallMode::Minimal,
-        ..FirewallConfig::default()
-    };
-    let json = serde_json::to_string(
-        &RulesetBuilder::new(&minimal)
-            .with_active_wan(Some("ppp0"))
-            .with_primary_lan(Some("lan0"))
-            .build(),
-    )
-    .unwrap();
-    assert!(!json.contains("rpfilter"));
-
-    let mut bare = FirewallConfig::default();
-    for zone in &mut bare.zones {
-        zone.interfaces.clear();
-    }
-    let json = serde_json::to_string(&RulesetBuilder::new(&bare).build()).unwrap();
-    assert!(!json.contains("rpfilter"));
 }
 
 /// Every MSS clamp must only lower the MSS: a rule that sets `maxseg size` without first
