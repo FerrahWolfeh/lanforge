@@ -1147,6 +1147,16 @@ async fn test_bad_input_maps_to_4xx_never_500() {
     }
 }
 
+/// A service that is not running (here: no DNS engine) is a 503 the client can retry, not a 500.
+#[tokio::test]
+async fn a_service_that_is_not_running_is_a_503() {
+    let app = TestApp::no_auth().await;
+    for uri in ["/api/v1/dns/cache", "/api/v1/dns/cache/stats"] {
+        let (status, body) = app.get(uri).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+    }
+}
+
 /// The `WebUI` reads JSON numbers as doubles: a 63-bit content-hash id comes back rounded, so it
 /// removes by the rule's content instead.
 #[tokio::test]
@@ -1799,7 +1809,7 @@ async fn test_log_level_contract() {
 }
 
 #[tokio::test]
-async fn test_setup_http_maps_rejected_to_400_and_error_to_500() {
+async fn test_setup_http_maps_rejected_to_400_and_a_missing_storage_to_503() {
     use lanforge_core::service::{AsyncService, ServiceHandle};
     use lanforge_db::LogDb;
     use lanforge_db::config::DatabaseConfig;
@@ -1807,12 +1817,12 @@ async fn test_setup_http_maps_rejected_to_400_and_error_to_500() {
     use lanforge_types::system::ServiceId;
     use tokio::task::yield_now;
 
-    // 1. Without a storage worker, handle_setup returns Response::Error -> HTTP 500.
+    // 1. Without a storage worker, handle_setup returns Response::Unavailable -> HTTP 503.
     let db = in_memory_db();
     let state = bare_state(&db);
     let router = build_router(state);
     let res = router.clone().oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     // 2. With a storage worker, invalid input returns Response::Rejected -> HTTP 400.
     let db2 = in_memory_db();

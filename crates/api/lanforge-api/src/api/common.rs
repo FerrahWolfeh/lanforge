@@ -133,6 +133,9 @@ pub enum RpcCallError {
     /// The item the request names does not exist.
     #[error("{0}")]
     NotFound(String),
+    /// The service the request needs is not running.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 use lanforge_types::config::DomainSet;

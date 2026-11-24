@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 impl ClientContext {
     pub async fn handle_db_log_clean(&self) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -24,7 +24,7 @@ impl ClientContext {
 
     pub async fn handle_db_prune(&self) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -56,7 +56,7 @@ impl ClientContext {
 
     pub async fn handle_db_reset(&self) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };

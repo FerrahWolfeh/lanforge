@@ -1097,6 +1097,7 @@ impl ClientContext {
         match response {
             Response::Rejected { error } => RpcCallError::Rejected(error),
             Response::NotFound { error } => RpcCallError::NotFound(error),
+            Response::Unavailable { error } => RpcCallError::Unavailable(error),
             Response::Error { error } => Self::map_error(error),
             _ => RpcCallError::InvalidResponseType,
         }

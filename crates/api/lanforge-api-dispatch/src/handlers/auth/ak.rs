@@ -17,7 +17,7 @@ impl ClientContext {
         expires_at: Option<i64>,
     ) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -64,7 +64,7 @@ impl ClientContext {
 
     pub async fn handle_ak_delete(&self, id_or_name: String) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -88,7 +88,7 @@ impl ClientContext {
 
     pub async fn handle_ak_renew(&self, id_or_name: String) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -125,7 +125,7 @@ impl ClientContext {
 
     pub async fn handle_ak_list(&self) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };

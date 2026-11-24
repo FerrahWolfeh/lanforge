@@ -147,15 +147,39 @@ async fn firewall_commit_of_another_tx_is_rejected() {
     assert!(matches!(resp, Response::Rejected { .. }), "{resp:?}");
 }
 
-/// Without a DNS handle the daemon failed (`Error`); with one that refuses the question, the
-/// caller's input was bad (`Rejected`).
+/// A service that is not running (disabled, or not up yet) is `Unavailable` (HTTP 503), not a
+/// server fault.
 #[tokio::test]
-async fn dns_query_parse_error_is_rejected_while_a_missing_handle_stays_error() {
+async fn a_service_that_is_not_running_is_unavailable() {
+    let client = test_client();
+    let unavailable = |resp: Response, what: &str| {
+        assert!(
+            matches!(resp, Response::Unavailable { .. }),
+            "{what}: {resp:?}"
+        );
+    };
+
+    unavailable(
+        client.handle_dns_query("example.com".into(), None).await,
+        "dns query",
+    );
+    unavailable(
+        client.handle_dns_cache_dump(None, None, None, None).await,
+        "dns cache",
+    );
+    unavailable(client.handle_dns_cache_stats_ext().await, "dns cache stats");
+    unavailable(
+        client.handle_ak_renew("token".into()).await,
+        "storage (tokens)",
+    );
+    unavailable(client.handle_db_reset().await, "storage (db reset)");
+}
+
+/// With a DNS handle that refuses the question, the caller's input was bad (`Rejected`).
+#[tokio::test]
+async fn dns_query_parse_error_is_rejected() {
     let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
     let client = client_of(ctx.clone());
-
-    let missing = client.handle_dns_query("example.com".into(), None).await;
-    assert!(matches!(missing, Response::Error { .. }), "{missing:?}");
 
     let (tx, mut rx) = mpsc::channel::<(DnsRequest, oneshot::Sender<DnsResponse>)>(4);
     tokio::spawn(async move {

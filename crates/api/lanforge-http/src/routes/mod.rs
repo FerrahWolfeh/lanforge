@@ -66,6 +66,11 @@ pub fn failure_to_http(response: Response) -> AxumResponse {
         Response::NotFound { error } => {
             (StatusCode::NOT_FOUND, Json(HttpErrorResponse { error })).into_response()
         }
+        Response::Unavailable { error } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HttpErrorResponse { error }),
+        )
+            .into_response(),
         Response::Error { error } => response_error_to_http(error),
         _ => invalid_response_to_http(),
     }

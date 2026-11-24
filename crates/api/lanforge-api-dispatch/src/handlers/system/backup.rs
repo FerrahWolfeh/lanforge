@@ -32,7 +32,7 @@ impl ClientContext {
             }
         };
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
@@ -84,7 +84,7 @@ impl ClientContext {
             };
         };
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };

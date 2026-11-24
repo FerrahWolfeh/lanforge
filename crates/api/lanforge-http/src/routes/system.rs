@@ -244,6 +244,11 @@ async fn handle_setup(
             Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
+        ApiResponse::Unavailable { error } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
         ApiResponse::Error { error } => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": error })),

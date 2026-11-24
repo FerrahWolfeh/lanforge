@@ -22,7 +22,7 @@ impl ClientContext {
             };
         };
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service not available".into(),
             };
         };

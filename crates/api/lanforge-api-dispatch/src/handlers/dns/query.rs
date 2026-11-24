@@ -8,6 +8,8 @@ use tracing::debug;
 
 enum DiagnosticError {
     Rejected(String),
+    /// The DNS service is not running.
+    Unavailable(String),
     Internal(String),
 }
 
@@ -30,6 +32,7 @@ impl ClientContext {
             Err(DiagnosticError::Rejected(e)) => Response::Rejected {
                 error: format!("DNS resolution failed: {e}"),
             },
+            Err(DiagnosticError::Unavailable(e)) => Response::Unavailable { error: e },
             Err(DiagnosticError::Internal(e)) => Response::Error {
                 error: format!("DNS resolution failed: {e}"),
             },
@@ -42,8 +45,8 @@ impl ClientContext {
         qtype: DnsRecordType,
     ) -> Result<(Vec<DnsRecordEntry>, bool, String), DiagnosticError> {
         let Some(handle) = self.ctx.dns_handle() else {
-            return Err(DiagnosticError::Internal(
-                "DNS service handle not available".into(),
+            return Err(DiagnosticError::Unavailable(
+                "DNS service not available".into(),
             ));
         };
 
@@ -80,7 +83,7 @@ impl ClientContext {
     ) -> Response {
         let limit = n.unwrap_or(100);
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service handle is not available".to_string(),
             };
         };
