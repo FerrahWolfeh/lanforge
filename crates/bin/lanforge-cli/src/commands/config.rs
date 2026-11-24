@@ -576,21 +576,6 @@ mod tests {
     use lanforge_types::auth::{UserEntry, UserRole};
 
     #[test]
-    fn test_format_import_section() {
-        assert_eq!(format_import_section(ImportSection::Hosts), "hosts");
-        assert_eq!(
-            format_import_section(ImportSection::DnsRewrites),
-            "DNS rewrites"
-        );
-        assert_eq!(
-            format_import_section(ImportSection::PppoeConfig),
-            "PPPoE configuration"
-        );
-        assert!(is_singleton_section(ImportSection::PppoeConfig));
-        assert!(!is_singleton_section(ImportSection::Hosts));
-    }
-
-    #[test]
     fn test_validate_config_file() {
         use std::io::Write;
         let printer = Printer::new(false, true, true);

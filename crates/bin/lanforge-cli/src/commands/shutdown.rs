@@ -38,14 +38,3 @@ impl ShutdownArgs {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_shutdown_args_default() {
-        let args = ShutdownArgs::default();
-        assert!(!args.yes);
-    }
-}

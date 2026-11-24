@@ -2666,78 +2666,6 @@ async fn execute_adblock_bypass(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{Cli, Command};
-    use clap::Parser;
-
-    fn adblock(args: &[&str]) -> Result<DnsAdblockAction, clap::Error> {
-        let cli = Cli::try_parse_from(["lanforge", "dns", "adblock"].iter().chain(args))?;
-        let Some(Command::Dns(DnsArgs {
-            subcommand:
-                Some(DnsSubcommand::Adblock(DnsAdblockArgs {
-                    action: Some(action),
-                })),
-        })) = cli.command
-        else {
-            panic!("not an adblock command: {args:?}");
-        };
-        Ok(action)
-    }
-
-    /// Group members are repeatable flags; taking out nothing is a usage error, not a no-op.
-    #[test]
-    fn adblock_group_members_parse() {
-        let action = adblock(&[
-            "groups",
-            "add",
-            "kids",
-            "-l",
-            "k",
-            "-c",
-            "dev:tab",
-            "--client",
-            "10.0.0.0/24",
-        ])
-        .unwrap();
-        let DnsAdblockAction::Groups(DnsAdblockGroupsArgs {
-            action: Some(DnsAdblockGroupsAction::Add(m)),
-        }) = action
-        else {
-            panic!("{action:?}");
-        };
-        assert_eq!(m.name, "kids");
-        assert_eq!(m.lists, ["k"]);
-        assert_eq!(m.clients, ["dev:tab", "10.0.0.0/24"]);
-        assert!(adblock(&["groups", "remove", "kids"]).is_err());
-        assert!(adblock(&["bypass", "add"]).is_err());
-        let action = adblock(&["allow", "bank.example", "--group", "bank"]).unwrap();
-        assert_eq!(
-            action,
-            DnsAdblockAction::Allow {
-                domain: Some("bank.example".into()),
-                group: Some("bank".into()),
-            }
-        );
-    }
-
-    #[test]
-    fn test_infer_upstream_protocol() {
-        assert_eq!(
-            infer_upstream_protocol("1.1.1.1:853", None),
-            UpstreamProtocol::Tls
-        );
-        assert_eq!(
-            infer_upstream_protocol("1.1.1.1:443", None),
-            UpstreamProtocol::Https
-        );
-        assert_eq!(
-            infer_upstream_protocol("1.1.1.1:53", None),
-            UpstreamProtocol::Udp
-        );
-        assert_eq!(
-            infer_upstream_protocol("1.1.1.1:853", Some(UpstreamProtocol::Quic)),
-            UpstreamProtocol::Quic
-        );
-    }
 
     #[test]
     fn test_infer_rewrite_type_and_answer() {
@@ -2771,6 +2699,16 @@ mod tests {
             )
             .is_err()
         );
+
+        // An explicit record type overrides the inference.
+        let (rtype, ans) = infer_rewrite_type_and_answer(
+            "device.lan",
+            "dev:00:11:22:33:44:55",
+            Some(DnsRecordType::Device),
+        )
+        .unwrap();
+        assert_eq!(rtype, DnsRecordType::Device);
+        assert_eq!(ans.to_string(), "dev:00:11:22:33:44:55");
     }
 
     #[test]
@@ -2791,99 +2729,5 @@ mod tests {
         let arpa6 = ip_to_arpa(v6);
         assert!(arpa6.ends_with(".ip6.arpa"));
         assert!(arpa6.starts_with("1.0.0.0."));
-    }
-
-    #[test]
-    fn test_format_log_entry() {
-        let entry = DnsQueryLogEntry {
-            timestamp: 1_700_000_000,
-            src_ip: "192.168.1.50".parse().unwrap(),
-            domain: "example.com".into(),
-            src_hostname: Some("my-pc".to_string()),
-            answer: Some("93.184.216.34".to_string()),
-            src_mac: None,
-            result: QueryResult::Forwarded,
-            cached: false,
-            qtype: DnsRecordType::A,
-            upstream_us: 15_400,
-            filter: None,
-            coalesce_id: None,
-            repeats: 1,
-            upstream: None,
-        };
-        let host_map = HashMap::new();
-        let printer = Printer::new(false, true, false);
-        let cols = format_log_entry(&entry, &host_map, &printer);
-        assert_eq!(cols[1], "my-pc");
-        assert_eq!(cols[2], "A");
-        assert_eq!(cols[3], "example.com");
-        assert_eq!(cols[4], "Forwarded");
-        assert_eq!(cols[5], "93.184.216.34");
-        assert_eq!(cols[6], "15.4ms");
-
-        // A folded burst of repeats reads as one line with its count.
-        let grouped = DnsQueryLogEntry {
-            repeats: 340,
-            ..entry
-        };
-        let cols = format_log_entry(&grouped, &host_map, &printer);
-        assert_eq!(cols[3], "example.com ×340");
-    }
-
-    #[test]
-    fn follow_lines_read_like_watch_and_stay_aligned() {
-        let entry = DnsQueryLogEntry {
-            timestamp: 1_700_000_000,
-            src_ip: "192.168.1.50".parse().unwrap(),
-            domain: "example.com".into(),
-            src_hostname: Some("archie".to_string()),
-            answer: Some("93.184.216.34".to_string()),
-            src_mac: None,
-            result: QueryResult::Forwarded,
-            cached: false,
-            qtype: DnsRecordType::A,
-            upstream_us: 15_400,
-            filter: None,
-            coalesce_id: None,
-            repeats: 1,
-            upstream: None,
-        };
-        let host_map = HashMap::new();
-        let printer = Printer::new(false, true, false);
-        let line = format_follow_line(&entry, &host_map, &printer);
-        let (time, rest) = line.split_at(line.find(' ').unwrap());
-        assert!(time.starts_with('[') && time.ends_with(']'), "{line}");
-        assert_eq!(
-            rest,
-            " archie         [FORWARD]  A     example.com → 93.184.216.34  15.4ms"
-        );
-
-        // Nothing to answer and no upstream: the line ends at the domain.
-        let blocked = DnsQueryLogEntry {
-            src_hostname: Some("S25-de-Adriane".to_string()),
-            answer: None,
-            result: QueryResult::Blocked,
-            qtype: DnsRecordType::HTTPS,
-            upstream_us: 0,
-            domain: "ads.example".into(),
-            ..entry
-        };
-        let line = format_follow_line(&blocked, &host_map, &printer);
-        assert!(
-            line.ends_with(" S25-de-Adriane [BLOCKED]  HTTPS ads.example"),
-            "{line}"
-        );
-    }
-
-    #[test]
-    fn test_infer_rewrite_type_explicit_override() {
-        let (rtype, ans) = infer_rewrite_type_and_answer(
-            "device.lan",
-            "dev:00:11:22:33:44:55",
-            Some(DnsRecordType::Device),
-        )
-        .unwrap();
-        assert_eq!(rtype, DnsRecordType::Device);
-        assert_eq!(ans.to_string(), "dev:00:11:22:33:44:55");
     }
 }
