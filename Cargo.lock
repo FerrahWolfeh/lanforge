@@ -2124,7 +2124,6 @@ dependencies = [
  "lanforge-crypto",
  "lanforge-db",
  "lanforge-db-core",
- "lanforge-dhcp",
  "lanforge-transport",
  "lanforge-types",
  "pnet",

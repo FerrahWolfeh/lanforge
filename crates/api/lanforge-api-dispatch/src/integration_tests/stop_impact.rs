@@ -1,14 +1,16 @@
-//! D-20 stop impact: the dry-run lists the serving services that `Require` the target.
+//! Service control: the D-20 stop-impact dry-run (the serving services that `Require` the target)
+//! and the refusal to stop the control socket.
 
 use std::sync::Arc;
 
 use crate::ClientContext;
 use lanforge_api::api::{Response, StopOutcome};
 use lanforge_core::bus::EventBus;
+use lanforge_core::bus::{LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::service::{Edge, LossPolicy};
-use lanforge_types::system::{ServiceId, ServiceState};
+use lanforge_types::system::{ServiceAction, ServiceId, ServiceState};
 
 static DEGRADES: &[Edge] = &[Edge::requires(ServiceId::Interfaces, LossPolicy::Degrade)];
 static CONTINUES: &[Edge] = &[
@@ -78,17 +80,13 @@ async fn stop_impact_lists_serving_dependents_that_require_the_service() {
     want.sort_by_key(|(id, _)| id.as_str());
     assert_eq!(got, want);
     assert!(impact.affected.iter().any(|e| e.name == "DHCPv4 Server"));
-}
 
-#[tokio::test]
-async fn stop_impact_of_a_leaf_is_empty_and_bad_ids_are_rejected() {
-    let client = ClientContext::new(ctx());
+    // A leaf nothing requires has no impact; an unknown id is a client error.
     let Response::ServiceStopImpact(impact) = client.handle_service_stop_impact("dns".into()).await
     else {
         panic!("expected a stop impact");
     };
     assert!(impact.affected.is_empty());
-
     assert!(matches!(
         client
             .handle_service_stop_impact("no-such-service".into())
@@ -121,4 +119,52 @@ async fn stop_impact_carries_the_service_warning_while_it_serves() {
         panic!("expected a stop impact");
     };
     assert_eq!(impact.warning, None);
+}
+
+/// The control socket is the recovery path (D-11): a `stop` of it is refused (4xx) and never
+/// reaches the supervisor, while a restart and other services' stops go through.
+#[tokio::test]
+async fn service_control_refuses_stopping_the_control_socket() {
+    let client = ClientContext::new(ctx());
+    let mut sys_rx = client.ctx.bus().subscribe_system();
+
+    for id in ["control", "uds"] {
+        let resp = client
+            .handle_service_control(id.to_string(), ServiceAction::Stop)
+            .await;
+        assert!(
+            matches!(resp, Response::Rejected { .. }),
+            "stop {id}: {resp:?}"
+        );
+    }
+    assert!(sys_rx.try_recv().is_err(), "a refused stop reached the bus");
+
+    for (id, action, target) in [
+        ("control", ServiceAction::Restart, ServiceId::Uds),
+        ("tftp", ServiceAction::Stop, ServiceId::Tftp),
+    ] {
+        let resp = client.handle_service_control(id.to_string(), action).await;
+        assert!(
+            matches!(resp, Response::Success(_)),
+            "{action:?} {id}: {resp:?}"
+        );
+        let event = sys_rx.try_recv().expect("control event published");
+        assert!(
+            matches!(
+                event.event,
+                LanforgeEvent::System(SystemEvent::ServiceControl { id, action: a })
+                    if id == target && a == action
+            ),
+            "unexpected event: {:?}",
+            event.event
+        );
+    }
+
+    let resp = client
+        .handle_service_control("nope".to_string(), ServiceAction::Stop)
+        .await;
+    assert!(
+        matches!(resp, Response::Rejected { .. }),
+        "bad id: {resp:?}"
+    );
 }

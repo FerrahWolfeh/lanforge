@@ -148,32 +148,3 @@ impl ClientContext {
         }))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::normalize;
-
-    #[test]
-    fn normalize_folds_case_and_the_trailing_dot() {
-        assert_eq!(normalize(" Example.COM. ").as_deref(), Some("example.com"));
-        assert_eq!(
-            normalize("_dmarc.example.com").as_deref(),
-            Some("_dmarc.example.com")
-        );
-    }
-
-    #[test]
-    fn normalize_refuses_what_is_no_domain() {
-        for bad in [
-            "",
-            ".",
-            "a..b",
-            "a b.com",
-            "..",
-            "exa/mple.com",
-            &"a".repeat(64),
-        ] {
-            assert_eq!(normalize(bad), None, "{bad:?}");
-        }
-    }
-}

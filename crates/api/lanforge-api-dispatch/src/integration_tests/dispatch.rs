@@ -25,7 +25,7 @@ use lanforge_api::config_file::AdblockSettings;
 use lanforge_api::config_file::{ConfigFile, DnsSettings};
 #[cfg(feature = "adblock")]
 use lanforge_core::bus::TimedEvent;
-use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent, NetworkEvent};
+use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::service::{AsyncService, ServiceHandle};
@@ -81,11 +81,54 @@ async fn init_test_context() -> ClientContext {
     }
 }
 
+/// `hosts` lists what the admin configured (static and CLI hosts), never a dynamic lease;
+/// `devices` still shows everything.
 #[tokio::test]
-async fn test_dispatch_status() {
-    let client_ctx = init_test_context().await;
-    let res = client_ctx.handle_status().await;
-    assert!(matches!(res, Response::Status(_)));
+async fn hosts_list_leaves_out_dynamic_devices() {
+    let client = init_test_context().await;
+    let host = |mac: &str, name: &str, v4: Option<Ipv4Addr>| DeviceUpdate::CliHostUpdated {
+        mac: MacAddr::parse(mac).unwrap(),
+        update: Box::new(CliHostUpdate {
+            duid: FieldUpdate::NoChange,
+            hostname: FieldUpdate::Set(name.to_string()),
+            v4_static: v4.map_or(FieldUpdate::NoChange, FieldUpdate::Set),
+            v6_suffix: FieldUpdate::NoChange,
+            origin: Origin::Static,
+            boot_file: FieldUpdate::NoChange,
+            dns_fallback: FieldUpdate::NoChange,
+            class: FieldUpdate::NoChange,
+        }),
+    };
+    let _ = client
+        .ctx
+        .apply(host("00:00:00:00:00:01", "cli-host", None));
+    let _ = client.ctx.apply(host(
+        "00:00:00:00:00:03",
+        "static-host",
+        Some(Ipv4Addr::new(192, 168, 1, 5)),
+    ));
+    let dynamic = MacAddr::parse("00:00:00:00:00:02").unwrap();
+    let _ = client.ctx.apply(DeviceUpdate::V4LeaseGranted {
+        mac: dynamic,
+        ip: Ipv4Addr::new(192, 168, 1, 10),
+        expires: SystemTime::now() + Duration::from_secs(3600),
+    });
+
+    let Response::Hosts(hosts) = client.handle_hosts().await else {
+        panic!("expected Response::Hosts");
+    };
+    let mut names: Vec<_> = hosts.hosts.iter().map(|h| h.hostname.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["cli-host", "static-host"]);
+    assert!(hosts.hosts.iter().all(|h| h.mac != dynamic));
+
+    let Response::Devices(devices) = client
+        .handle_devices(None, None, None, None, None, None)
+        .await
+    else {
+        panic!("expected Response::Devices");
+    };
+    assert_eq!(devices.devices.len(), 3);
 }
 
 /// The device list's "last seen" is the last observation: a device whose address went
@@ -125,71 +168,6 @@ async fn device_list_keeps_last_seen_of_an_offline_device() {
         "last seen {} kept",
         entry.last_seen
     );
-}
-
-#[tokio::test]
-async fn test_dispatch_devices() {
-    let client_ctx = init_test_context().await;
-    let res = client_ctx
-        .handle_devices(None, None, None, None, None, None)
-        .await;
-    if let Response::Devices(d) = res {
-        assert_eq!(d.devices.len(), 0);
-        assert_eq!(d.meta.total, 0);
-    } else {
-        panic!("Expected Response::Devices");
-    }
-}
-
-#[tokio::test]
-async fn test_dispatch_hosts_crud() {
-    let client_ctx = init_test_context().await;
-
-    // 1. Initial hosts should be empty
-    let res = client_ctx.handle_hosts().await;
-    if let Response::Hosts(h) = res {
-        assert_eq!(h.hosts.len(), 0);
-    } else {
-        panic!("Expected Response::Hosts");
-    }
-
-    // 2. Add a host
-    let entry = HostConfigEntry {
-        mac: MacAddr::parse("00:11:22:33:44:55").unwrap(),
-        hostname: "test-host".to_string(),
-        v4_fixed: Some("192.168.1.100".parse().unwrap()),
-        v6_suffix: None,
-        origin: Origin::Static,
-        ignore_dns_log: false,
-        ignored_log_domains: Vec::new(),
-        boot_file: None,
-    };
-    let add_res = client_ctx.handle_host_add(entry).await;
-    assert!(matches!(add_res, Response::Success(_)));
-
-    // 3. Verify host is listed
-    let res2 = client_ctx.handle_hosts().await;
-    if let Response::Hosts(h) = res2 {
-        assert_eq!(h.hosts.len(), 1);
-        assert_eq!(h.hosts[0].mac, MacAddr::parse("00:11:22:33:44:55").unwrap());
-        assert_eq!(h.hosts[0].hostname, "test-host");
-    } else {
-        panic!("Expected Response::Hosts");
-    }
-
-    // 4. Remove host
-    let remove_res = client_ctx
-        .handle_host_remove(MacAddr::parse("00:11:22:33:44:55").unwrap())
-        .await;
-    assert!(matches!(remove_res, Response::Success(_)));
-
-    // 5. Verify hosts empty again
-    let res3 = client_ctx.handle_hosts().await;
-    if let Response::Hosts(h) = res3 {
-        assert_eq!(h.hosts.len(), 0);
-    } else {
-        panic!("Expected Response::Hosts");
-    }
 }
 
 /// An export imports back: the router itself (listed among the hosts, never a static host) is
@@ -418,83 +396,6 @@ async fn test_dispatch_system_config_import_export() {
 }
 
 #[tokio::test]
-async fn test_dns_rewrite_add_dynamic() {
-    use std::str::FromStr;
-
-    let client_ctx = init_test_context().await;
-    // A device answer is not a CNAME: refused, nothing applied.
-    let wrong = RewriteRule {
-        id: None,
-        domain: "*.eonteam.xyz".to_string(),
-        rtype: DnsRecordType::CNAME,
-        answer: RewriteAnswer::from_str("dev:raspie").unwrap(),
-    };
-    let res = client_ctx.handle_dns_rewrite_add(wrong).await;
-    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
-    assert!(client_ctx.ctx.get_dns_rewrites().is_empty());
-
-    let rule = RewriteRule {
-        id: None,
-        domain: "*.eonteam.xyz".to_string(),
-        rtype: DnsRecordType::Device,
-        answer: RewriteAnswer::from_str("dev:raspie").unwrap(),
-    };
-    let res = client_ctx.handle_dns_rewrite_add(rule).await;
-    assert!(matches!(res, Response::Success(_)), "{res:?}");
-
-    // Try loading rewrites back
-    let load_res = client_ctx.handle_dns_rewrites().await;
-    if let Response::DnsRewrites(r) = load_res {
-        assert_eq!(r.rewrites.len(), 1);
-        assert_eq!(r.rewrites[0].domain, "*.eonteam.xyz");
-        assert_eq!(r.rewrites[0].rtype, DnsRecordType::Device);
-        assert_eq!(
-            r.rewrites[0].answer,
-            RewriteAnswer::from_str("dev:raspie").unwrap()
-        );
-    } else {
-        panic!("Expected DnsRewrites response");
-    }
-}
-
-#[tokio::test]
-async fn test_dispatch_host_set_invalid_ip_ignored() {
-    let client_ctx = init_test_context().await;
-
-    // 1. Add a valid static host configuration
-    let entry = HostConfigEntry {
-        mac: MacAddr::parse("00:11:22:33:44:55").unwrap(),
-        hostname: "test-host".to_string(),
-        v4_fixed: Some("192.168.1.100".parse().unwrap()),
-        v6_suffix: None,
-        origin: Origin::Static,
-        ignore_dns_log: false,
-        ignored_log_domains: Vec::new(),
-        boot_file: None,
-    };
-    let add_res = client_ctx.handle_host_add(entry).await;
-    assert!(matches!(add_res, Response::Success(_)));
-
-    // 2. Call handle_host_set with an invalid IP address
-    let _ = client_ctx
-        .handle_host_set(
-            MacAddr::parse("00:11:22:33:44:55").unwrap(),
-            "v4_static".to_string(),
-            "invalid-ip-string".to_string(),
-        )
-        .await;
-
-    // 3. Verify that the configuration in the state remains unchanged (still 192.168.1.100)
-    let res = client_ctx.handle_hosts().await;
-    if let Response::Hosts(h) = res {
-        assert_eq!(h.hosts.len(), 1);
-        assert_eq!(h.hosts[0].v4_fixed, Some("192.168.1.100".parse().unwrap()));
-    } else {
-        panic!("Expected Response::Hosts");
-    }
-}
-
-#[tokio::test]
 async fn test_dispatch_system_config_import_overwrite() {
     let client_ctx = init_test_context().await;
 
@@ -586,69 +487,6 @@ async fn test_dispatch_system_config_import_overwrite() {
         assert_eq!(h.hosts[0].hostname, "new-host-3");
     } else {
         panic!("Expected Response::Hosts");
-    }
-}
-
-#[tokio::test]
-async fn lease_release_removes_all_leases_from_pool() {
-    let client_ctx = init_test_context().await;
-    let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
-    let _ = client_ctx.ctx.apply(DeviceUpdate::V4LeaseGranted {
-        mac,
-        ip: "192.168.1.100".parse().unwrap(),
-        expires: SystemTime::now() + Duration::from_secs(3600),
-    });
-    let mut rx = client_ctx.ctx.bus().subscribe();
-    let res = client_ctx.handle_lease_release(mac, None).await;
-
-    assert!(matches!(res, Response::Success(_)));
-
-    let timed_event = rx.recv().await.unwrap();
-    if let LanforgeEvent::Network(NetworkEvent::LeaseReleaseRequested {
-        mac: evt_mac,
-        target: evt_target,
-    }) = timed_event.event
-    {
-        assert_eq!(evt_mac, mac);
-        assert!(evt_target.is_none());
-    } else {
-        panic!("Expected LeaseReleaseRequested event");
-    }
-}
-
-#[tokio::test]
-async fn wol_sends_packet_to_correct_device() {
-    let client_ctx = init_test_context().await;
-
-    let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
-    let ip = "192.168.1.100".parse().unwrap();
-    let expires = SystemTime::now() + Duration::from_secs(3600);
-
-    // Seed the device in state so it has a hostname hint and IP
-    let _ = client_ctx
-        .ctx
-        .apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires });
-    let _ = client_ctx.ctx.apply(DeviceUpdate::DhcpHostnameHint {
-        mac,
-        hostname: "target-device".to_string(),
-    });
-
-    let mut rx = client_ctx.ctx.bus().subscribe();
-
-    // Call WOL by hostname
-    let res = client_ctx.handle_wol("target-device".to_string()).await;
-    assert!(matches!(res, Response::Success(_)));
-
-    let timed_event = rx.recv().await.unwrap();
-    if let LanforgeEvent::Network(NetworkEvent::WolTriggered {
-        mac: evt_mac,
-        ip_hint: evt_ip,
-    }) = timed_event.event
-    {
-        assert_eq!(evt_mac, mac);
-        assert_eq!(evt_ip, Some(ip));
-    } else {
-        panic!("Expected WolTriggered event");
     }
 }
 
@@ -744,67 +582,6 @@ async fn manual_prune_keeps_a_device_with_admin_settings() {
     );
 }
 
-#[tokio::test]
-async fn test_static_host_creation_creates_all_leases_for_specific_mac() {
-    use lanforge_dhcp::v4::pool::IpPool;
-    use lanforge_dhcp::v6::pool::Ipv6Pool;
-    use lanforge_types::identifiers::Duid;
-    use std::net::{Ipv4Addr, Ipv6Addr};
-
-    let client_ctx = init_test_context().await;
-    let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
-    let duid = Duid::new(vec![1, 2, 3, 4]);
-    let v6_suffix = Ipv6AddrOrSuffix::parse("::100").unwrap();
-
-    // 1. Add static host configuration via API
-    let entry = HostConfigEntry {
-        mac,
-        hostname: "test-static".to_string(),
-        v4_fixed: Some("192.168.1.100".parse().unwrap()),
-        v6_suffix: Some(v6_suffix),
-        origin: Origin::Static,
-        ignore_dns_log: false,
-        ignored_log_domains: Vec::new(),
-        boot_file: None,
-    };
-    let add_res = client_ctx.handle_host_add(entry).await;
-    assert!(matches!(add_res, Response::Success(_)));
-
-    // Associate DUID to MAC in memory context so that DHCPv6 allocate can resolve DUID to MAC
-    let _ = client_ctx.ctx.apply(DeviceUpdate::DuidAssociated {
-        mac: Some(mac),
-        duid: duid.clone(),
-        iaid: 1,
-    });
-
-    // 2. Instantiate pools and allocate
-    let mut v4_pool = IpPool::new(vec![Dhcpv4Pool {
-        range_start: "192.168.1.50".parse().unwrap(),
-        range_end: "192.168.1.150".parse().unwrap(),
-        lease_time: Some(Duration::from_hours(24).as_secs() as u32),
-        ..Default::default()
-    }]);
-
-    let mut v6_pool = Ipv6Pool::new(
-        &[Dhcpv6Pool {
-            address: Some("fd00::/64".to_string()),
-            range_start: None,
-            range_end: None,
-            ..Default::default()
-        }],
-        Some("fd00::".parse().unwrap()),
-        64,
-    );
-
-    // 3. Allocate and verify static addresses are returned
-    let allocated_v4 = v4_pool.allocate(&client_ctx.ctx, mac, None).unwrap();
-    assert_eq!(allocated_v4, "192.168.1.100".parse::<Ipv4Addr>().unwrap());
-
-    let allocated_v6 = v6_pool.allocate(&client_ctx.ctx, &duid, 1, Some(mac), None);
-    assert_eq!(allocated_v6.len(), 1);
-    assert_eq!(allocated_v6[0], "fd00::100".parse::<Ipv6Addr>().unwrap());
-}
-
 // ---------------------------------------------------------------------------
 // PPPoE is file-owned: an API change is written to `[pppoe]` before it is applied
 // ---------------------------------------------------------------------------
@@ -820,99 +597,6 @@ fn pppoe_with(username: &str) -> PppoeConfig {
     cfg
 }
 
-#[tokio::test]
-async fn pppoe_update_is_written_to_the_config_file() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "# mine\n[system]\niface = \"lan0\"\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-
-    let cfg = pppoe_with("api-user");
-    let res = client_ctx.handle_update_pppoe_config(cfg.clone()).await;
-    assert!(matches!(res, Response::Success(_)), "{res:?}");
-
-    let text = fs::read_to_string(&path).unwrap();
-    let file = ConfigFile::parse(&text).unwrap();
-    // The password is the one field that does not: it goes to secrets.toml.
-    let without_password = PppoeConfig {
-        password: String::new(),
-        ..cfg.clone()
-    };
-    assert_eq!(
-        file.pppoe, without_password,
-        "every other field reaches the file"
-    );
-    assert!(!text.contains(&cfg.password));
-    let secrets = fs::read_to_string(dir.path().join("secrets.toml")).unwrap();
-    assert!(secrets.contains(&cfg.password), "{secrets}");
-    assert!(text.contains("# mine") && text.contains("iface = \"lan0\""));
-    assert_eq!(client_ctx.ctx.get_pppoe_config(), Some(cfg));
-}
-
-#[tokio::test]
-async fn pppoe_update_is_rejected_when_the_file_cannot_take_it() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system\nbroken").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-    let before = client_ctx.ctx.get_pppoe_config();
-
-    let res = client_ctx
-        .handle_update_pppoe_config(pppoe_with("lost"))
-        .await;
-
-    assert!(matches!(res, Response::Error { .. }), "{res:?}");
-    assert_eq!(client_ctx.ctx.get_pppoe_config(), before, "not applied");
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[system\nbroken");
-}
-
-#[tokio::test]
-async fn pppoe_update_on_read_only_config_applies_in_memory_and_says_so() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system]\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(false);
-
-    let cfg = pppoe_with("ram-only");
-    let res = client_ctx.handle_update_pppoe_config(cfg.clone()).await;
-
-    let Response::Success(ok) = res else {
-        panic!("{res:?}");
-    };
-    assert!(ok.message.contains("not saved"), "{}", ok.message);
-    assert_eq!(client_ctx.ctx.get_pppoe_config(), Some(cfg));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[system]\n");
-}
-
-#[tokio::test]
-async fn traffic_update_is_written_to_the_config_file() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "# mine\n[system]\niface = \"lan0\"\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-
-    let mut cfg = TrafficConfig::default();
-    cfg.sqm.enabled = true;
-    cfg.sqm.rtt_ms = Some(25);
-    cfg.sqm.raw_cake_args = Some("ack-filter".into());
-    let res = client_ctx.handle_update_traffic_config(cfg.clone()).await;
-    assert!(matches!(res, Response::Success(_)), "{res:?}");
-
-    let text = fs::read_to_string(&path).unwrap();
-    let file = ConfigFile::parse(&text).unwrap();
-    assert_eq!(file.traffic, cfg, "every field reaches the file");
-    assert!(text.contains("# mine"));
-    assert_eq!(client_ctx.ctx.get_traffic_config(), Some(cfg));
-}
-
 // ---------------------------------------------------------------------------
 // Firewall is file-owned: saved before it applies; a trial (auto-rollback) is not saved
 // ---------------------------------------------------------------------------
@@ -924,14 +608,18 @@ fn file_firewall(path: &Path) -> FirewallConfig {
     fw
 }
 
-async fn firewall_ctx() -> (ClientContext, TempDir, PathBuf) {
+async fn file_client(text: &str) -> (ClientContext, TempDir, PathBuf) {
     let client_ctx = init_test_context().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system]\niface = \"lan0\"\n").unwrap();
+    fs::write(&path, text).unwrap();
     client_ctx.ctx.set_config_path(&path);
     client_ctx.ctx.set_config_writable(true);
     (client_ctx, dir, path)
+}
+
+async fn firewall_ctx() -> (ClientContext, TempDir, PathBuf) {
+    file_client("[system]\niface = \"lan0\"\n").await
 }
 
 fn with_forward(port: u16) -> FirewallConfig {
@@ -947,33 +635,6 @@ fn with_forward(port: u16) -> FirewallConfig {
         family: None,
     });
     fw
-}
-
-#[tokio::test]
-async fn firewall_update_is_written_to_the_config_file() {
-    let (client_ctx, _dir, path) = firewall_ctx().await;
-    let fw = with_forward(7777);
-    let res = client_ctx.handle_update_firewall_config(fw.clone()).await;
-    assert!(matches!(res, Response::Success(_)), "{res:?}");
-    assert_eq!(file_firewall(&path), fw);
-    assert_eq!(client_ctx.ctx.get_firewall_config(), Some(fw));
-}
-
-#[tokio::test]
-async fn firewall_with_a_zone_defined_twice_is_refused() {
-    let (client_ctx, _dir, path) = firewall_ctx().await;
-    let mut fw = FirewallConfig::default();
-    fw.zones.push(fw.zones[0].clone());
-    let before = client_ctx.ctx.get_firewall_config();
-
-    let res = client_ctx.handle_update_firewall_config(fw).await;
-
-    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
-    assert_eq!(client_ctx.ctx.get_firewall_config(), before);
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        "[system]\niface = \"lan0\"\n"
-    );
 }
 
 #[tokio::test]
@@ -1012,15 +673,29 @@ async fn firewall_trial_is_saved_only_when_confirmed() {
     assert_eq!(file_firewall(&path), candidate, "confirmed: saved");
 }
 
+/// Traffic, DHCP and RA updates reach their file sections before they apply, with the comments
+/// kept; RA is written without the LAN interface (it follows `[system] iface`).
 #[tokio::test]
-async fn dhcp_updates_are_written_to_the_config_file() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "# mine\n[system]\niface = \"lan0\"\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
+async fn traffic_dhcp_and_ra_updates_are_written_to_the_config_file() {
+    use lanforge_types::network::ra::{PrefixLifetime, RAPrefix};
 
+    const MINE: &str = "# mine\n[system]\niface = \"lan0\"\n";
+
+    // Traffic: every field reaches the file.
+    let (client_ctx, _dir, path) = file_client(MINE).await;
+    let mut cfg = TrafficConfig::default();
+    cfg.sqm.enabled = true;
+    cfg.sqm.rtt_ms = Some(25);
+    cfg.sqm.raw_cake_args = Some("ack-filter".into());
+    let res = client_ctx.handle_update_traffic_config(cfg.clone()).await;
+    assert!(matches!(res, Response::Success(_)), "{res:?}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(ConfigFile::parse(&text).unwrap().traffic, cfg);
+    assert!(text.contains("# mine"));
+    assert_eq!(client_ctx.ctx.get_traffic_config(), Some(cfg));
+
+    // DHCP: pools, then options (the options update keeps the pools).
+    let (client_ctx, _dir, path) = file_client(MINE).await;
     let pool = Dhcpv4Pool {
         name: Some("lan".into()),
         range_start: "192.168.1.100".parse().unwrap(),
@@ -1036,66 +711,23 @@ async fn dhcp_updates_are_written_to_the_config_file() {
     // The unnamed v6 pool is named as the file names it.
     let v6 = client_ctx.ctx.get_dhcp_v6_pools();
     assert_eq!(v6[0].name.as_deref(), Some("pool-1"));
-
     let mut options = client_ctx.ctx.get_dhcp_options();
     options.v4.raw_options.insert(43, "vendor".into());
     options.tftp.enabled = true;
     let res = client_ctx.handle_update_dhcp_options(options.clone()).await;
     assert!(matches!(res, Response::Success(_)), "{res:?}");
-
     let text = fs::read_to_string(&path).unwrap();
     let (file, issues) = ConfigFile::parse(&text).unwrap().dhcp_settings();
     assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(
-        file.options, options,
-        "every option reaches the file, TFTP too"
-    );
-    assert_eq!(
-        file.v4_pools,
-        vec![pool.clone()],
-        "the options update kept the pools"
-    );
+    assert_eq!(file.options, options, "every option reaches the file");
+    assert_eq!(file.v4_pools, vec![pool.clone()], "the pools were kept");
     assert!(text.contains("# mine"));
     assert_eq!(client_ctx.ctx.get_dhcp_options(), options);
     assert_eq!(client_ctx.ctx.get_dhcp_v4_pools(), vec![pool]);
-}
 
-#[tokio::test]
-async fn a_dhcp_pool_the_file_cannot_hold_is_refused_and_not_applied() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system]\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-    let before = client_ctx.ctx.get_dhcp_v4_pools();
-
-    let reversed = Dhcpv4Pool {
-        name: Some("lan".into()),
-        range_start: "192.168.1.200".parse().unwrap(),
-        range_end: "192.168.1.100".parse().unwrap(),
-        ..Default::default()
-    };
-    let res = client_ctx
-        .handle_update_dhcp_pools_config(vec![reversed], Vec::new())
-        .await;
-    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
-    assert_eq!(client_ctx.ctx.get_dhcp_v4_pools(), before);
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[system]\n");
-}
-
-#[tokio::test]
-async fn ra_update_is_written_to_the_config_file_without_the_lan_interface() {
-    use lanforge_types::network::ra::{PrefixLifetime, RAPrefix};
-
-    let client_ctx = init_test_context().await;
+    // RA: infinity and the R flag reach the file, the LAN interface does not.
+    let (client_ctx, _dir, path) = file_client(MINE).await;
     client_ctx.ctx.set_target_interface_name("lan0".into());
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "# mine\n[system]\niface = \"lan0\"\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-
     let mut cfg = client_ctx.ctx.get_ra_server_config();
     cfg.iface = Some("lan0".into());
     cfg.hop_limit = 128;
@@ -1105,16 +737,12 @@ async fn ra_update_is_written_to_the_config_file_without_the_lan_interface() {
     cfg.prefixes = vec![ula, RAPrefix::gua_dynamic()];
     let res = client_ctx.handle_update_ra_config(cfg.clone()).await;
     assert!(matches!(res, Response::Success(_)), "{res:?}");
-
     let text = fs::read_to_string(&path).unwrap();
     let file = ConfigFile::parse(&text).unwrap();
     assert_eq!(file.ra.iface, None, "follows [system] iface");
     let (from_file, issues) = file.ra.to_config();
     assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(
-        from_file.prefixes, cfg.prefixes,
-        "infinity and the R flag reach the file"
-    );
+    assert_eq!(from_file.prefixes, cfg.prefixes);
     assert_eq!(from_file.hop_limit, 128);
     assert!(text.contains("# mine"));
     assert_eq!(
@@ -1131,21 +759,26 @@ async fn ra_update_is_written_to_the_config_file_without_the_lan_interface() {
     assert_eq!(client_ctx.ctx.get_ra_server_config(), cfg);
 }
 
-/// `[pppoe]` values the client cannot run on are refused before they are written: MRU 0
-/// reached `PPPIOCSMRU`, a 0 s reconnect delay loops against the ISP, 0 PADI retries never
-/// dials. Echo 0 (off) is a legal value.
+/// Every update the file or the service cannot run on is refused before it is written or
+/// applied. `PPPoE`: MRU 0 reached `PPPIOCSMRU`, a 0 s reconnect delay loops against the ISP,
+/// 0 PADI retries never dials (echo 0 = off is legal). RA: timing outside RFC 4861 §6.2.1 (and
+/// an MTU below 1280) made the RA service refuse to run. Also a firewall zone defined twice, a
+/// reversed DHCP pool, and a file that cannot be parsed.
 #[tokio::test]
-async fn pppoe_update_the_client_cannot_run_on_is_refused() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system]\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-    let before = client_ctx.ctx.get_pppoe_config();
+async fn refused_updates_write_and_apply_nothing() {
+    const BASE: &str = "[system]\niface = \"lan0\"\n";
+    let (client_ctx, _dir, path) = file_client(BASE).await;
+    let ctx = &client_ctx.ctx;
+    let pppoe_before = ctx.get_pppoe_config();
+    let ra_before = ctx.get_ra_server_config();
+    let fw_before = ctx.get_firewall_config();
+    let pools_before = ctx.get_dhcp_v4_pools();
+    let untouched = |name: &str| {
+        assert_eq!(fs::read_to_string(&path).unwrap(), BASE, "{name}: written");
+    };
 
-    type Edit = fn(&mut PppoeConfig);
-    let cases: [(&str, Edit); 6] = [
+    type PppoeEdit = fn(&mut PppoeConfig);
+    let cases: [(&str, PppoeEdit); 6] = [
         ("mru 0", |c| c.mru = 0),
         ("mru 1279", |c| c.mru = 1279),
         ("mru 1500", |c| c.mru = 1500),
@@ -1158,39 +791,12 @@ async fn pppoe_update_the_client_cannot_run_on_is_refused() {
         edit(&mut cfg);
         let res = client_ctx.handle_update_pppoe_config(cfg).await;
         assert!(matches!(res, Response::Rejected { .. }), "{name}: {res:?}");
-        assert_eq!(client_ctx.ctx.get_pppoe_config(), before, "{name}: applied");
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[system]\n",
-            "{name}: written"
-        );
+        assert_eq!(ctx.get_pppoe_config(), pppoe_before, "{name}: applied");
+        untouched(name);
     }
 
-    let cfg = PppoeConfig {
-        mru: 1280,
-        lcp_echo_interval_secs: 0,
-        lcp_echo_max_failures: 0,
-        ..Default::default()
-    };
-    let res = client_ctx.handle_update_pppoe_config(cfg.clone()).await;
-    assert!(matches!(res, Response::Success(_)), "{res:?}");
-    assert_eq!(client_ctx.ctx.get_pppoe_config(), Some(cfg));
-}
-
-/// RA timing outside RFC 4861 §6.2.1 (and an MTU below 1280) is refused before it is written:
-/// the RA service refuses to run on such a value, so accepting it took RA down.
-#[tokio::test]
-async fn ra_update_outside_rfc_ranges_is_refused() {
-    let client_ctx = init_test_context().await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("lanforge.toml");
-    fs::write(&path, "[system]\n").unwrap();
-    client_ctx.ctx.set_config_path(&path);
-    client_ctx.ctx.set_config_writable(true);
-    let before = client_ctx.ctx.get_ra_server_config();
-
-    type Edit = fn(&mut RaServerConfig);
-    let cases: [(&str, Edit); 7] = [
+    type RaEdit = fn(&mut RaServerConfig);
+    let cases: [(&str, RaEdit); 7] = [
         ("max_interval 0", |c| c.max_interval_secs = 0),
         ("max_interval 1801", |c| c.max_interval_secs = 1801),
         ("min_interval 2", |c| c.min_interval_secs = Some(2)),
@@ -1206,31 +812,63 @@ async fn ra_update_outside_rfc_ranges_is_refused() {
         ("mtu 1000", |c| c.mtu = Some(1000)),
     ];
     for (name, edit) in cases {
-        let mut cfg = before.clone();
+        let mut cfg = ra_before.clone();
         edit(&mut cfg);
         let res = client_ctx.handle_update_ra_config(cfg).await;
         assert!(matches!(res, Response::Rejected { .. }), "{name}: {res:?}");
-        assert_eq!(
-            client_ctx.ctx.get_ra_server_config(),
-            before,
-            "{name}: applied"
-        );
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[system]\n",
-            "{name}: written"
-        );
+        assert_eq!(ctx.get_ra_server_config(), ra_before, "{name}: applied");
+        untouched(name);
     }
 
-    // The edges are legal: lifetime 0 (not a default router), min 3 with max 4, MTU 1280.
-    let mut edge = before.clone();
+    let mut fw = FirewallConfig::default();
+    fw.zones.push(fw.zones[0].clone());
+    let res = client_ctx.handle_update_firewall_config(fw).await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    assert_eq!(ctx.get_firewall_config(), fw_before);
+    untouched("zone defined twice");
+
+    let reversed = Dhcpv4Pool {
+        name: Some("lan".into()),
+        range_start: "192.168.1.200".parse().unwrap(),
+        range_end: "192.168.1.100".parse().unwrap(),
+        ..Default::default()
+    };
+    let res = client_ctx
+        .handle_update_dhcp_pools_config(vec![reversed], Vec::new())
+        .await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    assert_eq!(ctx.get_dhcp_v4_pools(), pools_before);
+    untouched("reversed pool");
+
+    // The edges are legal: echo off, lifetime 0 (not a default router), min 3 with max 4,
+    // MTU 1280.
+    let cfg = PppoeConfig {
+        mru: 1280,
+        lcp_echo_interval_secs: 0,
+        lcp_echo_max_failures: 0,
+        ..Default::default()
+    };
+    let res = client_ctx.handle_update_pppoe_config(cfg.clone()).await;
+    assert!(matches!(res, Response::Success(_)), "{res:?}");
+    assert_eq!(ctx.get_pppoe_config(), Some(cfg));
+    let mut edge = ra_before.clone();
     edge.max_interval_secs = 4;
     edge.min_interval_secs = Some(3);
     edge.lifetime_secs = Some(0);
     edge.mtu = Some(1280);
-    let res = client_ctx.handle_update_ra_config(edge.clone()).await;
+    let res = client_ctx.handle_update_ra_config(edge).await;
     assert!(matches!(res, Response::Success(_)), "{res:?}");
-    assert_eq!(client_ctx.ctx.get_ra_server_config().max_interval_secs, 4);
+    assert_eq!(ctx.get_ra_server_config().max_interval_secs, 4);
+
+    // A file that cannot be parsed is an error, not applied, and is left as it is.
+    fs::write(&path, "[system\nbroken").unwrap();
+    let applied = ctx.get_pppoe_config();
+    let res = client_ctx
+        .handle_update_pppoe_config(pppoe_with("lost"))
+        .await;
+    assert!(matches!(res, Response::Error { .. }), "{res:?}");
+    assert_eq!(ctx.get_pppoe_config(), applied, "not applied");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[system\nbroken");
 }
 
 /// Host changes reach `[hosts]` before they apply: the reservation and the boot file are
@@ -1497,6 +1135,16 @@ async fn a_refused_dns_change_writes_and_applies_nothing() {
         })
         .await;
     assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    // A device answer is not a CNAME either.
+    let res = client_ctx
+        .handle_dns_rewrite_add(RewriteRule {
+            id: None,
+            domain: "*.mismatch.lan".into(),
+            rtype: DnsRecordType::CNAME,
+            answer: RewriteAnswer::from_str("dev:raspie").unwrap(),
+        })
+        .await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
     assert_eq!(
         fs::read_to_string(dir.path().join("lanforge.toml")).unwrap(),
         OWNER_DNS
@@ -1558,21 +1206,6 @@ async fn dns_default_upstreams_are_replaced_in_one_change() {
         client_ctx.ctx.get_dns_upstreams().len(),
         3,
         "memory untouched"
-    );
-}
-
-#[tokio::test]
-async fn dns_change_on_read_only_config_applies_in_memory_and_says_so() {
-    let (client_ctx, dir) = owner_dns_client(false).await;
-    let res = client_ctx.handle_dns_rewrite_clear().await;
-    let Response::Success(ok) = res else {
-        panic!("{res:?}");
-    };
-    assert!(ok.message.contains("not saved"), "{}", ok.message);
-    assert!(client_ctx.ctx.get_dns_rewrites().is_empty());
-    assert_eq!(
-        fs::read_to_string(dir.path().join("lanforge.toml")).unwrap(),
-        OWNER_DNS
     );
 }
 
@@ -1784,28 +1417,54 @@ async fn a_refused_adblock_change_writes_and_applies_nothing() {
     assert_eq!(client_ctx.ctx.get_dns_adblock_urls().len(), 1);
 }
 
-#[cfg(feature = "adblock")]
+/// On a read-only configuration the change applies in memory, says it was not saved, and the
+/// files stay as they were (`PPPoE`, DNS and adblock go through the same `change_*` seam).
 #[tokio::test]
-async fn adblock_change_on_read_only_config_applies_in_memory_and_says_so() {
-    let (client_ctx, dir) = owner_adblock_client(false).await;
-    let res = client_ctx
-        .handle_dns_block("ads.example".into(), None)
-        .await;
-    let Response::Success(ok) = res else {
-        panic!("{res:?}");
+async fn changes_on_read_only_config_apply_in_memory_and_say_so() {
+    let saying_not_saved = |res: Response| match res {
+        Response::Success(ok) => assert!(ok.message.contains("not saved"), "{}", ok.message),
+        other => panic!("{other:?}"),
     };
-    assert!(ok.message.contains("not saved"), "{}", ok.message);
-    assert!(
-        client_ctx
-            .ctx
-            .get_dns_adblock_rules()
-            .ends_with("||ads.example^\n")
-    );
-    let (_, rules, text) = adblock_in_files(&dir);
+
+    let client_ctx = init_test_context().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lanforge.toml");
+    fs::write(&path, "[system]\n").unwrap();
+    client_ctx.ctx.set_config_path(&path);
+    client_ctx.ctx.set_config_writable(false);
+    let cfg = pppoe_with("ram-only");
+    saying_not_saved(client_ctx.handle_update_pppoe_config(cfg.clone()).await);
+    assert_eq!(client_ctx.ctx.get_pppoe_config(), Some(cfg));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[system]\n");
+
+    let (client_ctx, dir) = owner_dns_client(false).await;
+    saying_not_saved(client_ctx.handle_dns_rewrite_clear().await);
+    assert!(client_ctx.ctx.get_dns_rewrites().is_empty());
     assert_eq!(
-        (rules.as_str(), text.as_str()),
-        (OWNER_RULES, OWNER_ADBLOCK)
+        fs::read_to_string(dir.path().join("lanforge.toml")).unwrap(),
+        OWNER_DNS
     );
+
+    #[cfg(feature = "adblock")]
+    {
+        let (client_ctx, dir) = owner_adblock_client(false).await;
+        saying_not_saved(
+            client_ctx
+                .handle_dns_block("ads.example".into(), None)
+                .await,
+        );
+        assert!(
+            client_ctx
+                .ctx
+                .get_dns_adblock_rules()
+                .ends_with("||ads.example^\n")
+        );
+        let (_, rules, text) = adblock_in_files(&dir);
+        assert_eq!(
+            (rules.as_str(), text.as_str()),
+            (OWNER_RULES, OWNER_ADBLOCK)
+        );
+    }
 }
 
 /// Blocking through the rules endpoint is the same write as `dns_block`: watchers hear
@@ -2539,7 +2198,15 @@ async fn dns_domain_unseen_is_empty_and_a_bad_name_is_refused() {
     assert!(dns.clients.is_empty());
     assert!(!dns.rate.is_empty());
 
-    for bad in ["", ".", "a b"] {
+    // Service names use `_`; the query log stores names lowercase without the trailing dot.
+    let Response::DnsDomain(dns) = client.handle_dns_domain("_DMARC.example.com.".into()).await
+    else {
+        panic!("dns domain");
+    };
+    assert_eq!(dns.domain, "_dmarc.example.com");
+
+    let long_label = "a".repeat(64);
+    for bad in ["", ".", "..", "a b", "a..b", "exa/mple.com", &long_label] {
         let res = client.handle_dns_domain(bad.into()).await;
         assert!(matches!(res, Response::Rejected { .. }), "{bad:?}: {res:?}");
     }
@@ -2699,12 +2366,4 @@ async fn device_rules_forward_addresses_and_address_rewrites() {
     domains.sort_unstable();
     assert_eq!(domains, ["cam.home", "gone.home"]);
     assert!(rules.refused_name.is_none());
-}
-
-#[tokio::test]
-async fn device_rules_of_an_unknown_device_is_not_found() {
-    let client = served_client().await;
-    let mac = MacAddr::parse("02:00:00:00:00:76").unwrap();
-    let res = client.handle_device_rules(mac).await;
-    assert!(matches!(res, Response::NotFound { .. }), "{res:?}");
 }

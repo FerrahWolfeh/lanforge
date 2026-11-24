@@ -4,8 +4,6 @@ pub mod handlers;
 #[cfg(test)]
 use lanforge_db as _;
 #[cfg(test)]
-use lanforge_dhcp as _;
-#[cfg(test)]
 use tempfile as _;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
