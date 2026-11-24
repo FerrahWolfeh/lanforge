@@ -122,57 +122,52 @@ async fn gzip_client_gets_the_stored_gzip_and_others_the_plain_file() {
         Some("gzip"),
         "* takes gzip"
     );
-}
 
-#[tokio::test]
-async fn etag_revalidates_only_the_same_representation() {
-    let router = router().await;
-    let Some(path) = some_file("js") else {
-        return; // placeholder build without the real WebUI
-    };
-    let gz = [("accept-encoding", "gzip")];
-    let (_, headers, _) = get(&router, &path, &gz).await;
-    let etag = header(&headers, header::ETAG).expect("etag").to_string();
-    assert_eq!(
-        header(&headers, header::CACHE_CONTROL),
-        Some("public, max-age=31536000, immutable")
-    );
-
-    let (status, headers, body) = get(&router, &path, &[gz[0], ("if-none-match", &etag)]).await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert_eq!(header(&headers, header::ETAG), Some(etag.as_str()));
-    assert!(body.is_empty());
-
-    // The gzip form's validator does not match the plain form.
-    let (status, _, body) = get(&router, &path, &[("if-none-match", &etag)]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, fs::read(build_dir().join(&path[1..])).expect("file"));
-}
-
-#[tokio::test]
-async fn compressed_formats_go_out_as_they_are() {
-    let router = router().await;
-    let Some(path) = some_file("woff2") else {
-        return;
-    };
-    let (status, headers, body) = get(&router, &path, &[("accept-encoding", "gzip")]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(header(&headers, header::CONTENT_ENCODING), None);
-    assert_eq!(header(&headers, header::CONTENT_TYPE), Some("font/woff2"));
-    assert_eq!(body, fs::read(build_dir().join(&path[1..])).expect("file"));
-}
-
-#[tokio::test]
-async fn client_side_routes_get_index_html() {
-    let router = router().await;
+    // Client-side routes get the index page.
     let (status, headers, body) = get(&router, "/network/dhcp", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         header(&headers, header::CONTENT_TYPE),
         Some("text/html; charset=utf-8")
     );
+    assert_eq!(body, raw);
+
+    // Already-compressed formats go out as they are (a placeholder build has none).
+    if let Some(path) = some_file("woff2") {
+        let (status, headers, body) = get(&router, &path, &[("accept-encoding", "gzip")]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(header(&headers, header::CONTENT_ENCODING), None);
+        assert_eq!(header(&headers, header::CONTENT_TYPE), Some("font/woff2"));
+        assert_eq!(body, fs::read(build_dir().join(&path[1..])).expect("file"));
+    }
+}
+
+#[tokio::test]
+async fn etag_revalidates_only_the_same_representation() {
+    let router = router().await;
+    let gz = [("accept-encoding", "gzip")];
+    let (_, headers, _) = get(&router, "/", &gz).await;
+    let etag = header(&headers, header::ETAG).expect("etag").to_string();
+
+    let (status, headers, body) = get(&router, "/", &[gz[0], ("if-none-match", &etag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&headers, header::ETAG), Some(etag.as_str()));
+    assert!(body.is_empty());
+
+    // The gzip form's validator does not match the plain form.
+    let (status, _, body) = get(&router, "/", &[("if-none-match", &etag)]).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
         fs::read(build_dir().join("index.html")).expect("index.html")
     );
+
+    // Hashed assets are immutable (a placeholder build has none to check).
+    if let Some(path) = some_file("js") {
+        let (_, headers, _) = get(&router, &path, &gz).await;
+        assert_eq!(
+            header(&headers, header::CACHE_CONTROL),
+            Some("public, max-age=31536000, immutable")
+        );
+    }
 }
