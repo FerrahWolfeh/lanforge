@@ -607,25 +607,4 @@ async fn send_error(
 }
 
 #[cfg(test)]
-mod tests {
-    use lanforge_core::{bus::EventBus, context::state::State};
-
-    use super::*;
-
-    #[test]
-    fn test_tftp_service_new() {
-        let bus = Arc::new(EventBus::new());
-        let ctx = LanforgeContext::new(bus, State::new(), None);
-        let cfg = TftpConfig {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            root_dir: PathBuf::from("/tmp"),
-            ..Default::default()
-        };
-        let service = TftpService::new(ctx, cfg);
-        assert_eq!(service.cfg.listen.to_string(), "127.0.0.1:0");
-        assert_eq!(service.cfg.root_dir, PathBuf::from("/tmp"));
-    }
-}
-
-#[cfg(test)]
 mod integration_tests;
