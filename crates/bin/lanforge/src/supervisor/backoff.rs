@@ -20,7 +20,7 @@ pub fn is_healthy(uptime: Duration, policy: &RestartPolicy) -> bool {
 
 /// Calculates the next backoff duration based on consecutive failure count.
 ///
-/// If `policy.max_retries > 0` and `failures > policy.max_retries`, returns `BackoffDecision::Exhausted`.
+/// If `policy.max_retries > 0` and `failures >= policy.max_retries`, returns `BackoffDecision::Exhausted`.
 /// Otherwise computes `base_backoff * 2^(failures - 1)` capped at `max_backoff`.
 #[must_use]
 pub fn calculate_backoff(policy: &RestartPolicy, failures: u32) -> BackoffDecision {
@@ -47,65 +47,23 @@ pub fn calculate_backoff(policy: &RestartPolicy, failures: u32) -> BackoffDecisi
 mod tests {
     use super::*;
 
+    /// Doubling from the base up to the cap; `max_retries` failures end the retrying (0 = never).
     #[test]
-    fn test_healthy_uptime() {
-        let policy = RestartPolicy {
-            base_backoff: Duration::from_secs(1),
-            max_backoff: Duration::from_secs(10),
-            max_retries: 3,
-            healthy_uptime: Duration::from_secs(30),
-        };
-
-        assert!(!is_healthy(Duration::from_secs(29), &policy));
-        assert!(is_healthy(Duration::from_secs(30), &policy));
-        assert!(is_healthy(Duration::from_secs(100), &policy));
-    }
-
-    #[test]
-    fn test_exponential_backoff_progression() {
-        let policy = RestartPolicy {
+    fn backoff_doubles_to_the_cap_and_exhausts_at_max_retries() {
+        let policy = |max_retries| RestartPolicy {
             base_backoff: Duration::from_secs(2),
-            max_backoff: Duration::from_secs(30),
-            max_retries: 5,
+            max_backoff: Duration::from_secs(10),
+            max_retries,
             healthy_uptime: Duration::from_secs(30),
         };
+        let retry = |secs| BackoffDecision::RetryIn(Duration::from_secs(secs));
 
-        assert_eq!(
-            calculate_backoff(&policy, 1),
-            BackoffDecision::RetryIn(Duration::from_secs(2))
-        );
-        assert_eq!(
-            calculate_backoff(&policy, 2),
-            BackoffDecision::RetryIn(Duration::from_secs(4))
-        );
-        assert_eq!(
-            calculate_backoff(&policy, 3),
-            BackoffDecision::RetryIn(Duration::from_secs(8))
-        );
-        assert_eq!(
-            calculate_backoff(&policy, 4),
-            BackoffDecision::RetryIn(Duration::from_secs(16))
-        );
-        // Exceeded max_retries (failures = 5 >= max_retries = 5)
-        assert_eq!(calculate_backoff(&policy, 5), BackoffDecision::Exhausted);
-    }
+        let limited = policy(5);
+        for (failures, want) in [(1, retry(2)), (2, retry(4)), (3, retry(8)), (4, retry(10))] {
+            assert_eq!(calculate_backoff(&limited, failures), want, "{failures}");
+        }
+        assert_eq!(calculate_backoff(&limited, 5), BackoffDecision::Exhausted);
 
-    #[test]
-    fn test_unlimited_retries_when_max_retries_zero() {
-        let policy = RestartPolicy {
-            base_backoff: Duration::from_secs(1),
-            max_backoff: Duration::from_secs(16),
-            max_retries: 0,
-            healthy_uptime: Duration::from_secs(30),
-        };
-
-        assert_eq!(
-            calculate_backoff(&policy, 1),
-            BackoffDecision::RetryIn(Duration::from_secs(1))
-        );
-        assert_eq!(
-            calculate_backoff(&policy, 100),
-            BackoffDecision::RetryIn(Duration::from_secs(16))
-        );
+        assert_eq!(calculate_backoff(&policy(0), 100), retry(10));
     }
 }

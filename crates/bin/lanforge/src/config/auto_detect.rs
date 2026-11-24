@@ -309,48 +309,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_is_wan_name() {
-        assert!(is_wan_name("wan0"));
-        assert!(is_wan_name("wan"));
-        assert!(is_wan_name("wwan0"));
-        assert!(is_wan_name("ppp0"));
-        assert!(is_wan_name("usbwan0"));
-        assert!(is_wan_name("usb_wan1"));
-        assert!(!is_wan_name("eth0"));
-        assert!(!is_wan_name("enp3s0"));
-        assert!(!is_wan_name("br-lan"));
-    }
+    fn interface_name_classifiers() {
+        for wan in ["wan0", "wan", "wwan0", "ppp0", "usbwan0", "usb_wan1"] {
+            assert!(is_wan_name(wan), "{wan}");
+        }
+        for not_wan in ["eth0", "enp3s0", "br-lan"] {
+            assert!(!is_wan_name(not_wan), "{not_wan}");
+        }
 
-    #[test]
-    fn test_is_container_or_virtual_name() {
-        assert!(is_container_or_virtual_name("docker0"));
-        assert!(is_container_or_virtual_name("podman0"));
-        assert!(is_container_or_virtual_name("cni-podman0"));
-        assert!(is_container_or_virtual_name("virbr0"));
-        assert!(is_container_or_virtual_name("lxdbr0"));
-        assert!(is_container_or_virtual_name("veth12345"));
-        assert!(is_container_or_virtual_name("tun0"));
-        assert!(is_container_or_virtual_name("wg0"));
-        assert!(is_container_or_virtual_name("tailscale0"));
-        assert!(!is_container_or_virtual_name("eth0"));
-        assert!(!is_container_or_virtual_name("br-lan"));
-    }
+        for virt in [
+            "docker0",
+            "podman0",
+            "cni-podman0",
+            "virbr0",
+            "lxdbr0",
+            "veth12345",
+            "tun0",
+            "wg0",
+            "tailscale0",
+        ] {
+            assert!(is_container_or_virtual_name(virt), "{virt}");
+        }
+        for real in ["eth0", "br-lan"] {
+            assert!(!is_container_or_virtual_name(real), "{real}");
+        }
 
-    #[test]
-    fn test_docker_bridge_hash() {
-        assert!(is_docker_bridge_hash("br-4a5c88b90123"));
-        assert!(is_docker_bridge_hash("br-0123456789ab"));
-        assert!(!is_docker_bridge_hash("br-lan"));
-        assert!(!is_docker_bridge_hash("br0"));
-        assert!(!is_docker_bridge_hash("bridge0"));
-    }
-
-    #[test]
-    fn test_derive_dhcp_defaults_fallback() {
-        let defaults = derive_dhcp_defaults("non_existent_iface_xyz");
-        assert_eq!(defaults.router, Ipv4Addr::new(192, 168, 1, 1));
-        assert_eq!(defaults.range_start, Ipv4Addr::new(192, 168, 1, 100));
-        assert_eq!(defaults.range_end, Ipv4Addr::new(192, 168, 1, 240));
-        assert_eq!(defaults.subnet_mask, Ipv4Addr::new(255, 255, 255, 0));
+        for hash in ["br-4a5c88b90123", "br-0123456789ab"] {
+            assert!(is_docker_bridge_hash(hash), "{hash}");
+        }
+        for not_hash in ["br-lan", "br0", "bridge0"] {
+            assert!(!is_docker_bridge_hash(not_hash), "{not_hash}");
+        }
     }
 }

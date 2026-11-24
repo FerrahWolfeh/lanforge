@@ -831,12 +831,12 @@ mod config_default_tests {
     use super::*;
     use lanforge_api::config_file::add_default_ra_prefixes;
 
+    /// The default RA prefixes: the admin's valid ULA (or an auto ULA when none usable) plus a
+    /// dynamic GUA; explicit prefixes are never replaced.
     #[test]
-    fn default_ra_announces_valid_ula_and_dynamic_gua() {
-        let ula = parse_ula_prefix("fd12:3456:789a::/64");
+    fn default_ra_prefixes() {
         let mut prefixes = Vec::new();
-        add_default_ra_prefixes(&mut prefixes, ula);
-
+        add_default_ra_prefixes(&mut prefixes, parse_ula_prefix("fd12:3456:789a::/64"));
         assert_eq!(prefixes.len(), 2);
         assert_eq!(prefixes[0].source, PrefixSource::Ula);
         assert_eq!(
@@ -844,10 +844,7 @@ mod config_default_tests {
             Some("fd12:3456:789a::".parse().unwrap())
         );
         assert_eq!(prefixes[1].source, PrefixSource::AutoGua);
-    }
 
-    #[test]
-    fn default_ra_uses_auto_ula_and_dynamic_gua_without_explicit_ula() {
         for raw in ["", "2001:db8::1/64", "fe80::1/64", "not-an-ip"] {
             let mut prefixes = Vec::new();
             add_default_ra_prefixes(&mut prefixes, parse_ula_prefix(raw));
@@ -855,13 +852,10 @@ mod config_default_tests {
             assert_eq!(prefixes[0].source, PrefixSource::AutoUla, "input {raw:?}");
             assert_eq!(prefixes[1].source, PrefixSource::AutoGua, "input {raw:?}");
         }
-    }
 
-    #[test]
-    fn explicit_ra_prefixes_are_not_replaced_by_defaults() {
-        let mut prefixes = vec![RAPrefix::gua_dynamic()];
-        add_default_ra_prefixes(&mut prefixes, parse_ula_prefix("fd12::/64"));
-        assert_eq!(prefixes.len(), 1);
-        assert_eq!(prefixes[0].source, PrefixSource::AutoGua);
+        let mut explicit = vec![RAPrefix::gua_dynamic()];
+        add_default_ra_prefixes(&mut explicit, parse_ula_prefix("fd12::/64"));
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].source, PrefixSource::AutoGua);
     }
 }
