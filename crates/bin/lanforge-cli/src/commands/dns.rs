@@ -241,7 +241,7 @@ pub struct DnsRewriteAddArgs {
     /// Answer target (e.g. `192.168.1.50`, `fd00::50`, `dev:00:11:22:33:44:55`, target.lan)
     pub answer: Option<String>,
 
-    /// Explicit record type (A, AAAA, CNAME, Device, Service) - auto-inferred if omitted
+    /// Explicit record type (A, AAAA, CNAME, Device) - auto-inferred if omitted
     #[arg(short = 't', long = "type")]
     pub record_type: Option<DnsRecordType>,
 }
@@ -1551,7 +1551,6 @@ async fn remove_upstream(
 // ---------------------------------------------------------------------------
 
 pub fn infer_rewrite_type_and_answer(
-    domain: &str,
     answer_str: &str,
     explicit_type: Option<DnsRecordType>,
 ) -> Result<(DnsRecordType, RewriteAnswer)> {
@@ -1567,7 +1566,6 @@ pub fn infer_rewrite_type_and_answer(
     };
 
     let final_rtype = explicit_type.unwrap_or(inferred_rtype);
-    let _ = domain; // used in context
     Ok((final_rtype, parsed_answer))
 }
 
@@ -1636,7 +1634,7 @@ async fn add_rewrite(
         None => Text::new("Answer target (IP, CNAME, dev:MAC):").prompt()?,
     };
 
-    let (rtype, answer) = infer_rewrite_type_and_answer(&domain, &answer_str, args.record_type)?;
+    let (rtype, answer) = infer_rewrite_type_and_answer(&answer_str, args.record_type)?;
 
     let rule = RewriteRule {
         id: None,
@@ -2670,45 +2668,33 @@ mod tests {
     #[test]
     fn test_infer_rewrite_type_and_answer() {
         // IPv4 -> A
-        let (rtype, ans) = infer_rewrite_type_and_answer("lan.test", "192.168.1.10", None).unwrap();
+        let (rtype, ans) = infer_rewrite_type_and_answer("192.168.1.10", None).unwrap();
         assert_eq!(rtype, DnsRecordType::A);
         assert_eq!(ans.to_string(), "192.168.1.10");
 
         // IPv6 -> AAAA
-        let (rtype, ans) = infer_rewrite_type_and_answer("lan.test", "2001:db8::1", None).unwrap();
+        let (rtype, ans) = infer_rewrite_type_and_answer("2001:db8::1", None).unwrap();
         assert_eq!(rtype, DnsRecordType::AAAA);
         assert_eq!(ans.to_string(), "2001:db8::1");
 
         // CNAME -> CNAME
-        let (rtype, ans) = infer_rewrite_type_and_answer("alias.test", "target.lan", None).unwrap();
+        let (rtype, ans) = infer_rewrite_type_and_answer("target.lan", None).unwrap();
         assert_eq!(rtype, DnsRecordType::CNAME);
         assert_eq!(ans.to_string(), "target.lan");
 
         // Device -> dev:...
-        let (rtype, ans) =
-            infer_rewrite_type_and_answer("my-pc.lan", "dev:00:11:22:33:44:55", None).unwrap();
+        let (rtype, ans) = infer_rewrite_type_and_answer("dev:00:11:22:33:44:55", None).unwrap();
         assert_eq!(rtype, DnsRecordType::Device);
         assert_eq!(ans.to_string(), "dev:00:11:22:33:44:55");
 
         // SRV rewrites were removed.
-        assert!(
-            infer_rewrite_type_and_answer(
-                "_minecraft._tcp.lan",
-                "srv:minecraft:tcp:nas:25565",
-                None
-            )
-            .is_err()
-        );
+        assert!(infer_rewrite_type_and_answer("srv:minecraft:tcp:nas:25565", None).is_err());
 
-        // An explicit record type overrides the inference.
-        let (rtype, ans) = infer_rewrite_type_and_answer(
-            "device.lan",
-            "dev:00:11:22:33:44:55",
-            Some(DnsRecordType::Device),
-        )
-        .unwrap();
-        assert_eq!(rtype, DnsRecordType::Device);
-        assert_eq!(ans.to_string(), "dev:00:11:22:33:44:55");
+        // An explicit record type wins over the inferred one (a device answered as AAAA only).
+        let (rtype, _) =
+            infer_rewrite_type_and_answer("dev:00:11:22:33:44:55", Some(DnsRecordType::AAAA))
+                .unwrap();
+        assert_eq!(rtype, DnsRecordType::AAAA);
     }
 
     #[test]
