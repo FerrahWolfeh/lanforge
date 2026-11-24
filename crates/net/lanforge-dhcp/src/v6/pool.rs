@@ -842,7 +842,7 @@ mod tests {
         update::{CliHostUpdate, DeviceUpdate, FieldUpdate, V6LeaseUpdate},
     };
 
-    use crate::test_utils::init_test_context;
+    use crate::integration_tests::common::init_test_context;
 
     use super::*;
     use std::iter;
@@ -877,9 +877,32 @@ mod tests {
         let _ = ctx.apply(DeviceUpdate::HostRemoved { mac });
     }
 
+    fn pool_of(start: &str, end: &str) -> Vec<Dhcpv6Pool> {
+        vec![Dhcpv6Pool {
+            range_start: Some(Ipv6AddrOrSuffix::Full(start.parse().unwrap())),
+            range_end: Some(Ipv6AddrOrSuffix::Full(end.parse().unwrap())),
+            ..Default::default()
+        }]
+    }
+
+    fn set_static_suffix(ctx: &LanforgeContext, mac: MacAddr, suffix: &str) {
+        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
+            mac,
+            update: Box::new(CliHostUpdate {
+                hostname: FieldUpdate::Set("test".to_string()),
+                duid: FieldUpdate::NoChange,
+                v4_static: FieldUpdate::NoChange,
+                v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse(suffix).unwrap()),
+                origin: Origin::Static,
+                boot_file: FieldUpdate::NoChange,
+                dns_fallback: FieldUpdate::NoChange,
+                class: FieldUpdate::NoChange,
+            }),
+        });
+    }
+
     #[test]
     fn test_construct_static_ula() {
-        let _ctx = init_test_context();
         let ula = "fd12:3456:7890:abcd::".parse().ok();
         let pool = Ipv6Pool::new(&Vec::new(), ula, 64);
 
@@ -892,59 +915,47 @@ mod tests {
         assert_eq!(res2.to_string(), "fd12:3456:7890:abcd::cafe:babe");
     }
 
+    /// A ranged pool hands out unique in-range addresses until exhausted, then gives a released
+    /// address (host removed) to the next client.
     #[test]
-    fn test_dynamic_allocation_ranged() {
-        let ctx = init_test_context();
-        let start: Ipv6Addr = "fd00::100".parse().unwrap();
-        let end: Ipv6Addr = "fd00::102".parse().unwrap();
-        let ula = "fd00::".parse().ok();
-        let pools = vec![Dhcpv6Pool {
-            range_start: Some(Ipv6AddrOrSuffix::Full(start)),
-            range_end: Some(Ipv6AddrOrSuffix::Full(end)),
-            ..Default::default()
-        }];
-        let mut pool = Ipv6Pool::new(&pools, ula, 64);
+    fn ranged_pool_allocates_unique_addresses_until_exhausted_and_reuses_released() {
+        let ctx = init_test_context().0;
+        let pools = pool_of("fd00::100", "fd00::102");
+        let mut pool = Ipv6Pool::new(&pools, "fd00::".parse().ok(), 64);
+        let (start, end) = (
+            u128::from_be_bytes("fd00::100".parse::<Ipv6Addr>().unwrap().octets()),
+            u128::from_be_bytes("fd00::102".parse::<Ipv6Addr>().unwrap().octets()),
+        );
 
-        let start_int = u128::from_be_bytes(start.octets());
-        let end_int = u128::from_be_bytes(end.octets());
-
-        let ips1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        let first_ip = ips1[0];
-        commit_lease(&ctx, Some(mac(1)), &duid(1), 1, first_ip);
-
-        let ips2 = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None);
-        let second_ip = ips2[0];
-        commit_lease(&ctx, Some(mac(2)), &duid(2), 1, second_ip);
-
-        let ips3 = pool.allocate(&ctx, &Duid::new(duid(3)), 1, Some(mac(3)), None);
-        let third_ip = ips3[0];
-        commit_lease(&ctx, Some(mac(3)), &duid(3), 1, third_ip);
-
-        // All IPs must be within range
-        for ip in [first_ip, second_ip, third_ip] {
-            let raw = u128::from_be_bytes(ip.octets());
-            assert!(raw >= start_int && raw <= end_int, "IP {ip} out of range");
+        let mut got = Vec::new();
+        for n in 1..=3u8 {
+            let ips = pool.allocate(&ctx, &Duid::new(duid(n)), 1, Some(mac(n)), None);
+            assert_eq!(ips.len(), 1);
+            commit_lease(&ctx, Some(mac(n)), &duid(n), 1, ips[0]);
+            let raw = u128::from_be_bytes(ips[0].octets());
+            assert!((start..=end).contains(&raw), "IP {} out of range", ips[0]);
+            assert!(!got.contains(&ips[0]), "{} handed out twice", ips[0]);
+            got.push(ips[0]);
         }
-
-        // All IPs must be unique
-        assert_ne!(first_ip, second_ip);
-        assert_ne!(second_ip, third_ip);
-        assert_ne!(first_ip, third_ip);
-
-        // Pool esgotado
         assert!(
             pool.allocate(&ctx, &Duid::new(duid(4)), 1, Some(mac(4)), None)
                 .is_empty(),
-            "expected allocation to return no IPs"
+            "pool must be exhausted"
         );
+
+        release_mac(&ctx, mac(1));
+        let ips = pool.allocate(&ctx, &Duid::new(duid(4)), 1, Some(mac(4)), None);
+        assert_eq!(ips, vec![got[0]], "the released address is reusable");
     }
 
+    /// With a GUA prefix known, a client gets one address per prefix, and a renewing IAID gets
+    /// them in prefix order, not in the order the leases happen to be stored (that order
+    /// flipped on every renew: the log alternated ULA/GUA).
     #[test]
-    fn test_multi_prefix_allocation() {
-        let ctx = init_test_context();
+    fn dual_prefix_allocation_is_per_prefix_and_comes_back_in_prefix_order() {
+        let ctx = init_test_context().0;
         let ula = "fd00::".parse::<Ipv6Addr>().ok();
         let gua = "2001:db8::".parse::<Ipv6Addr>().unwrap();
-
         let pools = vec![Dhcpv6Pool {
             range_start: Some(Ipv6AddrOrSuffix::Suffix(Ipv6Suffix([
                 0, 0, 0, 0, 0, 0, 0, 1,
@@ -954,12 +965,10 @@ mod tests {
             ]))),
             ..Default::default()
         }];
-
         let mut pool = Ipv6Pool::new(&pools, ula, 64);
         pool.set_gua_prefix(Ipv6Prefix::from_addr(gua));
 
         let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-
         assert_eq!(ips.len(), 2, "Should allocate both ULA and GUA");
         assert!(
             ips.iter().any(|ip| ip.segments()[0] == 0xfd00),
@@ -969,372 +978,140 @@ mod tests {
             ips.iter().any(|ip| ip.segments()[0] == 0x2001),
             "Missing GUA"
         );
-    }
-
-    /// A renewing IAID gets its addresses in prefix order, not in the order the leases happen to
-    /// be stored (that order flipped on every renew: the log alternated ULA/GUA).
-    #[test]
-    fn sticky_addresses_come_back_in_prefix_order() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse::<Ipv6Addr>().ok();
-        let gua = "2001:db8::".parse::<Ipv6Addr>().unwrap();
-        let mut pool = Ipv6Pool::new(&Vec::new(), ula, 64);
-        pool.set_gua_prefix(Ipv6Prefix::from_addr(gua));
 
         let gua_ip: Ipv6Addr = "2001:db8::1449".parse().unwrap();
         let ula_ip: Ipv6Addr = "fd00::8e7".parse().unwrap();
         // Stored GUA first: the binding as the server commits it, both addresses of the IA.
         let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
-            mac: Some(mac(1)),
-            duid: Duid::new(duid(1)),
+            mac: Some(mac(2)),
+            duid: Duid::new(duid(2)),
             iaid: 1,
             ips: [gua_ip, ula_ip].into_iter().collect(),
             expires: SystemTime::now() + Duration::from_hours(1),
         })));
-
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
+        let ips = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None);
         assert_eq!(ips, vec![ula_ip, gua_ip]);
     }
 
+    /// Without a range the pool draws from the ULA /64; a requested address is honoured and a
+    /// client that asks again keeps exactly the addresses it has.
     #[test]
-    fn test_dynamic_allocation_opaque_random() {
-        let ctx = init_test_context();
+    fn unranged_pool_honours_requests_and_is_sticky() {
+        let ctx = init_test_context().0;
         let ula: Ipv6Addr = "fd97:f00d:cafe:3731::".parse().unwrap();
-        // No range limits, just the ULA prefix
         let mut pool = Ipv6Pool::new(&Vec::new(), Some(ula), 64);
 
-        let ips1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        let first_ip = ips1[0];
-        let ips2 = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None);
-        let second_ip = ips2[0];
-
-        // Ensure the /64 network is correct
-        let ula_segs = ula.segments();
-        assert_eq!(first_ip.segments()[0..4], ula_segs[0..4]);
-        assert_eq!(second_ip.segments()[0..4], ula_segs[0..4]);
-
-        // Collision chance in 64 host bits is statistically zero
-        assert_ne!(first_ip, second_ip);
-    }
-
-    #[test]
-    fn test_requested_ip_honoring() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse::<Ipv6Addr>().ok();
-        let mut pool = Ipv6Pool::new(&Vec::new(), ula, 64);
-
-        let requested = "fd00::dead:beef".parse::<Ipv6Addr>().unwrap();
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), Some(requested));
-
+        let requested = "fd97:f00d:cafe:3731::dead:beef"
+            .parse::<Ipv6Addr>()
+            .unwrap();
+        let ips = pool.allocate(&ctx, &Duid::new(duid(9)), 1, Some(mac(9)), Some(requested));
         assert!(ips.contains(&requested), "Must honor requested IP");
-    }
-
-    #[test]
-    fn test_requested_ip_ranged() {
-        let ctx = init_test_context();
-        let start: Ipv6Addr = "fd00::100".parse().unwrap();
-        let end: Ipv6Addr = "fd00::200".parse().unwrap();
-        let pools = vec![Dhcpv6Pool {
-            range_start: Some(Ipv6AddrOrSuffix::Full(start)),
-            range_end: Some(Ipv6AddrOrSuffix::Full(end)),
-            ..Default::default()
-        }];
-        let mut pool = Ipv6Pool::new(&pools, None, 64);
-
-        let start_int = u128::from_be_bytes(start.octets());
-        let end_int = u128::from_be_bytes(end.octets());
-
-        // Valid request within range (Note: allocate currently ignores requested IP for simplicity in multi-pool,
-        // but it should still return a valid IP from the range)
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        let ip = ips[0];
-        let raw = u128::from_be_bytes(ip.octets());
-        assert!(raw >= start_int && raw <= end_int, "IP {ip} out of range");
-
-        // Second allocation
-        let ips2 = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None);
-        let second = ips2[0];
-        let raw2 = u128::from_be_bytes(second.octets());
-        assert!(
-            raw2 >= start_int && raw2 <= end_int,
-            "Fallback IP {second} out of range"
-        );
-        assert_ne!(second, ip, "Must not collide");
-    }
-
-    #[test]
-    fn test_sticky_allocation() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse().unwrap();
-        let mut pool = Ipv6Pool::new(&Vec::new(), Some(ula), 64);
 
         let ips1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
+        assert_eq!(ips1[0].segments()[0..4], ula.segments()[0..4]);
         commit_lease(&ctx, Some(mac(1)), &duid(1), 1, ips1[0]);
-
-        let ips2 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None); // Same client asking again
-
-        // Must return exactly the same list of IPs
-        assert_eq!(ips1, ips2);
-    }
-
-    #[test]
-    fn test_static_reservation() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse().unwrap();
-        let mut pool = Ipv6Pool::new(&Vec::new(), Some(ula), 64);
-
-        let static_suffix = Ipv6AddrOrSuffix::parse("::cafe").unwrap();
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(1),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("test".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::NoChange,
-                v6_suffix: FieldUpdate::Set(static_suffix),
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
-        });
-
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        assert!(ips.contains(&"fd00::cafe".parse().unwrap()));
-    }
-
-    #[test]
-    fn test_release() {
-        let ctx = init_test_context();
-        let start = "fd00::100".parse().unwrap();
-        let end = "fd00::100".parse().unwrap();
-        let pools = vec![Dhcpv6Pool {
-            range_start: Some(Ipv6AddrOrSuffix::Full(start)),
-            range_end: Some(Ipv6AddrOrSuffix::Full(end)),
-            ..Default::default()
-        }];
-        let mut pool = Ipv6Pool::new(&pools, None, 64);
-
-        let ips1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        let first_ip = ips1[0];
-        commit_lease(&ctx, Some(mac(1)), &duid(1), 1, first_ip);
-
-        assert_eq!(
-            pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None),
-            [] as [Ipv6Addr; 0]
-        ); // Exhausted
-
-        release_mac(&ctx, mac(1));
-
-        let ips2 = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None); // Released, Mac 2 can take it
-        assert_eq!(first_ip, ips2[0]);
-    }
-
-    #[test]
-    fn test_static_reservation_reconnect() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse().unwrap();
-        let mut pool = Ipv6Pool::new(&Vec::new(), Some(ula), 64);
-
-        let static_suffix = Ipv6AddrOrSuffix::parse("::cafe").unwrap();
-        let static_ip: Ipv6Addr = "fd00::cafe".parse().unwrap();
-
-        // 1. Setup static device
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(1),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("test".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::NoChange,
-                v6_suffix: FieldUpdate::Set(static_suffix),
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
-        });
-
-        // 2. Allocate first time
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        assert!(ips.contains(&static_ip));
-
-        // 3. Commit lease (this puts it in the ip_index)
-        commit_lease(&ctx, Some(mac(1)), &duid(1), 1, static_ip);
-
-        // 4. Allocate again (simulated reconnect)
-        // Even though fd00::cafe is in the index, it should still be assigned because it's static
         let ips2 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
+        assert_eq!(ips1, ips2, "same client asking again keeps its addresses");
+    }
+
+    /// A static suffix is applied on every prefix (ULA and GUA), also when the client
+    /// reconnects with the lease already committed (the address is in the index but is its own).
+    #[test]
+    fn static_suffix_is_applied_on_every_prefix_and_survives_reconnect() {
+        let ctx = init_test_context().0;
+        let mut pool = Ipv6Pool::new(&Vec::new(), "fd00::".parse().ok(), 64);
+        pool.set_gua_prefix(Ipv6Prefix::from_addr("2001:db8::".parse().unwrap()));
+        set_static_suffix(&ctx, mac(1), "::cafe");
+        let ula_static: Ipv6Addr = "fd00::cafe".parse().unwrap();
+        let gua_static: Ipv6Addr = "2001:db8::cafe".parse().unwrap();
+
+        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
+        assert_eq!(ips.len(), 2);
+        assert!(ips.contains(&ula_static) && ips.contains(&gua_static));
+
+        commit_lease(&ctx, Some(mac(1)), &duid(1), 1, ula_static);
+        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
         assert!(
-            ips2.contains(&static_ip),
-            "Should still return static IP on reconnect"
+            ips.contains(&ula_static) && ips.contains(&gua_static),
+            "Should still return static IPs on reconnect"
         );
     }
 
-    #[test]
-    fn test_random_allocation_fills_and_releases() {
-        let ctx = init_test_context();
-        let start: Ipv6Addr = "fd00::100".parse().unwrap();
-        let end: Ipv6Addr = "fd00::102".parse().unwrap();
-        let pools = vec![Dhcpv6Pool {
-            range_start: Some(Ipv6AddrOrSuffix::Full(start)),
-            range_end: Some(Ipv6AddrOrSuffix::Full(end)),
-            ..Default::default()
-        }];
-        let mut pool = Ipv6Pool::new(&pools, None, 64);
-
-        let start_int = u128::from_be_bytes(start.octets());
-        let end_int = u128::from_be_bytes(end.octets());
-
-        // Fill the pool (3 IPs)
-        let ip1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None)[0];
-        commit_lease(&ctx, Some(mac(1)), &duid(1), 1, ip1);
-
-        let ip2 = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None)[0];
-        commit_lease(&ctx, Some(mac(2)), &duid(2), 1, ip2);
-
-        let ip3 = pool.allocate(&ctx, &Duid::new(duid(3)), 1, Some(mac(3)), None)[0];
-        commit_lease(&ctx, Some(mac(3)), &duid(3), 1, ip3);
-
-        // All must be unique and in range
-        let ips = [ip1, ip2, ip3];
-        for ip in &ips {
-            let raw = u128::from_be_bytes(ip.octets());
-            assert!(raw >= start_int && raw <= end_int);
-        }
-        assert_ne!(ip1, ip2);
-        assert_ne!(ip2, ip3);
-        assert_ne!(ip1, ip3);
-
-        // Pool exhausted
-        assert_eq!(
-            pool.allocate(&ctx, &Duid::new(duid(4)), 1, None, None),
-            [] as [Ipv6Addr; 0]
-        );
-
-        // Release one and allocate again — the freed IP should be reused
-        // Since we don't have MACs in this test, we use DuidAssociated which might be tricky,
-        // Clear the table by getting a fresh context
-        let ctx = init_test_context();
-
-        // Re-filling with 2 and 3 so 1 is free
-        commit_lease(&ctx, Some(mac(2)), &duid(2), 1, ip2);
-        commit_lease(&ctx, Some(mac(3)), &duid(3), 1, ip3);
-
-        let ip4 = pool.allocate(&ctx, &Duid::new(duid(4)), 1, Some(mac(4)), None)[0];
-        assert_eq!(ip4, ip1, "Released IP should be reusable");
-    }
-
-    #[test]
-    fn test_cidr_expansion() {
-        // 1. Floating CIDR ::/120 (expect 256 addresses)
-        let cfg1 = Dhcpv6Pool {
-            address: Some("::/120".to_string()),
-            ..Default::default()
-        };
-        let range1 = PoolRange::from_config(&cfg1);
-        if let PoolRange::Floating {
-            start_suffix,
-            end_suffix,
-        } = range1
-        {
-            assert_eq!(start_suffix, [0; 8]);
-            assert_eq!(end_suffix, [0, 0, 0, 0, 0, 0, 0, 0xff]);
-        } else {
-            panic!("Expected Floating range for ::/120");
-        }
-
-        // 2. Fixed CIDR fd00::/120
-        let cfg2 = Dhcpv6Pool {
-            address: Some("fd00::/120".to_string()),
-            ..Default::default()
-        };
-        let range2 = PoolRange::from_config(&cfg2);
-        if let PoolRange::Fixed {
-            prefix,
-            start_u128,
-            end_u128,
-        } = range2
-        {
-            assert_eq!(prefix, [0xfd00, 0, 0, 0]);
-            let start = "fd00::".parse::<Ipv6Addr>().unwrap();
-            let end = "fd00::ff".parse::<Ipv6Addr>().unwrap();
-            assert_eq!(start_u128, u128::from_be_bytes(start.octets()));
-            assert_eq!(end_u128, u128::from_be_bytes(end.octets()));
-        } else {
-            panic!("Expected Fixed range for fd00::/120");
-        }
-    }
-
+    /// A static suffix set after a dynamic lease replaces the sticky dynamic address.
     #[test]
     fn test_static_overrides_sticky() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse().unwrap();
+        let ctx = init_test_context().0;
         let pools = vec![Dhcpv6Pool {
             range_start: Some(Ipv6AddrOrSuffix::parse("::1").unwrap()),
             range_end: Some(Ipv6AddrOrSuffix::parse("::10").unwrap()),
             ..Default::default()
         }];
-        let mut pool = Ipv6Pool::new(&pools, Some(ula), 64);
+        let mut pool = Ipv6Pool::new(&pools, "fd00::".parse().ok(), 64);
 
-        // 1. Allocate dynamic first
         let ips1 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
         let dynamic_ip = ips1[0];
         assert_ne!(dynamic_ip, "fd00::cafe".parse::<Ipv6Addr>().unwrap());
         commit_lease(&ctx, Some(mac(1)), &duid(1), 1, dynamic_ip);
 
-        // 2. Set static suffix later
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(1),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("test".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::NoChange,
-                v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse("::cafe").unwrap()),
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
-        });
-
-        // 3. Re-allocate -> must return static address, NOT the sticky dynamic one
+        set_static_suffix(&ctx, mac(1), "::cafe");
         let ips2 = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        assert_eq!(ips2.len(), 1);
-        assert_eq!(ips2[0], "fd00::cafe".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(ips2, vec!["fd00::cafe".parse::<Ipv6Addr>().unwrap()]);
     }
 
+    /// CIDR pools expand to a floating (suffix-only) or fixed range; an inverted range
+    /// (start > end) must not underflow and degrades to an empty floating range.
     #[test]
-    fn test_multi_prefix_static_suffix_dual_stack() {
-        let ctx = init_test_context();
-        let ula = "fd00::".parse().unwrap();
-        let gua = "2001:db8::".parse().unwrap();
-        let mut pool = Ipv6Pool::new(&Vec::new(), Some(ula), 64);
-        pool.set_gua_prefix(Ipv6Prefix::from_addr(gua));
-
-        // Setup static device
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(1),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("test".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::NoChange,
-                v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse("::cafe").unwrap()),
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
+    fn pool_ranges_from_cidr_and_inverted_bounds() {
+        let floating = PoolRange::from_config(&Dhcpv6Pool {
+            address: Some("::/120".to_string()),
+            ..Default::default()
         });
+        let PoolRange::Floating {
+            start_suffix,
+            end_suffix,
+        } = floating
+        else {
+            panic!("Expected Floating range for ::/120");
+        };
+        assert_eq!(start_suffix, [0; 8]);
+        assert_eq!(end_suffix, [0, 0, 0, 0, 0, 0, 0, 0xff]);
 
-        // Allocate -> must return suffix on both ULA and GUA
-        let ips = pool.allocate(&ctx, &Duid::new(duid(1)), 1, Some(mac(1)), None);
-        assert_eq!(ips.len(), 2);
-        assert!(ips.contains(&"fd00::cafe".parse().unwrap()));
-        assert!(ips.contains(&"2001:db8::cafe".parse().unwrap()));
+        let fixed = PoolRange::from_config(&Dhcpv6Pool {
+            address: Some("fd00::/120".to_string()),
+            ..Default::default()
+        });
+        let PoolRange::Fixed {
+            prefix,
+            start_u128,
+            end_u128,
+        } = fixed
+        else {
+            panic!("Expected Fixed range for fd00::/120");
+        };
+        assert_eq!(prefix, [0xfd00, 0, 0, 0]);
+        assert_eq!(
+            start_u128,
+            u128::from_be_bytes("fd00::".parse::<Ipv6Addr>().unwrap().octets())
+        );
+        assert_eq!(
+            end_u128,
+            u128::from_be_bytes("fd00::ff".parse::<Ipv6Addr>().unwrap().octets())
+        );
+
+        let inverted = PoolRange::from_config(&Dhcpv6Pool {
+            range_start: Some(Ipv6AddrOrSuffix::Full("fd00::200".parse().unwrap())),
+            range_end: Some(Ipv6AddrOrSuffix::Full("fd00::100".parse().unwrap())),
+            ..Default::default()
+        });
+        assert!(matches!(
+            inverted,
+            PoolRange::Floating { start_suffix, end_suffix } if start_suffix == [0; 8] && end_suffix == [0; 8]
+        ));
     }
 
     #[test]
     fn test_stats_per_prefix() {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         let ula = "fd00::".parse().unwrap();
         let gua = "2001:db8::".parse().unwrap();
         let pools = vec![Dhcpv6Pool {

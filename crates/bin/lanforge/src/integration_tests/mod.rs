@@ -3,8 +3,6 @@
 //! Add new test files as modules here, never as new `tests/*.rs` files.
 
 mod config_patch_acceptance;
-#[cfg(feature = "dhcp")]
-mod dhcp_core_consistency;
 mod interfaces_carrier;
 mod readiness_race;
 mod restore;

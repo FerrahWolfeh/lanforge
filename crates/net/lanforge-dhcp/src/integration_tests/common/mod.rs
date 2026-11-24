@@ -1,14 +1,18 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::error::Error;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::v4::Dhcpv4Config;
+use crate::v4::io::Dhcpv4InertHandle;
 use crate::v4::server::DhcpServer;
 use crate::v6::Dhcpv6Config;
 use crate::v6::pool::Ipv6Pool;
 use crate::v6::server::Dhcpv6Server;
+use crate::{Dhcpv4Service, Dhcpv4Transport, Dhcpv6Service, Dhcpv6Transport};
 use dhcproto::v4::{
     DhcpOption as Dhcpv4Option, Flags as FlagsV4, Message as MessageV4,
     MessageType as MessageTypeV4,
@@ -17,14 +21,19 @@ use dhcproto::v6::{
     DhcpOption as Dhcpv6Option, DhcpOptions as Dhcpv6Options, IAAddr as IAAddrV6, IANA,
     Message as MessageV6, MessageType as MessageTypeV6,
 };
-use dhcproto::{Encodable, Encoder};
+use dhcproto::{Decodable, Decoder, Encodable, Encoder};
 use lanforge_core::bus::EventBus;
+use lanforge_core::bus::{LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
+use lanforge_core::service::{AsyncService, ServiceHandle};
 use lanforge_types::device::Ipv6AddrOrSuffix;
 use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::dhcp::{Dhcpv4Pool, Dhcpv6Pool};
+use lanforge_types::system::{ServiceId, ServiceState};
 use lanforge_types::update::{DeviceUpdate, InterfaceState};
+use tokio::task::{self, JoinHandle};
+use tokio::time::{sleep, timeout};
 
 /// Initializes a fresh isolated `LanforgeContext` for integration testing.
 #[must_use]
@@ -400,5 +409,171 @@ impl Dhcpv6PacketBuilder {
         msg.encode(&mut enc)
             .expect("Failed to encode DHCPv6 test message");
         buf
+    }
+}
+
+/// Bound on every wait of an integration test (virtual time under `start_paused`).
+pub const TEST_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// The inert handle of a `DHCPv6` transport.
+pub type Dhcpv6InertHandle = lanforge_transport::InertHandle<SocketAddr>;
+
+/// Waits (cooperatively, bounded) until `service_id` reports `state`.
+pub async fn wait_for_state(
+    ctx: &LanforgeContext,
+    service_id: ServiceId,
+    state: ServiceState,
+) -> Result<(), Box<dyn Error>> {
+    for _ in 0..100 {
+        if ctx.get_service_state(service_id) == state {
+            return Ok(());
+        }
+        task::yield_now().await;
+    }
+    Err(format!(
+        "{service_id:?} is {:?}, expected {state:?}",
+        ctx.get_service_state(service_id)
+    )
+    .into())
+}
+
+/// Lets the services drain the events just applied (virtual time under `start_paused`).
+pub async fn settle() {
+    sleep(Duration::from_millis(50)).await;
+}
+
+/// A `DHCPv4` service serving over an inert transport.
+pub struct V4Harness {
+    pub ctx: LanforgeContext,
+    pub handle: Dhcpv4InertHandle,
+    pub server_id: Ipv4Addr,
+    task: JoinHandle<()>,
+}
+
+impl V4Harness {
+    /// A context with the LAN interface name set and `cfg`'s pools installed.
+    #[must_use]
+    pub fn context(cfg: &Dhcpv4Config) -> LanforgeContext {
+        let (ctx, _bus) = init_test_context();
+        ctx.set_target_interface_name("lan0".to_string());
+        ctx.update_dhcp_v4_pools(cfg.pools.clone());
+        ctx
+    }
+
+    /// Spawns `serve` and waits until it is `Online`.
+    pub async fn start(ctx: LanforgeContext, cfg: Dhcpv4Config) -> Result<Self, Box<dyn Error>> {
+        let server_id = cfg.server_id;
+        let (handle, transport) = Dhcpv4Transport::inert();
+        let mut service = Dhcpv4Service::with_transport(cfg, ctx.clone(), transport);
+        let serve_ctx = ctx.clone();
+        let task = tokio::spawn(async move {
+            let h = ServiceHandle::new(ServiceId::Dhcp4, serve_ctx.clone());
+            let _ = service.serve(&serve_ctx, &h).await;
+        });
+        wait_for_state(&ctx, ServiceId::Dhcp4, ServiceState::Online).await?;
+        Ok(Self {
+            ctx,
+            handle,
+            server_id,
+            task,
+        })
+    }
+
+    /// Sends `bytes` as a client without an address (0.0.0.0:68).
+    pub async fn send(&self, bytes: Vec<u8>) {
+        let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 68);
+        self.handle.inject(bytes, src).await;
+    }
+
+    /// The next reply, bounded by [`TEST_TIMEOUT`].
+    pub async fn reply(&self) -> Result<MessageV4, Box<dyn Error>> {
+        Ok(timeout(TEST_TIMEOUT, self.handle.recv_reply())
+            .await?
+            .ok_or("reply channel closed")?
+            .message()?)
+    }
+
+    /// `true` when the server stays silent for `window`.
+    pub async fn stays_silent(&self, window: Duration) -> bool {
+        timeout(window, self.handle.recv_reply()).await.is_err()
+    }
+
+    /// Sends `bytes` and returns the reply.
+    pub async fn exchange(&self, bytes: Vec<u8>) -> Result<MessageV4, Box<dyn Error>> {
+        self.send(bytes).await;
+        self.reply().await
+    }
+
+    /// DISCOVER -> OFFER -> REQUEST -> ACK for `mac`; returns the ACK.
+    pub async fn acquire(&self, mac: MacAddr) -> Result<MessageV4, Box<dyn Error>> {
+        let offer = self
+            .exchange(Dhcpv4PacketBuilder::discover(mac).build())
+            .await?;
+        self.exchange(Dhcpv4PacketBuilder::request(mac, offer.yiaddr(), self.server_id).build())
+            .await
+    }
+
+    /// Publishes `Shutdown` and waits (bounded) for `serve` to return.
+    pub async fn stop(self) -> Result<(), Box<dyn Error>> {
+        let _ = self
+            .ctx
+            .bus()
+            .publish(LanforgeEvent::System(SystemEvent::Shutdown));
+        timeout(TEST_TIMEOUT, self.task).await??;
+        Ok(())
+    }
+}
+
+/// A `DHCPv6` service serving over an inert transport.
+pub struct V6Harness {
+    pub ctx: LanforgeContext,
+    pub handle: Dhcpv6InertHandle,
+    /// Where the test client's packets come from.
+    pub src: SocketAddr,
+    task: JoinHandle<()>,
+}
+
+impl V6Harness {
+    /// Spawns `serve` and waits until it is `Online`.
+    pub async fn start(ctx: LanforgeContext, cfg: Dhcpv6Config) -> Result<Self, Box<dyn Error>> {
+        let (handle, transport) = Dhcpv6Transport::inert();
+        let mut service = Dhcpv6Service::with_transport(cfg, ctx.clone(), transport);
+        let serve_ctx = ctx.clone();
+        let task = tokio::spawn(async move {
+            let h = ServiceHandle::new(ServiceId::Dhcp6, serve_ctx.clone());
+            let _ = service.serve(&serve_ctx, &h).await;
+        });
+        wait_for_state(&ctx, ServiceId::Dhcp6, ServiceState::Online).await?;
+        Ok(Self {
+            ctx,
+            handle,
+            src: "[fe80::5644:a3ff:fe46:c294]:546".parse()?,
+            task,
+        })
+    }
+
+    #[must_use]
+    pub fn with_src(mut self, src: SocketAddr) -> Self {
+        self.src = src;
+        self
+    }
+
+    /// Sends `bytes` and returns the server's answer, `None` when there is none in time.
+    pub async fn exchange(&self, bytes: Vec<u8>) -> Option<MessageV6> {
+        self.handle.inject(bytes, self.src).await;
+        let reply = timeout(TEST_TIMEOUT, self.handle.recv_payload())
+            .await
+            .ok()??;
+        MessageV6::decode(&mut Decoder::new(&reply)).ok()
+    }
+
+    /// Publishes `Shutdown` and waits (bounded) for `serve` to return.
+    pub async fn stop(self) -> Result<(), Box<dyn Error>> {
+        let _ = self
+            .ctx
+            .bus()
+            .publish(LanforgeEvent::System(SystemEvent::Shutdown));
+        timeout(TEST_TIMEOUT, self.task).await??;
+        Ok(())
     }
 }
