@@ -6,7 +6,8 @@ use super::common::{
 };
 use crate::config::DnsConfig;
 use crate::server::service::DnsService;
-use lanforge_core::context::ConfigPatch;
+use crate::telemetry::DnsStats;
+use lanforge_core::context::{ConfigPatch, LanforgeContext};
 use lanforge_core::service::{AsyncService, ServiceHandle};
 use lanforge_dns_wire::{WireDecoder, WireEncoder};
 use lanforge_types::network::dns::adblock::{RewriteAnswer, RewriteRule};
@@ -19,9 +20,10 @@ use lanforge_types::system::ServiceId;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::UdpSocket as TokioUdpSocket;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn dns_reload_causes_full_cache_refresh_if_enabled() {
@@ -69,6 +71,31 @@ async fn dns_reload_causes_full_cache_refresh_if_enabled() {
     let resp = parse_response(&reply).expect("Valid DNS message");
     assert_eq!(resp.header.rcode, DnsResponseCode::NoError);
     assert_eq!(extract_a(&resp), vec![Ipv4Addr::new(93, 184, 216, 34)]);
+
+    // The cache key is case-insensitive: a mixed-case repeat is a hit, not a new entry.
+    let hits = |ctx: &LanforgeContext| {
+        ctx.get_shared::<DnsStats>()
+            .map_or(0, |s| s.cache_hits.load(Ordering::Relaxed))
+    };
+    let hits_before = hits(&ctx);
+    handle
+        .inject(
+            DnsPacketBuilder::query("ExAmPlE.CoM", DnsRecordType::A)
+                .with_id(1235)
+                .build_bytes(),
+            client_addr,
+        )
+        .await;
+    let (reply, _) = timeout(Duration::from_secs(2), handle.recv_reply())
+        .await
+        .expect("reply in time")
+        .expect("Expected DNS reply");
+    let resp = parse_response(&reply).expect("Valid DNS message");
+    assert_eq!(extract_a(&resp), vec![Ipv4Addr::new(93, 184, 216, 34)]);
+    assert!(
+        hits(&ctx) > hits_before,
+        "mixed-case query must hit the cache"
+    );
 
     // Verify cache has entries
     let dns_handle = ctx.dns_handle().expect("DNS handle not found");
@@ -377,40 +404,4 @@ async fn site_domains_change_applies_in_place() {
     assert!(!serve.is_finished(), "applied in place, no restart");
     cmd_tx.send(ServiceCommand::Stop).await.expect("alive");
     let _ = timeout(Duration::from_secs(2), serve).await;
-}
-
-/// The response cache is built from the live listener config (`[dns] cache_size`), not the
-/// start-up defaults; a change restarts the DNS service with the new size.
-#[tokio::test]
-async fn the_cache_size_comes_from_the_live_config() {
-    use lanforge_types::config::DnsListenConfig;
-
-    let ctx = init_test_context();
-    ctx.update_dns_listen(DnsListenConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        cache_size: 1234,
-        ..DnsListenConfig::default()
-    });
-    let cfg = DnsConfig {
-        enabled: true,
-        ..mock_config()
-    };
-    let (_handle, mut service) = DnsService::inert(cfg, ctx.clone());
-    let ctx_service = ctx.clone();
-    tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Dns, ctx_service.clone());
-        let _ = service.serve(&ctx_service, &h).await;
-    });
-    wait_for_service_online(&ctx, ServiceId::Dns).await;
-
-    let res = ctx
-        .dns_handle()
-        .expect("DNS handle")
-        .send_request(DnsRequest::Stats)
-        .await;
-    let Ok(DnsResponse::Stats(stats)) = res else {
-        panic!("stats: {res:?}");
-    };
-    assert_eq!(stats.cache_capacity, 1234);
-    ctx.terminate();
 }

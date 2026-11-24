@@ -1619,5 +1619,77 @@ mod tests {
         assert_eq!(msg.answers.len(), 2);
         assert_eq!(msg.answers[0].ttl, 300);
         assert_eq!(msg.answers[1].ttl, 300);
+
+        // An IPv6 answer is encoded as AAAA with its own TTL.
+        let v6 = [IpAddr::V6("fd00::1".parse().unwrap())];
+        let mut resp6 = Vec::new();
+        WireResponseWriter::write_ip_response(
+            query_data, &question, &v6, 60, None, false, &mut resp6,
+        );
+        let msg6 = WireDecoder::new(&resp6)
+            .decode_message()
+            .expect("Should decode AAAA response");
+        assert_eq!(msg6.answers.len(), 1);
+        assert_eq!(msg6.answers[0].ttl, 60);
+        assert!(matches!(
+            msg6.answers[0].rdata,
+            DnsRData::AAAA(a) if a == "fd00::1".parse::<Ipv6Addr>().unwrap()
+        ));
+    }
+
+    #[test]
+    fn malformed_wire_inputs_return_none() {
+        // Header shorter than 12 bytes.
+        assert!(WireHeader::parse(&[0u8; 11]).is_none());
+        // Header only, no question.
+        assert!(WireQuestion::parse(&[0u8; 12]).is_none());
+        // Label length 10 with only 2 bytes of content.
+        let mut data = vec![0u8; 12];
+        data.extend_from_slice(b"\x0aab");
+        assert!(WireQuestion::parse(&data).is_none());
+        // Label without the null terminator or QTYPE/QCLASS.
+        let mut data = vec![0u8; 12];
+        data.extend_from_slice(b"\x01a");
+        assert!(WireQuestion::parse(&data).is_none());
+        // Truncated compression pointer.
+        assert!(skip_name(&[0xC0], 0).is_none());
+    }
+
+    #[test]
+    fn name_decompression_pointers_and_bounds() {
+        // Self-referencing pointer and out-of-bounds pointer must terminate with None.
+        for target in [12u8, 100] {
+            let mut data = vec![0u8; 12];
+            data.extend_from_slice(&[0xC0, target]);
+            let mut decoder = WireDecoder::new(&data);
+            decoder.set_pos(12);
+            assert!(decoder.decode_name().is_none(), "pointer to {target}");
+        }
+
+        // "xyz" + pointer into the middle of the first question's name ("def.lan").
+        let mut msg = DnsMessage::new();
+        msg.questions.push(DnsQuestion {
+            name: Arc::from("abc.def.lan"),
+            qtype: DnsRecordType::A,
+            qclass: DnsClass::IN,
+        });
+        let mut data = WireEncoder::new().encode_message(&msg);
+        let start = data.len();
+        data.extend_from_slice(b"\x03xyz\xC0\x10");
+        let mut decoder = WireDecoder::new(&data);
+        decoder.set_pos(start);
+        let decoded = decoder.decode_name().expect("Should decode complex name");
+        assert_eq!(decoded.as_ref(), "xyz.def.lan");
+    }
+
+    #[test]
+    fn wire_opt_scanner_multiple_additionals() {
+        // The scanner is optimised for exactly one additional record (ARCOUNT == 1).
+        let mut data = vec![0u8; 12];
+        data[11] = 2;
+        data.extend_from_slice(b"\x04test\x03lan\x00\x00\x01\x00\x01");
+        let header = WireHeader::parse(&data).unwrap();
+        let question = WireQuestion::parse(&data).unwrap();
+        assert!(WireOptScanner::scan(&data, &header, &question).is_none());
     }
 }

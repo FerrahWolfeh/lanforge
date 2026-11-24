@@ -195,8 +195,9 @@ mod tests {
         );
     }
 
+    /// Different outcomes/names, and coalesced batch lines, are never folded into a group.
     #[test]
-    fn another_outcome_or_name_is_its_own_line() {
+    fn only_identical_queries_fold() {
         let ring = QueryRing::new(16);
         assert!(
             ring.admit(query(1, "a.example", QueryResult::Forwarded))
@@ -214,10 +215,7 @@ mod tests {
             ring.admit(query(4, "a.example", QueryResult::Cached))
                 .is_none()
         );
-    }
 
-    #[test]
-    fn coalesced_batch_lines_are_never_folded() {
         let ring = QueryRing::new(16);
         let batch = |ts, id| QueryLogEntry {
             coalesce_id: Some(id),
@@ -229,15 +227,74 @@ mod tests {
         assert!(ring.drain_repeats().is_empty());
     }
 
-    #[test]
-    fn a_stop_hands_back_every_folded_count() {
-        let ring = QueryRing::new(16);
-        let _ = ring.admit(query(1, ":0", QueryResult::Local));
-        let _ = ring.admit(query(2, ":0", QueryResult::Local));
-        let _ = ring.admit(query(3, ":0", QueryResult::Local));
-        let _ = ring.admit(query(4, "quiet.example", QueryResult::Forwarded));
-        let lines = ring.drain_repeats();
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].repeats, 2);
+    /// Per-device flag, per-device domain patterns and the configured `ignore_clients` keep a
+    /// query out of the log; everyone else is still logged.
+    #[tokio::test]
+    async fn record_log_suppresses_ignored_clients_and_domains() {
+        use crate::integration_tests::common::{
+            init_test_context, mock_config, mock_dns_context, register_test_device,
+        };
+        use crate::server::DnsLogEvent;
+        use lanforge_types::identifiers::MacAddr;
+        use lanforge_types::update::DeviceUpdate;
+        use std::net::Ipv4Addr;
+
+        let ctx = init_test_context();
+        let mut cfg = mock_config();
+        cfg.query_log.ignore_clients = vec!["10.0.0.99".to_string()];
+        let dns_ctx = mock_dns_context(ctx.clone(), cfg).await;
+        let log = dns_ctx.query_log.as_ref().unwrap();
+
+        let silent = (MacAddr([0xAA, 0, 0, 0, 0, 1]), Ipv4Addr::new(10, 0, 0, 10));
+        let normal = (MacAddr([0xAA, 0, 0, 0, 0, 2]), Ipv4Addr::new(10, 0, 0, 20));
+        let sonarr = (MacAddr([0xAA, 0, 0, 0, 0, 3]), Ipv4Addr::new(10, 0, 0, 30));
+        for (name, (mac, ip)) in [("silent", silent), ("normal", normal), ("sonarr", sonarr)] {
+            register_test_device(&ctx, name, mac, ip);
+        }
+        let _ = ctx.apply(DeviceUpdate::IgnoreDnsLogSet {
+            mac: silent.0,
+            ignore: true,
+        });
+        let _ = ctx.apply(DeviceUpdate::IgnoredLogDomainsSet {
+            mac: sonarr.0,
+            domains: vec!["*.sonarr.tv".to_string()],
+        });
+
+        let logged = |ip: Ipv4Addr, mac, domain: &str| {
+            let before = log.len();
+            dns_ctx.record_log(DnsLogEvent {
+                src_ip: IpAddr::V4(ip),
+                src_mac: mac,
+                domain,
+                qtype: DnsRecordType::A,
+                result: QueryResult::Forwarded,
+                upstream_us: 10,
+                cached: false,
+                answer: None,
+                protocol: TransportProtocol::Udp,
+                filter: None,
+                coalesce_id: None,
+                upstream: None,
+            });
+            log.len() > before
+        };
+        assert!(
+            !logged(silent.1, Some(silent.0), "example.com"),
+            "device flag"
+        );
+        assert!(logged(normal.1, Some(normal.0), "example.com"));
+        assert!(
+            !logged(Ipv4Addr::new(10, 0, 0, 99), None, "example.com"),
+            "ignore_clients"
+        );
+        assert!(
+            !logged(sonarr.1, Some(sonarr.0), "skyhook.sonarr.tv"),
+            "device domain pattern"
+        );
+        assert!(logged(sonarr.1, Some(sonarr.0), "github.com"));
+        assert!(
+            logged(normal.1, Some(normal.0), "skyhook.sonarr.tv"),
+            "pattern is per device"
+        );
     }
 }

@@ -15,7 +15,11 @@ use tracing::{error, info, trace};
 
 /// An open connection with no complete query for this long is closed (RFC 7766 §6.2.3); `DoT`
 /// and `DoQ` use the same bound for their handshake and for each query.
+#[cfg(not(test))]
 pub(crate) const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Short under test so the idle-close regressions do not wait the production bound.
+#[cfg(test)]
+pub(crate) const TCP_IDLE_TIMEOUT: Duration = Duration::from_millis(300);
 /// Connections served at once per listener (TCP, `DoT`, `DoQ`); more are refused so clients
 /// cannot exhaust the daemon's tasks and file descriptors.
 pub(crate) const MAX_TCP_CONNECTIONS: usize = 128;

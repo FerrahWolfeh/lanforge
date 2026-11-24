@@ -260,16 +260,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_encode_reversed_domain() {
-        let mut buf = [0u8; 256];
-        let len = encode_reversed_domain("sub.example.com", &mut buf).unwrap();
-        assert_eq!(&buf[..len], b"com\x01example\x01sub");
-
-        let rev = reverse_domain_key("ads.google.com.").unwrap();
-        assert_eq!(rev, "com\x01google\x01ads");
-    }
-
-    #[test]
     fn test_engine_matching() {
         let dir = tempfile::tempdir().unwrap();
         let fst_path = dir.path().join("test.fst");

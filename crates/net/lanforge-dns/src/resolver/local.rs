@@ -582,10 +582,11 @@ impl LocalResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{init_test_context, mock_config};
+    use crate::integration_tests::common::{init_test_context, mock_config, register_test_device};
+    use lanforge_types::device::{Ipv6AddrOrSuffix, Origin};
     use lanforge_types::identifiers::MacAddr;
-    use lanforge_types::update::DeviceUpdate;
-    use std::net::Ipv4Addr;
+    use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate};
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -648,6 +649,120 @@ mod tests {
             .expect("Must resolve PTR");
         assert_eq!(host, "nas-box");
         assert_eq!(domain, "lan");
+    }
+
+    /// PTR names are accepted with or without the trailing dot, for IPv4 and for IPv6 nibbles.
+    #[test]
+    fn ptr_accepts_trailing_dot_for_v4_and_v6() {
+        let ctx = init_test_context();
+        register_test_device(
+            &ctx,
+            "printer",
+            MacAddr([1, 2, 3, 4, 5, 2]),
+            Ipv4Addr::new(192, 168, 1, 20),
+        );
+        let mac_v6 = MacAddr([1, 2, 3, 4, 5, 3]);
+        let _ = ctx.apply(DeviceUpdate::SlaacObserved {
+            mac: mac_v6,
+            addr: "2001:db8::beef".parse().unwrap(),
+            is_active: true,
+        });
+        let _ = ctx.apply(DeviceUpdate::DhcpHostnameHint {
+            mac: mac_v6,
+            hostname: "ipv6-host".to_string(),
+        });
+        let resolver = LocalResolver::new(Arc::new(mock_config()), ctx);
+
+        let v6 = "f.e.e.b.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa";
+        for (qname, host) in [
+            ("20.1.168.192.in-addr.arpa", "printer"),
+            ("20.1.168.192.in-addr.arpa.", "printer"),
+            (v6, "ipv6-host"),
+            (&format!("{v6}."), "ipv6-host"),
+        ] {
+            let (found, domain) = resolver
+                .resolve_ptr(qname)
+                .unwrap()
+                .unwrap_or_else(|| panic!("PTR must resolve: {qname}"));
+            assert_eq!((found.as_str(), domain.as_str()), (host, "lan"), "{qname}");
+        }
+    }
+
+    /// Every configured search domain (and the bare name) resolves to the same host.
+    #[test]
+    fn every_search_domain_resolves_the_host() {
+        let ctx = init_test_context();
+        let mut cfg = mock_config();
+        cfg.search_domains = vec!["lan".to_string(), "local".to_string()];
+        register_test_device(
+            &ctx,
+            "workstation",
+            MacAddr([1, 2, 3, 4, 5, 3]),
+            Ipv4Addr::new(192, 168, 1, 50),
+        );
+        let resolver = LocalResolver::new(Arc::new(cfg), ctx);
+        for name in ["workstation.lan", "workstation.local", "workstation"] {
+            assert!(
+                resolver.resolve_local(name, DnsRecordType::A).is_some(),
+                "{name}"
+            );
+        }
+    }
+
+    /// AAAA answers merge the static suffix under both prefixes with the observed SLAAC
+    /// addresses, and never leak link-local or loopback addresses.
+    #[test]
+    fn aaaa_merges_static_suffix_and_observed_but_not_link_local() {
+        let ctx = init_test_context();
+        let mut cfg = mock_config();
+        cfg.ula_prefix = Some("fd00:1234::".parse().unwrap());
+        cfg.gua_prefix = Some("2001:db8:abcd::".parse().unwrap());
+        let resolver = LocalResolver::new(Arc::new(cfg), ctx.clone());
+        let mac = MacAddr([0, 0, 0, 0, 0, 0xFF]);
+
+        let _ = ctx.apply(DeviceUpdate::DhcpHostnameHint {
+            mac,
+            hostname: "hybrid".to_string(),
+        });
+        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
+            mac,
+            update: Box::new(CliHostUpdate {
+                hostname: FieldUpdate::NoChange,
+                duid: FieldUpdate::NoChange,
+                v4_static: FieldUpdate::NoChange,
+                v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse("::dead:beef").unwrap()),
+                origin: Origin::Static,
+                boot_file: FieldUpdate::NoChange,
+                dns_fallback: FieldUpdate::NoChange,
+                class: FieldUpdate::NoChange,
+            }),
+        });
+        let observed: Ipv6Addr = "2001:db8:abcd::1111".parse().unwrap();
+        for addr in [
+            observed,
+            "fe80::8647:9ff:fe85:d212".parse().unwrap(),
+            Ipv6Addr::LOCALHOST,
+        ] {
+            let _ = ctx.apply(DeviceUpdate::SlaacObserved {
+                mac,
+                addr,
+                is_active: true,
+            });
+        }
+
+        let results = resolver.resolve_ip("hybrid", DnsRecordType::AAAA).unwrap();
+        let mut got: Vec<_> = results.iter().copied().collect();
+        got.sort();
+        let mut want: Vec<IpAddr> = [
+            "fd00:1234::dead:beef",
+            "2001:db8:abcd::dead:beef",
+            "2001:db8:abcd::1111",
+        ]
+        .iter()
+        .map(|a| IpAddr::V6(a.parse().unwrap()))
+        .collect();
+        want.sort();
+        assert_eq!(got, want);
     }
 
     /// The site's domains change in place: the PTR domain follows the first one, and

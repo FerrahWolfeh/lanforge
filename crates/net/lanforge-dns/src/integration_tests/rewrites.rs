@@ -1,202 +1,283 @@
+//! Rewrite rules through the serving pipeline.
+//!
+//! Which names a rule matches: a rule's domain is a name (`nas.home`: that name only) or
+//! `*.<name>` (the name itself and every name below it, at any depth), never a partial label
+//! (`*.corp.lan` does not match `evilcorp.lan`); DNS names compare case-insensitively
+//! (RFC 4343); the first matching rule in file order answers.
+//!
+//! What a match answers: a name matched by a rewrite never leaves the router (owner rule,
+//! 2026-10-28): a query type the rule does not answer gets NODATA (NOERROR, no answer), never
+//! NXDOMAIN and never the upstream, so a rewrite of a public domain must not leak its public
+//! records. `rtype` A/AAAA delimits what a rule answers; `dev:` answers from the device's
+//! current IPs, then its fallback, then NODATA.
+
 use super::common::*;
+use crate::server::DnsContext;
 use lanforge_dns_wire::{WireDecoder, WireEncoder};
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::adblock::{RewriteAnswer, RewriteRule};
 use lanforge_types::network::dns::{
     DnsClass, DnsMessage, DnsQuestion, DnsRData, DnsRecordType, DnsResponseCode,
 };
-use std::net::Ipv4Addr;
+use lanforge_types::update::DeviceUpdate;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 
+fn rule(domain: &str, rtype: DnsRecordType, answer: &str) -> RewriteRule {
+    RewriteRule {
+        id: None,
+        domain: domain.to_string(),
+        rtype,
+        answer: RewriteAnswer::from_str(answer).unwrap(),
+    }
+}
+
+async fn ask(dns: &DnsContext, name: &str, qtype: DnsRecordType) -> DnsMessage {
+    let mut query = DnsMessage::new();
+    query.header.id = 7;
+    query.header.qdcount = 1;
+    query.questions.push(DnsQuestion {
+        name: Arc::from(name),
+        qtype,
+        qclass: DnsClass::IN,
+    });
+    let bytes = WireEncoder::new().encode_message(&query);
+    let mut resp = Vec::new();
+    process_query_test(&bytes, dns, "127.0.0.1".parse().unwrap(), &mut resp)
+        .await
+        .unwrap();
+    WireDecoder::new(&resp).decode_message().unwrap()
+}
+
+fn ips(resp: &DnsMessage) -> Vec<IpAddr> {
+    resp.answers
+        .iter()
+        .map(|r| match r.rdata {
+            DnsRData::A(ip) => IpAddr::V4(ip),
+            DnsRData::AAAA(ip) => IpAddr::V6(ip),
+            _ => panic!("not an address record: {r:?}"),
+        })
+        .collect()
+}
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+fn assert_nodata(resp: &DnsMessage, what: &str) {
+    assert_eq!(resp.header.rcode, DnsResponseCode::NoError, "{what}: rcode");
+    assert!(
+        resp.answers.is_empty(),
+        "{what}: answers {:?}",
+        resp.answers
+    );
+}
+
+/// A DNS context with only `rules` and no devices.
+async fn dns_with(rules: Vec<RewriteRule>) -> DnsContext {
+    let mut cfg = mock_config();
+    cfg.rewrites = rules;
+    mock_dns_context(init_test_context(), cfg).await
+}
+
+/// The addresses a name resolves to through the rewrites; empty when nothing answers (an
+/// unmatched name has no upstream here and errors out).
+async fn rewritten(dns: &DnsContext, name: &str) -> Vec<IpAddr> {
+    let query = DnsPacketBuilder::query(name, DnsRecordType::A).build_bytes();
+    let mut resp = Vec::new();
+    let _ = process_query_test(&query, dns, "127.0.0.1".parse().unwrap(), &mut resp).await;
+    WireDecoder::new(&resp)
+        .decode_message()
+        .map(|m| {
+            m.answers
+                .iter()
+                .filter_map(|r| match r.rdata {
+                    DnsRData::A(ip) => Some(IpAddr::V4(ip)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tokio::test]
-async fn test_dns_rewrites_integration() {
+async fn rule_domains_match_exact_wildcard_and_case_insensitively() {
+    let hit = [ip("10.9.9.9")];
+    let dns = dns_with(vec![
+        rule("Nas.Home", DnsRecordType::A, "10.9.9.9"),
+        rule("*.Corp.LAN", DnsRecordType::A, "10.9.9.9"),
+    ])
+    .await;
+
+    // An exact rule is that name only (any case).
+    for name in ["nas.home", "NAS.HOME"] {
+        assert_eq!(rewritten(&dns, name).await, hit, "{name}");
+    }
+    // A wildcard is its name and every name below it, never a partial label.
+    for name in ["corp.lan", "a.corp.lan", "a.b.corp.lan", "X.CORP.LAN"] {
+        assert_eq!(rewritten(&dns, name).await, hit, "{name}");
+    }
+    for other in [
+        "x.nas.home",
+        "nas.home2",
+        "mynas.home",
+        "home",
+        "evilcorp.lan",
+        "lan",
+        "corp.lan.evil",
+    ] {
+        assert!(rewritten(&dns, other).await.is_empty(), "{other}");
+    }
+}
+
+#[tokio::test]
+async fn the_first_matching_rule_in_file_order_answers() {
+    let dns = dns_with(vec![
+        rule("*.corp.lan", DnsRecordType::A, "10.9.9.9"),
+        rule("a.corp.lan", DnsRecordType::A, "10.1.1.1"),
+    ])
+    .await;
+    assert_eq!(rewritten(&dns, "a.corp.lan").await, [ip("10.9.9.9")]);
+}
+
+async fn setup() -> DnsContext {
     let ctx = init_test_context();
     let mut cfg = mock_config();
-
-    // Setup test rewrite rules
     cfg.rewrites = vec![
-        // 1. dev: target with hostname lookup
-        RewriteRule {
-            id: None,
-            domain: "nas.home".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::from_str("dev:nas-box").unwrap(),
-        },
-        // 2. dev: target with MAC address lookup
-        RewriteRule {
-            id: None,
-            domain: "printer.home".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::from_str("dev:00:11:22:33:44:55").unwrap(),
-        },
-        // 3. dev: target offline with fallback IP
-        RewriteRule {
-            id: None,
-            domain: "nas-fallback.home".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::from_str("dev:offline-nas|192.168.1.99").unwrap(),
-        },
-        // 4. dev: target offline without fallback (NODATA: the name exists, never leaves the router)
-        RewriteRule {
-            id: None,
-            domain: "nas-offline.home".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::from_str("dev:offline-nas").unwrap(),
-        },
+        rule("static4.home", DnsRecordType::A, "192.168.1.50"),
+        rule("dual.home", DnsRecordType::A, "192.168.1.60"),
+        rule("dual.home", DnsRecordType::AAAA, "fd00::60"),
+        rule("*.eonteam.xyz", DnsRecordType::Device, "dev:pixie"),
+        rule("pixie-v4.home", DnsRecordType::A, "dev:pixie"),
+        rule("printer.home", DnsRecordType::A, "dev:00:11:22:33:44:55"),
+        rule("v4only.home", DnsRecordType::Device, "dev:nas-box"),
+        rule("gone.home", DnsRecordType::Device, "dev:offline-nas"),
+        rule(
+            "gone-fb.home",
+            DnsRecordType::Device,
+            "dev:offline-nas|192.168.1.99",
+        ),
+        // `fallback = [v4, v6]` in the file: one rule per family
+        rule(
+            "fb2.home",
+            DnsRecordType::Device,
+            "dev:offline-nas|192.168.1.98",
+        ),
+        rule(
+            "fb2.home",
+            DnsRecordType::Device,
+            "dev:offline-nas|fd00::98",
+        ),
+        rule(
+            "fb2-v4.home",
+            DnsRecordType::Device,
+            "dev:nas-box|192.168.1.97",
+        ),
+        rule("fb2-v4.home", DnsRecordType::Device, "dev:nas-box|fd00::97"),
     ];
+    let pixie = MacAddr([0x02, 0, 0, 0, 0, 0x01]);
+    register_test_device(&ctx, "pixie", pixie, Ipv4Addr::new(192, 168, 1, 2));
+    let _ = ctx.apply(DeviceUpdate::SlaacObserved {
+        mac: pixie,
+        addr: Ipv6Addr::from_str("fd00::2").unwrap(),
+        is_active: true,
+    });
+    let nas = MacAddr([0x02, 0, 0, 0, 0, 0x02]);
+    register_test_device(&ctx, "nas-box", nas, Ipv4Addr::new(192, 168, 1, 10));
+    let printer = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    register_test_device(&ctx, "printer-box", printer, Ipv4Addr::new(192, 168, 1, 20));
+    mock_dns_context(ctx, cfg).await
+}
 
-    // Register active devices in the state
-    let nas_mac = MacAddr([0x00, 0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
-    let printer_mac = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-    register_test_device(&ctx, "nas-box", nas_mac, Ipv4Addr::new(192, 168, 1, 10));
-    register_test_device(
-        &ctx,
-        "printer-box",
-        printer_mac,
-        Ipv4Addr::new(192, 168, 1, 20),
+#[tokio::test]
+async fn a_static_rule_answers_nodata_for_the_other_family() {
+    let dns = setup().await;
+    let a = ask(&dns, "static4.home", DnsRecordType::A).await;
+    assert_eq!(a.answers.len(), 1);
+    assert_nodata(
+        &ask(&dns, "static4.home", DnsRecordType::AAAA).await,
+        "AAAA of an A rule",
     );
+    assert_nodata(
+        &ask(&dns, "static4.home", DnsRecordType::HTTPS).await,
+        "HTTPS of an A rule",
+    );
+}
 
-    let dns_ctx = mock_dns_context(ctx, cfg).await;
+#[tokio::test]
+async fn every_rule_of_a_name_is_tried_before_nodata() {
+    let dns = setup().await;
+    let aaaa = ask(&dns, "dual.home", DnsRecordType::AAAA).await;
+    assert_eq!(aaaa.header.rcode, DnsResponseCode::NoError);
+    assert_eq!(ips(&aaaa), [ip("fd00::60")]);
+}
 
-    // --- Query 1: dev:nas-box (hostname, online) ---
-    {
-        let mut query = DnsMessage::new();
-        query.header.id = 1;
-        query.header.qdcount = 1;
-        query.questions.push(DnsQuestion {
-            name: Arc::from("nas.home"),
-            qtype: DnsRecordType::A,
-            qclass: DnsClass::IN,
-        });
+#[tokio::test]
+async fn a_device_rewrite_follows_both_families_and_never_leaks_other_types() {
+    let dns = setup().await;
+    let a = ask(&dns, "git.eonteam.xyz", DnsRecordType::A).await;
+    assert_eq!(ips(&a), [ip("192.168.1.2")]);
+    assert_eq!(a.answers[0].ttl, 5, "dev: answers carry a short TTL");
+    // A device is also addressable by MAC.
+    let by_mac = ask(&dns, "printer.home", DnsRecordType::A).await;
+    assert_eq!(ips(&by_mac), [ip("192.168.1.20")]);
+    assert_eq!(by_mac.answers[0].ttl, 5);
+    let aaaa = ask(&dns, "git.eonteam.xyz", DnsRecordType::AAAA).await;
+    assert_eq!(ips(&aaaa), [ip("fd00::2")]);
+    assert_nodata(
+        &ask(&dns, "git.eonteam.xyz", DnsRecordType::HTTPS).await,
+        "HTTPS of dev:",
+    );
+    assert_nodata(
+        &ask(&dns, "git.eonteam.xyz", DnsRecordType::TXT).await,
+        "TXT of dev:",
+    );
+}
 
-        let mut encoder = WireEncoder::new();
-        let query_bytes = encoder.encode_message(&query);
-        let mut resp_bytes = Vec::new();
+#[tokio::test]
+async fn rtype_delimits_a_device_rewrite() {
+    let dns = setup().await;
+    let a = ask(&dns, "pixie-v4.home", DnsRecordType::A).await;
+    assert_eq!(a.answers.len(), 1);
+    assert_nodata(
+        &ask(&dns, "pixie-v4.home", DnsRecordType::AAAA).await,
+        "AAAA of rtype A",
+    );
+}
 
-        let resolved = process_query_test(
-            &query_bytes,
-            &dns_ctx,
-            "127.0.0.1".parse().unwrap(),
-            &mut resp_bytes,
-        )
-        .await
-        .unwrap();
-        assert!(resolved);
+#[tokio::test]
+async fn a_device_without_the_family_or_offline_is_nodata_not_nxdomain() {
+    let dns = setup().await;
+    assert_nodata(
+        &ask(&dns, "v4only.home", DnsRecordType::AAAA).await,
+        "v4-only device, AAAA",
+    );
+    assert_nodata(
+        &ask(&dns, "gone.home", DnsRecordType::A).await,
+        "offline, no fallback",
+    );
+    let fb = ask(&dns, "gone-fb.home", DnsRecordType::A).await;
+    assert_eq!(ips(&fb), [ip("192.168.1.99")]);
+    assert_nodata(
+        &ask(&dns, "gone-fb.home", DnsRecordType::AAAA).await,
+        "v4 fallback, AAAA",
+    );
+}
 
-        let mut decoder = WireDecoder::new(&resp_bytes);
-        let response = decoder.decode_message().unwrap();
-        assert_eq!(response.header.rcode, DnsResponseCode::NoError);
-        assert_eq!(response.answers.len(), 1);
-        assert_eq!(response.answers[0].ttl, 5); // Short TTL for dev: resolve
-        if let DnsRData::A(ip) = response.answers[0].rdata {
-            assert_eq!(ip, Ipv4Addr::new(192, 168, 1, 10));
-        } else {
-            panic!("Expected A record");
-        }
-    }
-
-    // --- Query 2: dev:00:11:22:33:44:55 (MAC, online) ---
-    {
-        let mut query = DnsMessage::new();
-        query.header.id = 2;
-        query.header.qdcount = 1;
-        query.questions.push(DnsQuestion {
-            name: Arc::from("printer.home"),
-            qtype: DnsRecordType::A,
-            qclass: DnsClass::IN,
-        });
-
-        let mut encoder = WireEncoder::new();
-        let query_bytes = encoder.encode_message(&query);
-        let mut resp_bytes = Vec::new();
-
-        let resolved = process_query_test(
-            &query_bytes,
-            &dns_ctx,
-            "127.0.0.1".parse().unwrap(),
-            &mut resp_bytes,
-        )
-        .await
-        .unwrap();
-        assert!(resolved);
-
-        let mut decoder = WireDecoder::new(&resp_bytes);
-        let response = decoder.decode_message().unwrap();
-        assert_eq!(response.header.rcode, DnsResponseCode::NoError);
-        assert_eq!(response.answers.len(), 1);
-        assert_eq!(response.answers[0].ttl, 5); // Short TTL
-        if let DnsRData::A(ip) = response.answers[0].rdata {
-            assert_eq!(ip, Ipv4Addr::new(192, 168, 1, 20));
-        } else {
-            panic!("Expected A record");
-        }
-    }
-
-    // --- Query 3: dev:offline-nas|192.168.1.99 (offline, fallback IP) ---
-    {
-        let mut query = DnsMessage::new();
-        query.header.id = 3;
-        query.header.qdcount = 1;
-        query.questions.push(DnsQuestion {
-            name: Arc::from("nas-fallback.home"),
-            qtype: DnsRecordType::A,
-            qclass: DnsClass::IN,
-        });
-
-        let mut encoder = WireEncoder::new();
-        let query_bytes = encoder.encode_message(&query);
-        let mut resp_bytes = Vec::new();
-
-        let resolved = process_query_test(
-            &query_bytes,
-            &dns_ctx,
-            "127.0.0.1".parse().unwrap(),
-            &mut resp_bytes,
-        )
-        .await
-        .unwrap();
-        assert!(resolved);
-
-        let mut decoder = WireDecoder::new(&resp_bytes);
-        let response = decoder.decode_message().unwrap();
-        assert_eq!(response.header.rcode, DnsResponseCode::NoError);
-        assert_eq!(response.answers.len(), 1);
-        if let DnsRData::A(ip) = response.answers[0].rdata {
-            assert_eq!(ip, Ipv4Addr::new(192, 168, 1, 99));
-        } else {
-            panic!("Expected fallback A record");
-        }
-    }
-
-    // --- Query 4: dev:offline-nas (offline, no fallback -> NXDOMAIN) ---
-    {
-        let mut query = DnsMessage::new();
-        query.header.id = 4;
-        query.header.qdcount = 1;
-        query.questions.push(DnsQuestion {
-            name: Arc::from("nas-offline.home"),
-            qtype: DnsRecordType::A,
-            qclass: DnsClass::IN,
-        });
-
-        let mut encoder = WireEncoder::new();
-        let query_bytes = encoder.encode_message(&query);
-        let mut resp_bytes = Vec::new();
-
-        let resolved = process_query_test(
-            &query_bytes,
-            &dns_ctx,
-            "127.0.0.1".parse().unwrap(),
-            &mut resp_bytes,
-        )
-        .await
-        .unwrap();
-        assert!(resolved);
-
-        let mut decoder = WireDecoder::new(&resp_bytes);
-        let response = decoder.decode_message().unwrap();
-        assert_eq!(response.header.rcode, DnsResponseCode::NoError);
-        assert!(response.answers.is_empty());
-    }
+#[tokio::test]
+async fn a_fallback_per_family_answers_only_the_family_the_device_lacks() {
+    let dns = setup().await;
+    let a = ask(&dns, "fb2.home", DnsRecordType::A).await;
+    assert_eq!(ips(&a), [ip("192.168.1.98")], "offline, A");
+    let aaaa = ask(&dns, "fb2.home", DnsRecordType::AAAA).await;
+    assert_eq!(ips(&aaaa), [ip("fd00::98")], "offline, AAAA");
+    let a = ask(&dns, "fb2-v4.home", DnsRecordType::A).await;
+    assert_eq!(ips(&a), [ip("192.168.1.10")], "v4-only device, A");
+    let aaaa = ask(&dns, "fb2-v4.home", DnsRecordType::AAAA).await;
+    assert_eq!(ips(&aaaa), [ip("fd00::97")], "v4-only device, AAAA");
+    assert_nodata(
+        &ask(&dns, "fb2.home", DnsRecordType::HTTPS).await,
+        "HTTPS with two fallbacks",
+    );
 }
