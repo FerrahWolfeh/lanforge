@@ -355,6 +355,32 @@ pub fn pin_malloc_mmap_threshold(bytes: c_int) -> bool {
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, bytes) == 1 }
 }
 
+/// glibc's heap accounting, from `mallinfo2(3)`.
+#[cfg(target_env = "gnu")]
+#[derive(Debug, Clone, Copy)]
+pub struct MallocInfo {
+    /// Bytes in allocated chunks of the heap arenas.
+    pub in_use: usize,
+    /// Free bytes the arenas keep instead of returning them to the kernel.
+    pub free: usize,
+    /// Bytes of blocks served by their own mmap.
+    pub mmapped: usize,
+}
+
+/// glibc's heap accounting. It walks every arena under its lock: call it on demand, not on a
+/// hot path. Only glibc's own heap is counted (nothing when another allocator is installed).
+#[cfg(target_env = "gnu")]
+#[must_use]
+pub fn malloc_info() -> MallocInfo {
+    // SAFETY: mallinfo2(3) takes no arguments and returns its result by value.
+    let info = unsafe { libc::mallinfo2() };
+    MallocInfo {
+        in_use: info.uordblks,
+        free: info.fordblks,
+        mmapped: info.hblkhd,
+    }
+}
+
 fn socklen_of<T>() -> libc::socklen_t {
     libc::socklen_t::try_from(mem::size_of::<T>()).expect("socket address types are a few bytes")
 }

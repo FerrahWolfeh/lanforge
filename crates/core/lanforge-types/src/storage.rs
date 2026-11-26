@@ -119,3 +119,23 @@ pub struct DnsAnalyticsData {
     pub top_blocked_clients: Vec<(String, u64)>,
     pub blocked_query_rate: Vec<(u64, u64)>,
 }
+
+/// Space one database table takes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TableUsage {
+    pub name: String,
+    /// Keys in the table (for the DNS query log, blocks of rows).
+    pub entries: u64,
+    /// Bytes of keys and values.
+    pub stored_bytes: u64,
+    /// Bytes of the table's pages left unused.
+    pub fragmented_bytes: u64,
+}
+
+/// What the runtime database holds, per table.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StorageUsage {
+    pub tables: Vec<TableUsage>,
+    /// Queries in the DNS query log.
+    pub query_log_rows: u64,
+}

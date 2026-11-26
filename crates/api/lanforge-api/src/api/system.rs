@@ -11,8 +11,9 @@ use lanforge_types::network::firewall::{
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig, RdnssConfig};
 use lanforge_types::network::traffic::{TrafficConfig, TrafficTelemetryResponse};
+use lanforge_types::storage::TableUsage;
 use lanforge_types::system::{
-    PppoeStatusResponse, RaStatusResponse, ServiceId, TrafficStatusResponse,
+    PppoeStatusResponse, RaStatusResponse, RuntimeTasks, ServiceId, TrafficStatusResponse,
 };
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +130,63 @@ pub struct ResourcesStatus {
     pub memory_rss_bytes: u64,
     /// Virtual Memory Size (VMS) in bytes.
     pub memory_vms_bytes: u64,
+}
+
+/// The daemon's memory, split by where it goes (`GET /memory`).
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct MemoryResponse {
+    /// Resident set size.
+    pub rss_bytes: u64,
+    /// Resident anonymous memory: heap and thread stacks.
+    pub anon_bytes: u64,
+    /// Resident file pages (the mapped binary, the adblock lists); the kernel drops and reloads
+    /// them under memory pressure.
+    pub file_bytes: u64,
+    /// Threads of the daemon process.
+    pub threads: u32,
+    /// glibc's heap; `None` off glibc (with another allocator installed it stays near zero).
+    pub heap: Option<HeapUsage>,
+    /// Live tasks of each Tokio runtime.
+    pub runtimes: Vec<RuntimeTasks>,
+    /// The runtime database; `None` when it is not a file (in-memory mode) or unreadable.
+    pub runtime_db: Option<RuntimeDbUsage>,
+}
+
+impl HttpWrappedResponse for MemoryResponse {
+    type Wrapper = HttpDataResponse<MemoryResponse>;
+
+    fn wrap(self) -> Self::Wrapper {
+        HttpDataResponse { data: self }
+    }
+
+    fn unwrap(wrapper: Self::Wrapper) -> Self {
+        wrapper.data
+    }
+}
+
+/// glibc's heap accounting.
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct HeapUsage {
+    /// Bytes in allocated chunks.
+    pub in_use_bytes: u64,
+    /// Free bytes the heap keeps instead of returning them to the kernel.
+    pub free_bytes: u64,
+    /// Bytes of large blocks served by their own mapping.
+    pub mmap_bytes: u64,
+}
+
+/// The runtime database (logs, analytics, runtime devices); on tmpfs its file is RAM.
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct RuntimeDbUsage {
+    pub path: String,
+    /// Bytes the file occupies (on tmpfs, RAM).
+    pub resident_bytes: u64,
+    /// The file's length.
+    pub file_bytes: u64,
+    /// Queries in the DNS query log.
+    pub query_log_rows: u64,
+    /// Per table, largest first.
+    pub tables: Vec<TableUsage>,
 }
 
 /// Information about the host's current network configuration.

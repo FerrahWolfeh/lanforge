@@ -6,7 +6,7 @@ use crate::api::{
     DnsAdblockUrlsResponse, DnsAllowlistResponse, DnsAnalyticsResponse, DnsCacheResponse,
     DnsCacheStatsExtResponse, DnsQueryLogResponse, DnsQueryResponse, DnsReverseResolversResponse,
     DnsRewritesResponse, DnsStatsResponse, DnsUpstreamModeResponse, DnsUpstreamsResponse,
-    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, RpcCallError,
+    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, MemoryResponse, RpcCallError,
     ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest, SetupPayload,
     SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse, SystemConfigExport,
     SystemConfigImportResponse, TransientHostsResponse, UserListResponse, UserResponse,
@@ -450,4 +450,6 @@ pub trait LanforgeRpc {
         &self,
         bundle: Box<BackupBundle>,
     ) -> impl Future<Output = Result<SimpleSuccess, RpcCallError>> + Send;
+    /// The daemon's memory, split by where it goes.
+    fn memory(&self) -> impl Future<Output = Result<Box<MemoryResponse>, RpcCallError>> + Send;
 }

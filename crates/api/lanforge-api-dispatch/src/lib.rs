@@ -18,11 +18,11 @@ use lanforge_api::api::{
     DnsAdblockUrlsResponse, DnsAllowlistResponse, DnsAnalyticsResponse, DnsCacheResponse,
     DnsCacheStatsExtResponse, DnsQueryLogResponse, DnsQueryResponse, DnsReverseResolversResponse,
     DnsRewritesResponse, DnsStatsResponse, DnsUpstreamModeResponse, DnsUpstreamsResponse,
-    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, Response, RpcCallError,
-    ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest, SetupPayload,
-    SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse, SystemConfigExport,
-    SystemConfigImportResponse, TransientHostsResponse, UserListResponse, UserResponse,
-    WhoisResponse,
+    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, MemoryResponse, Response,
+    RpcCallError, ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest,
+    SetupPayload, SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse,
+    SystemConfigExport, SystemConfigImportResponse, TransientHostsResponse, UserListResponse,
+    UserResponse, WhoisResponse,
 };
 use lanforge_api::rpc::LanforgeRpc;
 use lanforge_core::context::LanforgeContext;
@@ -758,6 +758,13 @@ impl LanforgeRpc for ClientContext {
     async fn restore(&self, bundle: Box<BackupBundle>) -> Result<SimpleSuccess, RpcCallError> {
         match self.handle_restore(*bundle).await {
             Response::Success(s) => Ok(s),
+            other => Err(Self::map_failure(other)),
+        }
+    }
+
+    async fn memory(&self) -> Result<Box<MemoryResponse>, RpcCallError> {
+        match self.handle_memory().await {
+            Response::Memory(m) => Ok(m),
             other => Err(Self::map_failure(other)),
         }
     }

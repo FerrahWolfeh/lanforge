@@ -95,6 +95,7 @@ where
 
     fn spawn(self: Box<Self>, ctx: LanforgeContext, links: RunnerLinks) -> SpawnedService {
         let spec = self.spec.clone();
+        let registry = ctx.clone();
         let runner = ServiceRunner::new(self.spec, self.factory, ctx, links);
 
         match spec.runtime {
@@ -128,6 +129,9 @@ where
                             .thread_name(thread_name)
                             .build()
                             .expect("Failed to build dedicated service runtime");
+                        registry
+                            .runtime()
+                            .register_tokio_runtime(spec.display_name, rt.handle().clone());
 
                         rt.block_on(runner.run());
                     })

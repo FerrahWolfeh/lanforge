@@ -162,6 +162,8 @@ pub enum Response {
     DnsDomain(Box<DnsDomainResponse>),
     /// What the daemon resolves to one device (forwards, rewrites, bound names).
     DeviceRules(Box<DeviceRulesResponse>),
+    /// The daemon's memory, split by where it goes.
+    Memory(Box<MemoryResponse>),
     /// The service the request needs is not running (disabled, or not up yet): nothing changed,
     /// and the request is worth repeating once it is. HTTP 503.
     Unavailable {

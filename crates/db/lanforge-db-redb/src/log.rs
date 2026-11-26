@@ -13,9 +13,10 @@ use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
 use lanforge_types::storage::{
-    DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, DnsDomainClientCount,
+    DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, DnsDomainClientCount, StorageUsage,
+    TableUsage,
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
@@ -976,6 +977,27 @@ impl LogStore for RedbDatabase {
 
     fn record_dns_query(&self, entry: &QueryLogEntry) -> Result<(), DbError> {
         self.record_dns_queries_batch(&[Arc::new(entry.clone())])
+    }
+
+    fn storage_usage(&self) -> Result<StorageUsage, DbError> {
+        let txn = self.db.begin_read()?;
+        let mut tables = Vec::new();
+        for handle in txn.list_tables()? {
+            let name = handle.name().to_owned();
+            let table = txn.open_untyped_table(handle)?;
+            let stats = table.stats()?;
+            tables.push(TableUsage {
+                name,
+                entries: table.len()?,
+                stored_bytes: stats.stored_bytes(),
+                fragmented_bytes: stats.fragmented_bytes(),
+            });
+        }
+        tables.sort_by_key(|t| Reverse(t.stored_bytes));
+        Ok(StorageUsage {
+            tables,
+            query_log_rows: self.query_row_count(),
+        })
     }
 
     fn clear_logs(&self) -> Result<(), DbError> {

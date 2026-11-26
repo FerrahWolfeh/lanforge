@@ -7,7 +7,9 @@ use lanforge_types::device::Device;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
-use lanforge_types::storage::{DnsAnalyticsData, DnsClientActivity, DnsDomainActivity};
+use lanforge_types::storage::{
+    DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, StorageUsage,
+};
 use std::env;
 use std::ffi::CString;
 use std::io::Error as IoError;
@@ -178,6 +180,10 @@ impl LogStore for LogDb {
 
     fn clear_logs(&self) -> Result<(), DbError> {
         self.inner.clear_logs()
+    }
+
+    fn storage_usage(&self) -> Result<StorageUsage, DbError> {
+        self.inner.storage_usage()
     }
 
     fn prune_logs(&self, before: i64) -> Result<(), DbError> {

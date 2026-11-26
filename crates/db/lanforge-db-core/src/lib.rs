@@ -11,7 +11,9 @@ use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::{
     Hostname, Ipv6AddrOrSuffix, QueryLogEntry, QueryResult, TrafficHistorySample,
 };
-use lanforge_types::storage::{DnsAnalyticsData, DnsClientActivity, DnsDomainActivity};
+use lanforge_types::storage::{
+    DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, StorageUsage,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -485,6 +487,9 @@ pub trait LogStore: Send + Sync {
 
     /// Wipes all logged system events.
     fn clear_logs(&self) -> Result<(), DbError>;
+
+    /// What each table takes, and the queries in the DNS query log.
+    fn storage_usage(&self) -> Result<StorageUsage, DbError>;
 
     /// Wipes/prunes log entries older than the cutoff timestamp.
     fn prune_logs(&self, before: i64) -> Result<(), DbError>;

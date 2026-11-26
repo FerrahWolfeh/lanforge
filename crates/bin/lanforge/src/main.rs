@@ -26,7 +26,7 @@ use rustls::crypto::ring;
 use sd_notify::{NotifyState, notify};
 use std::time::{Duration, Instant};
 use std::{env, process};
-use tokio::runtime::Builder;
+use tokio::runtime::{Builder, Handle};
 use tokio::time::interval;
 use tracing::{info, warn};
 use tracing_subscriber::util::SubscriberInitExt;
@@ -129,6 +129,8 @@ async fn async_main(started: Instant) -> Result<()> {
 
     // 2. Run Bootstrap
     let (bootstrap, ctx) = Bootstrapper::run(log_levels).await?;
+    ctx.runtime()
+        .register_tokio_runtime("Main", Handle::current());
 
     // 3. Initialize and run Daemon
     let daemon = Daemon::new(bootstrap, ctx, started.into());
