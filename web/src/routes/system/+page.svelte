@@ -360,12 +360,12 @@
 									<span>Heap in use</span>
 									<InfoPopover
 										title="Heap"
-										description="Memory in use by the daemon, and memory it freed that the allocator keeps instead of returning to the system. A large kept amount that never shrinks is worth reporting."
+										description="Memory in use by the daemon, and free heap space. The daemon returns the pages of free space to the system every minute, so Heap and stacks above shows what is really held in RAM."
 									/>
 								</dt>
 								<dd class="font-mono text-xs font-medium">
 									{formatBytes(mem.heap.in_use_bytes)}
-									<span class="text-muted-foreground font-normal">· {formatBytes(mem.heap.free_bytes)} kept</span>
+									<span class="text-muted-foreground font-normal">· {formatBytes(mem.heap.free_bytes)} free</span>
 								</dd>
 							</div>
 						{/if}

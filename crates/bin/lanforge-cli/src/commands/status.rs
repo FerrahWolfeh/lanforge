@@ -162,7 +162,7 @@ pub fn render_memory(memory: &MemoryResponse, printer: &Printer) {
             "Heap",
             format!("{} in use", format_bytes(heap.in_use_bytes)),
             Some(format!(
-                "{} free but kept · {} in own mappings",
+                "{} free (pages returned every minute) · {} in own mappings",
                 format_bytes(heap.free_bytes),
                 format_bytes(heap.mmap_bytes)
             )),

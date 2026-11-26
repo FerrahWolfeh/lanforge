@@ -164,7 +164,7 @@ export interface MemoryResponse {
 /** Mirrors `lanforge_api::api::HeapUsage`. */
 export interface HeapUsage {
 	in_use_bytes: number;
-	/** Freed memory the heap keeps instead of returning it to the kernel. */
+	/** Free heap space, resident or not: its pages go back to the kernel every minute. */
 	free_bytes: number;
 	mmap_bytes: number;
 }

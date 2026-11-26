@@ -169,7 +169,8 @@ impl HttpWrappedResponse for MemoryResponse {
 pub struct HeapUsage {
     /// Bytes in allocated chunks.
     pub in_use_bytes: u64,
-    /// Free bytes the heap keeps instead of returning them to the kernel.
+    /// Free bytes in the heap, resident or not: the daemon returns their pages to the kernel
+    /// every minute, so `anon_bytes` tells what they hold in RAM.
     pub free_bytes: u64,
     /// Bytes of large blocks served by their own mapping.
     pub mmap_bytes: u64,
