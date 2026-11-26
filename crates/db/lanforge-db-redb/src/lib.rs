@@ -6,6 +6,7 @@ pub mod log;
 pub mod log_filter;
 pub mod name_bindings;
 pub mod prefix;
+mod query_log;
 pub mod tables;
 pub mod user;
 
@@ -26,9 +27,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use tables::{
     TABLE_ADBLOCK_RULES, TABLE_ADBLOCK_URLS, TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES,
-    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_REWRITES,
-    TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META,
-    TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
+    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS,
+    TABLE_DNS_REWRITES, TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS,
+    TABLE_LOG_EVENTS, TABLE_META, TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
 };
 
 pub use self::DbWriteTx as WriteTx;
@@ -120,8 +121,11 @@ pub struct RedbDatabase {
     pub(crate) path: Option<PathBuf>,
     pub(crate) log_seq: Arc<AtomicU64>,
     pub(crate) last_prune: Arc<AtomicI64>,
-    /// [`TABLE_DNS_QUERY_UPSTREAMS`] in index order; compact query rows store the index.
+    /// [`TABLE_DNS_QUERY_UPSTREAMS`] in index order; query rows store the index.
     pub(crate) query_upstreams: Arc<RwLock<Vec<Arc<str>>>>,
+    /// Rows in [`TABLE_DNS_QUERY_BLOCKS`], kept beside the blocks so paging and the cap need
+    /// not read every block.
+    pub(crate) query_rows: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for RedbDatabase {
@@ -166,16 +170,26 @@ impl RedbDatabase {
             .create(p)
             .map_err(|e| DbError::Backend(e.to_string()))?;
         tracing::debug!("Redb database opened at {}", p.display());
-        let this = Self {
+        let mut this = Self {
             db: Arc::new(db),
             volatile,
             path: Some(p.to_path_buf()),
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
             query_upstreams: Arc::default(),
+            query_rows: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
-        this.load_query_upstreams()?;
+        if this.load_query_log()? {
+            // The packed log frees most of the file, which redb only gives back by compacting;
+            // on tmpfs the freed pages would stay RAM. Nothing else holds the database yet.
+            if let Some(db) = Arc::get_mut(&mut this.db) {
+                match db.compact() {
+                    Ok(_) => tracing::info!(path = %p.display(), "Compacted the runtime database"),
+                    Err(e) => tracing::warn!("Could not compact the runtime database: {e}"),
+                }
+            }
+        }
         Ok(this)
     }
 
@@ -195,9 +209,10 @@ impl RedbDatabase {
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
             query_upstreams: Arc::default(),
+            query_rows: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
-        this.load_query_upstreams()?;
+        this.load_query_log()?;
         Ok(this)
     }
 
@@ -617,6 +632,7 @@ impl RedbDatabase {
         remove_table!(TABLE_ADBLOCK_RULES);
         remove_table!(TABLE_LOG_EVENTS);
         remove_table!(TABLE_DNS_QUERIES);
+        remove_table!(TABLE_DNS_QUERY_BLOCKS);
         remove_table!(TABLE_DNS_QUERY_UPSTREAMS);
         remove_table!(TABLE_DNS_TELEMETRY);
         remove_table!(TABLE_DNS_STATS_HOURLY);
@@ -624,7 +640,7 @@ impl RedbDatabase {
         write_txn
             .commit()
             .map_err(|e| DbError::Backend(e.to_string()))?;
-        self.query_upstreams.write().clear();
+        self.reset_query_log();
         Ok(())
     }
 }
@@ -937,7 +953,7 @@ mod tests {
     }
 
     /// Rows written before `repeats` existed (postcard is positional: they lack the last field)
-    /// still read, as one query each, in every reader of the query table.
+    /// are migrated at open, as one query each, and read in every reader of the query log.
     #[test]
     fn query_rows_from_before_repeats_still_read() {
         use lanforge_db_core::LogStore;
@@ -983,6 +999,7 @@ mod tests {
             table.insert((now, 0), old_row.as_slice()).unwrap();
         }
         txn.commit().unwrap();
+        db.load_query_log().unwrap();
 
         let (rows, total) = db
             .get_dns_query_history(10, None, None, None, None, None)
@@ -1000,8 +1017,8 @@ mod tests {
         assert_eq!(detailed.iter().map(|b| b.total).sum::<u64>(), 1);
     }
 
-    /// Rows written before `upstream` existed (they lack the last field) still read, with their
-    /// `repeats`; rows written now keep the upstream.
+    /// Rows written before `upstream` existed (they lack the last field) are migrated with
+    /// their `repeats`; full rows that have one keep it.
     #[test]
     fn query_rows_from_before_upstream_still_read() {
         use lanforge_db_core::LogStore;
@@ -1044,6 +1061,7 @@ mod tests {
             table.insert((now, 1), new_row.as_slice()).unwrap();
         }
         txn.commit().unwrap();
+        db.load_query_log().unwrap();
 
         let (mut rows, total) = db
             .get_dns_query_history(10, None, None, None, None, None)
@@ -1059,11 +1077,13 @@ mod tests {
         );
     }
 
-    /// Compact rows read back exactly what was logged, after a reopen too (the upstream names
-    /// live in their own table), next to rows in the previous full format: an answer that only
-    /// looks like an address (non-canonical) stays text, and upstream indexes stay stable.
+    /// The query log reads back exactly what was logged across reopens: one-row-per-query rows
+    /// (full and compact, the latter pointing into the upstream table) are packed into blocks
+    /// at open and the old table dropped; an answer that only looks like an address
+    /// (non-canonical) stays text; upstream indexes and block keys stay unique after a reopen.
     #[test]
-    fn compact_query_rows_round_trip_beside_full_rows() {
+    fn query_log_round_trips_through_migration_and_reopen() {
+        use crate::query_log::encode_compact_row;
         use lanforge_db_core::LogStore;
         use lanforge_types::network::dns::{
             DnsRecordType, FilterAction, FilterMatch, FilterOrigin, TransportProtocol,
@@ -1105,8 +1125,11 @@ mod tests {
             repeats: 3,
             upstream: upstream.map(Arc::from),
         };
-        let logged = [
+        let legacy = [
+            entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53")),
             entry(1, Some("192.0.2.1"), Some("udp://1.1.1.1:53")),
+        ];
+        let logged = [
             entry(2, Some("2001:db8::1"), Some("tls://dns.google")),
             entry(3, Some("2001:DB8::1"), Some("udp://1.1.1.1:53")),
             entry(4, Some("BLOCKED"), None),
@@ -1117,16 +1140,32 @@ mod tests {
             ),
             entry(6, None, None),
         ];
-        let full_row = encode(&entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53"))).unwrap();
         {
             let db = RedbDatabase::open_volatile(&path).unwrap();
             let txn = db.db.begin_write().unwrap();
-            txn.open_table(TABLE_DNS_QUERIES)
+            txn.open_table(TABLE_DNS_QUERY_UPSTREAMS)
                 .unwrap()
-                .insert((base, u64::MAX), full_row.as_slice())
+                .insert(0, "udp://1.1.1.1:53")
                 .unwrap();
+            let mut rows = txn.open_table(TABLE_DNS_QUERIES).unwrap();
+            rows.insert((base, 0), encode(&legacy[0]).unwrap().as_slice())
+                .unwrap();
+            rows.insert(
+                (base + 1, 1),
+                encode_compact_row(&legacy[1], Some(0)).as_slice(),
+            )
+            .unwrap();
+            drop(rows);
             txn.commit().unwrap();
-            let (first, rest) = logged.split_at(3);
+        }
+        {
+            let db = RedbDatabase::open_volatile(&path).unwrap();
+            let txn = db.db.begin_read().unwrap();
+            assert!(matches!(
+                txn.open_table(TABLE_DNS_QUERIES),
+                Err(redb::TableError::TableDoesNotExist(_))
+            ));
+            let (first, rest) = logged.split_at(2);
             db.record_dns_queries_batch(&first.iter().cloned().map(Arc::new).collect::<Vec<_>>())
                 .unwrap();
             db.record_dns_queries_batch(&rest.iter().cloned().map(Arc::new).collect::<Vec<_>>())
@@ -1143,7 +1182,7 @@ mod tests {
             .unwrap();
         assert_eq!(total, 8);
         rows.reverse();
-        let expected: Vec<String> = [entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53"))]
+        let expected: Vec<String> = legacy
             .iter()
             .chain(&logged)
             .chain([&late])

@@ -1,7 +1,8 @@
 //! `LogStore` implementation for `RedbDatabase`.
 
+use crate::query_log::QUERY_ROW_CAP;
 use crate::tables::{
-    TABLE_CONFIG, TABLE_DNS_QUERIES, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_STATS_HOURLY,
+    TABLE_CONFIG, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_STATS_HOURLY,
     TABLE_DNS_TELEMETRY, TABLE_LOG_EVENTS, TABLE_RUNTIME_DEVICES,
 };
 use crate::{RedbDatabase, decode, decode_ref, encode, encode_into};
@@ -9,20 +10,16 @@ use lanforge_core::bus::TimedEvent;
 use lanforge_db_core::{DbError, DnsQueryRateBucket, LogStore};
 use lanforge_types::device::{Device, Origin};
 use lanforge_types::identifiers::MacAddr;
-use lanforge_types::network::dns::{
-    DnsLifetimeStats, DnsRecordType, FilterMatch, TransportProtocol,
-};
+use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
 use lanforge_types::storage::{
     DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, DnsDomainClientCount,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
-use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::mem;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -156,239 +153,103 @@ fn bump_capped_qtype(map: &mut BTreeMap<u16, u64>, key: u16, n: u64, other: &mut
     }
 }
 
-/// A `QueryLogEntry` as stored before `repeats` existed: one line was one query. Postcard is
-/// positional, so those rows fail to decode as the current struct and are read through this.
-#[derive(serde::Deserialize)]
-struct QueryLogEntryV1 {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: Arc<str>,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<MacAddr>,
-    answer: Option<String>,
-    protocol: TransportProtocol,
-    filter: Option<Box<FilterMatch>>,
-    coalesce_id: Option<u64>,
-}
-
-impl From<QueryLogEntryV1> for QueryLogEntry {
-    fn from(v1: QueryLogEntryV1) -> Self {
-        Self {
-            timestamp: v1.timestamp,
-            src_ip: v1.src_ip,
-            domain: v1.domain,
-            upstream_us: v1.upstream_us,
-            qtype: v1.qtype,
-            result: v1.result,
-            cached: v1.cached,
-            src_mac: v1.src_mac,
-            answer: v1.answer,
-            protocol: v1.protocol,
-            filter: v1.filter,
-            coalesce_id: v1.coalesce_id,
-            repeats: 1,
-            upstream: None,
-        }
-    }
-}
-
-/// A `QueryLogEntry` as stored before `upstream` existed (positional, like [`QueryLogEntryV1`]).
-#[derive(serde::Deserialize)]
-struct QueryLogEntryV2 {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: Arc<str>,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<MacAddr>,
-    answer: Option<String>,
-    protocol: TransportProtocol,
-    filter: Option<Box<FilterMatch>>,
-    coalesce_id: Option<u64>,
-    repeats: u32,
-}
-
-impl From<QueryLogEntryV2> for QueryLogEntry {
-    fn from(v2: QueryLogEntryV2) -> Self {
-        Self {
-            timestamp: v2.timestamp,
-            src_ip: v2.src_ip,
-            domain: v2.domain,
-            upstream_us: v2.upstream_us,
-            qtype: v2.qtype,
-            result: v2.result,
-            cached: v2.cached,
-            src_mac: v2.src_mac,
-            answer: v2.answer,
-            protocol: v2.protocol,
-            filter: v2.filter,
-            coalesce_id: v2.coalesce_id,
-            repeats: v2.repeats,
-            upstream: None,
-        }
-    }
-}
-
-/// Leading byte of a [`StoredQuery`] row. Older rows start with the generic codec version (1).
-const QUERY_ROW_COMPACT: u8 = 2;
-
-/// [`QueryLogEntry::answer`] as stored: an address when the text is one in canonical form (so it
-/// reads back byte for byte), the text otherwise.
-#[derive(serde::Serialize, serde::Deserialize)]
-enum StoredAnswer<'a> {
-    None,
-    V4([u8; 4]),
-    V6([u8; 16]),
-    Text(&'a str),
-}
-
-impl<'a> StoredAnswer<'a> {
-    fn of(answer: Option<&'a str>) -> Self {
-        let Some(text) = answer else {
-            return Self::None;
-        };
-        match text.parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) if ip.to_string() == text => Self::V4(ip.octets()),
-            Ok(IpAddr::V6(ip)) if ip.to_string() == text => Self::V6(ip.octets()),
-            _ => Self::Text(text),
-        }
-    }
-
-    fn into_text(self) -> Option<String> {
-        match self {
-            Self::None => None,
-            Self::V4(octets) => Some(Ipv4Addr::from(octets).to_string()),
-            Self::V6(octets) => Some(Ipv6Addr::from(octets).to_string()),
-            Self::Text(text) => Some(text.to_owned()),
-        }
-    }
-}
-
-/// A query-log row as stored since the compact format: the MAC as bytes, the answer as an
-/// address when it is one, and the upstream as an index into [`TABLE_DNS_QUERY_UPSTREAMS`]
-/// instead of text repeated on every row. Positional postcard: new fields go at the end.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredQuery<'a> {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: &'a str,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<[u8; 6]>,
-    #[serde(borrow)]
-    answer: StoredAnswer<'a>,
-    protocol: TransportProtocol,
-    filter: Option<Cow<'a, FilterMatch>>,
-    coalesce_id: Option<u64>,
-    repeats: u32,
-    upstream: Option<u32>,
-}
-
-impl StoredQuery<'_> {
-    fn into_entry(self, upstreams: &[Arc<str>]) -> QueryLogEntry {
-        QueryLogEntry {
-            timestamp: self.timestamp,
-            src_ip: self.src_ip,
-            domain: Arc::from(self.domain),
-            upstream_us: self.upstream_us,
-            qtype: self.qtype,
-            result: self.result,
-            cached: self.cached,
-            src_mac: self.src_mac.map(MacAddr),
-            answer: self.answer.into_text(),
-            protocol: self.protocol,
-            filter: self.filter.map(|filter| Box::new(filter.into_owned())),
-            coalesce_id: self.coalesce_id,
-            repeats: self.repeats,
-            upstream: self
-                .upstream
-                .and_then(|i| upstreams.get(usize::try_from(i).ok()?))
-                .cloned(),
-        }
-    }
-}
-
-/// Appends `entry` to `bytes` as a [`StoredQuery`] row.
-fn encode_query(
-    entry: &QueryLogEntry,
-    upstream: Option<u32>,
-    bytes: &mut Vec<u8>,
-) -> Result<(), DbError> {
-    let row = StoredQuery {
-        timestamp: entry.timestamp,
-        src_ip: entry.src_ip,
-        domain: &entry.domain,
-        upstream_us: entry.upstream_us,
-        qtype: entry.qtype,
-        result: entry.result,
-        cached: entry.cached,
-        src_mac: entry.src_mac.map(|mac| mac.0),
-        answer: StoredAnswer::of(entry.answer.as_deref()),
-        protocol: entry.protocol,
-        filter: entry.filter.as_deref().map(Cow::Borrowed),
-        coalesce_id: entry.coalesce_id,
-        repeats: entry.repeats,
-        upstream,
-    };
-    bytes.clear();
-    bytes.push(QUERY_ROW_COMPACT);
-    *bytes = postcard::to_extend(&row, mem::take(bytes))?;
-    Ok(())
-}
-
 impl RedbDatabase {
-    /// Reads [`TABLE_DNS_QUERY_UPSTREAMS`] into memory (empty when the table does not exist).
-    pub(crate) fn load_query_upstreams(&self) -> Result<(), DbError> {
-        let txn = self
+    fn prune_tables(&self, before: i64) -> Result<(), DbError> {
+        let cutoff = before.max(0) as u64;
+        let write_txn = self
             .db
-            .begin_read()
+            .begin_write()
             .map_err(|e| DbError::Backend(e.to_string()))?;
-        let names = match txn.open_table(TABLE_DNS_QUERY_UPSTREAMS) {
-            Ok(table) => table
-                .iter()
-                .map_err(|e| DbError::Backend(e.to_string()))?
-                .map(|row| {
-                    row.map(|(_, name)| Arc::from(name.value()))
-                        .map_err(|e| DbError::Backend(e.to_string()))
-                })
-                .collect::<Result<_, _>>()?,
-            Err(redb::TableError::TableDoesNotExist(_)) => Vec::new(),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-        *self.query_upstreams.write() = names;
-        Ok(())
-    }
-
-    /// The index of `name` in [`TABLE_DNS_QUERY_UPSTREAMS`], adding it within `txn` when new.
-    fn query_upstream_index(
-        &self,
-        txn: &redb::WriteTransaction,
-        name: &str,
-    ) -> Result<u32, DbError> {
-        if let Some(i) = self
-            .query_upstreams
-            .read()
-            .iter()
-            .position(|n| &**n == name)
         {
-            return u32::try_from(i).map_err(|_| DbError::Validation("too many upstreams".into()));
+            // 1. Prune TABLE_LOG_EVENTS
+            if let Ok(mut table) = write_txn.open_table(TABLE_LOG_EVENTS) {
+                loop {
+                    let mut chunk = Vec::with_capacity(512);
+                    for item in table
+                        .range(..(cutoff, 0))
+                        .map_err(|e| DbError::Backend(e.to_string()))?
+                        .take(512)
+                    {
+                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
+                        chunk.push(k.value());
+                    }
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    for k in chunk {
+                        let _ = table.remove(k);
+                    }
+                }
+
+                // Capacity cap (10,000)
+                let mut len = table.len().map_err(|e| DbError::Backend(e.to_string()))? as usize;
+                while len > 10_000 {
+                    let to_take = (len - 10_000).min(512);
+                    let mut chunk = Vec::with_capacity(to_take);
+                    for item in table
+                        .iter()
+                        .map_err(|e| DbError::Backend(e.to_string()))?
+                        .take(to_take)
+                    {
+                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
+                        chunk.push(k.value());
+                    }
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    len -= chunk.len();
+                    for k in chunk {
+                        let _ = table.remove(k);
+                    }
+                }
+            }
+
+            // 2. The DNS query log
+            self.prune_query_blocks(&write_txn, cutoff, QUERY_ROW_CAP)?;
+
+            // 3. Prune TABLE_DNS_TELEMETRY (keep up to 30 days of 15-minute buckets)
+            if let Ok(mut table) = write_txn.open_table(TABLE_DNS_TELEMETRY) {
+                let telemetry_cutoff = cutoff.saturating_sub(23 * 86400); // 30 days total retention
+                loop {
+                    let mut chunk = Vec::with_capacity(512);
+                    for item in table
+                        .range(..telemetry_cutoff)
+                        .map_err(|e| DbError::Backend(e.to_string()))?
+                        .take(512)
+                    {
+                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
+                        chunk.push(k.value());
+                    }
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    for k in chunk {
+                        let _ = table.remove(k);
+                    }
+                }
+            }
+
+            if let Ok(mut table) = write_txn.open_table(TABLE_DNS_STATS_HOURLY) {
+                let hourly_cutoff = cutoff.saturating_sub(167 * 3600);
+                let old: Vec<u64> = table
+                    .range(..hourly_cutoff)
+                    .map_err(|e| DbError::Backend(e.to_string()))?
+                    .map(|row| {
+                        row.map(|(key, _)| key.value())
+                            .map_err(|e| DbError::Backend(e.to_string()))
+                    })
+                    .collect::<Result<_, _>>()?;
+                for hour in old {
+                    table
+                        .remove(hour)
+                        .map_err(|e| DbError::Backend(e.to_string()))?;
+                }
+            }
         }
-        let mut names = self.query_upstreams.write();
-        let i = u32::try_from(names.len())
-            .map_err(|_| DbError::Validation("too many upstreams".into()))?;
-        txn.open_table(TABLE_DNS_QUERY_UPSTREAMS)
-            .map_err(|e| DbError::Backend(e.to_string()))?
-            .insert(i, name)
+        write_txn
+            .commit()
             .map_err(|e| DbError::Backend(e.to_string()))?;
-        names.push(Arc::from(name));
-        Ok(i)
+        Ok(())
     }
 
     fn write_dns_queries(&self, entries: &[Arc<QueryLogEntry>]) -> Result<(), DbError> {
@@ -401,24 +262,8 @@ impl RedbDatabase {
             .begin_write()
             .map_err(|e| DbError::Backend(e.to_string()))?;
         {
-            let mut table = write_txn
-                .open_table(TABLE_DNS_QUERIES)
-                .map_err(|e| DbError::Backend(e.to_string()))?;
-
-            let mut bytes_buf = Vec::with_capacity(512);
-            for entry in entries {
-                let ts = entry.timestamp;
-                let seq = self.log_seq.fetch_add(1, Ordering::Relaxed);
-                let upstream = entry
-                    .upstream
-                    .as_deref()
-                    .map(|name| self.query_upstream_index(&write_txn, name))
-                    .transpose()?;
-                encode_query(entry, upstream, &mut bytes_buf)?;
-                table
-                    .insert((ts, seq), bytes_buf.as_slice())
-                    .map_err(|e| DbError::Backend(e.to_string()))?;
-            }
+            let rows: Vec<&QueryLogEntry> = entries.iter().map(AsRef::as_ref).collect();
+            self.append_query_rows(&write_txn, &rows)?;
 
             // Pre-aggregate telemetry buckets (15-minute / 900s buckets)
             if let Ok(mut table_telemetry) = write_txn.open_table(TABLE_DNS_TELEMETRY) {
@@ -554,25 +399,6 @@ impl RedbDatabase {
 
         Ok(())
     }
-
-    /// A snapshot of the upstream names for decoding rows outside the lock.
-    fn query_upstream_names(&self) -> Vec<Arc<str>> {
-        self.query_upstreams.read().clone()
-    }
-}
-
-/// Decodes a stored query-log row: compact, or the older full `QueryLogEntry` (current,
-/// pre-`upstream` or pre-`repeats`).
-fn decode_query(bytes: &[u8], upstreams: &[Arc<str>]) -> Result<QueryLogEntry, DbError> {
-    if let Some((&QUERY_ROW_COMPACT, payload)) = bytes.split_first() {
-        return Ok(postcard::from_bytes::<StoredQuery<'_>>(payload)?.into_entry(upstreams));
-    }
-    decode::<QueryLogEntry>(bytes).or_else(|err| {
-        decode::<QueryLogEntryV2>(bytes)
-            .map(QueryLogEntry::from)
-            .or_else(|_| decode::<QueryLogEntryV1>(bytes).map(QueryLogEntry::from))
-            .map_err(|_| err)
-    })
 }
 
 /// Hands the stored bytes of each of the last 168 hourly buckets, oldest first, to `each`.
@@ -893,7 +719,7 @@ impl LogStore for RedbDatabase {
     fn record_dns_queries_batch(&self, entries: &[Arc<QueryLogEntry>]) -> Result<(), DbError> {
         // An upstream name added in a transaction that did not commit is not in the table.
         self.write_dns_queries(entries)
-            .inspect_err(|_| drop(self.load_query_upstreams()))
+            .inspect_err(|_| self.reload_query_log())
     }
 
     fn record_dns_query(&self, entry: &QueryLogEntry) -> Result<(), DbError> {
@@ -907,7 +733,7 @@ impl LogStore for RedbDatabase {
             .map_err(|e| DbError::Backend(e.to_string()))?;
         {
             let _ = write_txn.delete_table(TABLE_LOG_EVENTS);
-            let _ = write_txn.delete_table(TABLE_DNS_QUERIES);
+            let _ = write_txn.delete_table(TABLE_DNS_QUERY_BLOCKS);
             let _ = write_txn.delete_table(TABLE_DNS_QUERY_UPSTREAMS);
             let _ = write_txn.delete_table(TABLE_DNS_TELEMETRY);
             let _ = write_txn.delete_table(TABLE_DNS_STATS_HOURLY);
@@ -915,146 +741,14 @@ impl LogStore for RedbDatabase {
         write_txn
             .commit()
             .map_err(|e| DbError::Backend(e.to_string()))?;
-        self.query_upstreams.write().clear();
+        self.reset_query_log();
         Ok(())
     }
 
     fn prune_logs(&self, before: i64) -> Result<(), DbError> {
-        let cutoff = before.max(0) as u64;
-        let write_txn = self
-            .db
-            .begin_write()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        {
-            // 1. Prune TABLE_LOG_EVENTS
-            if let Ok(mut table) = write_txn.open_table(TABLE_LOG_EVENTS) {
-                loop {
-                    let mut chunk = Vec::with_capacity(512);
-                    for item in table
-                        .range(..(cutoff, 0))
-                        .map_err(|e| DbError::Backend(e.to_string()))?
-                        .take(512)
-                    {
-                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                        chunk.push(k.value());
-                    }
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    for k in chunk {
-                        let _ = table.remove(k);
-                    }
-                }
-
-                // Capacity cap (10,000)
-                let mut len = table.len().map_err(|e| DbError::Backend(e.to_string()))? as usize;
-                while len > 10_000 {
-                    let to_take = (len - 10_000).min(512);
-                    let mut chunk = Vec::with_capacity(to_take);
-                    for item in table
-                        .iter()
-                        .map_err(|e| DbError::Backend(e.to_string()))?
-                        .take(to_take)
-                    {
-                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                        chunk.push(k.value());
-                    }
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    len -= chunk.len();
-                    for k in chunk {
-                        let _ = table.remove(k);
-                    }
-                }
-            }
-
-            // 2. Prune TABLE_DNS_QUERIES
-            if let Ok(mut table) = write_txn.open_table(TABLE_DNS_QUERIES) {
-                loop {
-                    let mut chunk = Vec::with_capacity(512);
-                    for item in table
-                        .range(..(cutoff, 0))
-                        .map_err(|e| DbError::Backend(e.to_string()))?
-                        .take(512)
-                    {
-                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                        chunk.push(k.value());
-                    }
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    for k in chunk {
-                        let _ = table.remove(k);
-                    }
-                }
-
-                // Capacity cap (100,000)
-                let mut len = table.len().map_err(|e| DbError::Backend(e.to_string()))? as usize;
-                while len > 100_000 {
-                    let to_take = (len - 100_000).min(512);
-                    let mut chunk = Vec::with_capacity(to_take);
-                    for item in table
-                        .iter()
-                        .map_err(|e| DbError::Backend(e.to_string()))?
-                        .take(to_take)
-                    {
-                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                        chunk.push(k.value());
-                    }
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    len -= chunk.len();
-                    for k in chunk {
-                        let _ = table.remove(k);
-                    }
-                }
-            }
-
-            // 3. Prune TABLE_DNS_TELEMETRY (keep up to 30 days of 15-minute buckets)
-            if let Ok(mut table) = write_txn.open_table(TABLE_DNS_TELEMETRY) {
-                let telemetry_cutoff = cutoff.saturating_sub(23 * 86400); // 30 days total retention
-                loop {
-                    let mut chunk = Vec::with_capacity(512);
-                    for item in table
-                        .range(..telemetry_cutoff)
-                        .map_err(|e| DbError::Backend(e.to_string()))?
-                        .take(512)
-                    {
-                        let (k, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                        chunk.push(k.value());
-                    }
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    for k in chunk {
-                        let _ = table.remove(k);
-                    }
-                }
-            }
-
-            if let Ok(mut table) = write_txn.open_table(TABLE_DNS_STATS_HOURLY) {
-                let hourly_cutoff = cutoff.saturating_sub(167 * 3600);
-                let old: Vec<u64> = table
-                    .range(..hourly_cutoff)
-                    .map_err(|e| DbError::Backend(e.to_string()))?
-                    .map(|row| {
-                        row.map(|(key, _)| key.value())
-                            .map_err(|e| DbError::Backend(e.to_string()))
-                    })
-                    .collect::<Result<_, _>>()?;
-                for hour in old {
-                    table
-                        .remove(hour)
-                        .map_err(|e| DbError::Backend(e.to_string()))?;
-                }
-            }
-        }
-        write_txn
-            .commit()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        Ok(())
+        // The query row count moves with the transaction; one that did not commit leaves it off.
+        self.prune_tables(before)
+            .inspect_err(|_| self.reload_query_log())
     }
 
     fn get_history(&self, limit: usize) -> Result<Vec<TimedEvent>, DbError> {
@@ -1093,17 +787,6 @@ impl LogStore for RedbDatabase {
         qtype: Option<DnsRecordType>,
         result: Option<QueryResult>,
     ) -> Result<(Vec<QueryLogEntry>, usize), DbError> {
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok((Vec::new(), 0)),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-        let upstreams = self.query_upstream_names();
-
         let offset = offset.unwrap_or(0);
         let client_filter = client
             .as_deref()
@@ -1123,23 +806,7 @@ impl LogStore for RedbDatabase {
             let df_lower = domain_filter.map(|d| d.to_lowercase());
             let mut matched_total = 0;
             let mut entries = Vec::with_capacity(limit);
-
-            for item in table
-                .iter()
-                .map_err(|e| DbError::Backend(e.to_string()))?
-                .rev()
-            {
-                let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                let bytes = val.value();
-                let entry = match decode_query(bytes, &upstreams) {
-                    Ok(e) => e,
-                    Err(e) => {
-                        tracing::warn!(
-                            "Skipping unreadable DNS query log entry during filtering: {e}"
-                        );
-                        continue;
-                    }
-                };
+            self.scan_queries(0, u64::MAX, true, &mut |entry| {
                 if query_matches(
                     &entry,
                     cf_lower.as_deref(),
@@ -1152,34 +819,15 @@ impl LogStore for RedbDatabase {
                     }
                     matched_total += 1;
                 }
-            }
+                true
+            })?;
             Ok((entries, matched_total))
         } else {
-            let total = table.len().map_err(|e| DbError::Backend(e.to_string()))? as usize;
+            let total = usize::try_from(self.query_row_count()).unwrap_or(usize::MAX);
             if offset >= total {
                 return Ok((Vec::new(), total));
             }
-
-            let mut entries = Vec::with_capacity(limit);
-            for item in table
-                .iter()
-                .map_err(|e| DbError::Backend(e.to_string()))?
-                .rev()
-                .skip(offset)
-            {
-                if entries.len() >= limit {
-                    break;
-                }
-                let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                match decode_query(val.value(), &upstreams) {
-                    Ok(entry) => entries.push(entry),
-                    Err(e) => {
-                        tracing::warn!("Skipping unreadable DNS query log entry: {e}");
-                    }
-                }
-            }
-
-            Ok((entries, total))
+            Ok((self.query_page(offset, limit)?, total))
         }
     }
 
@@ -1199,29 +847,16 @@ impl LogStore for RedbDatabase {
                 limit,
             ));
         }
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-        let upstreams = self.query_upstream_names();
-
         let client_ip: Option<IpAddr> = client.parse().ok();
         let client_mac: Option<MacAddr> = client.parse().ok();
 
         let mut counts: HashMap<String, u64> = HashMap::new();
-        for item in table.iter().map_err(|e| DbError::Backend(e.to_string()))? {
-            let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-            let entry = decode_query(val.value(), &upstreams)?;
+        self.scan_queries(0, u64::MAX, false, &mut |entry| {
             if matches!(
                 entry.result,
                 QueryResult::Blocked | QueryResult::CachedBlock
             ) {
-                continue;
+                return true;
             }
             let matches = (client_ip.is_some() && client_ip == Some(entry.src_ip))
                 || (client_mac.is_some() && client_mac == entry.src_mac);
@@ -1233,7 +868,8 @@ impl LogStore for RedbDatabase {
                     counts.insert(entry.domain.to_string(), n);
                 }
             }
-        }
+            true
+        })?;
 
         let mut vec: Vec<(String, u64)> = counts.into_iter().collect();
         vec.sort_by_key(|b| Reverse(b.1));
@@ -1308,32 +944,21 @@ impl LogStore for RedbDatabase {
             }
         }
 
-        // 2. Fallback to scanning raw TABLE_DNS_QUERIES
-        let table = match read_txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-        let upstreams = self.query_upstream_names();
-
+        // 2. Fall back to the query log itself
+        drop(read_txn);
         let bsize = if bucket_secs == 0 { 30 } else { bucket_secs };
         let mut buckets: HashMap<u64, DnsQueryRateBucket> = HashMap::new();
-        for item in table
-            .range((since_secs, 0)..=(now_secs, u64::MAX))
-            .map_err(|e| DbError::Backend(e.to_string()))?
-        {
-            let (k, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-            let (ts, _) = k.value();
-            let entry = decode_query(val.value(), &upstreams)?;
-            let bucket_ts = (ts / bsize) * bsize;
-            let bucket = buckets
+        self.scan_queries(since_secs, now_secs, false, &mut |entry| {
+            let bucket_ts = (entry.timestamp / bsize) * bsize;
+            buckets
                 .entry(bucket_ts)
                 .or_insert_with(|| DnsQueryRateBucket {
                     timestamp: bucket_ts,
                     ..Default::default()
-                });
-            bucket.add(&entry);
-        }
+                })
+                .add(&entry);
+            true
+        })?;
 
         let mut vec: Vec<DnsQueryRateBucket> = buckets.into_values().collect();
         vec.sort_by_key(|a| a.timestamp);
@@ -1430,54 +1055,33 @@ impl LogStore for RedbDatabase {
         let mut answered = HashMap::<Arc<str>, u64>::new();
         let mut blocked = HashMap::<Arc<str>, u64>::new();
 
-        let txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        match txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(table) => {
-                let upstreams = self.query_upstream_names();
-                for item in table
-                    .range((since_secs, 0)..=(now_secs, u64::MAX))
-                    .map_err(|e| DbError::Backend(e.to_string()))?
-                {
-                    let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                    let entry = match decode_query(val.value(), &upstreams) {
-                        Ok(entry) => entry,
-                        Err(e) => {
-                            tracing::warn!("Skipping unreadable DNS query log entry: {e}");
-                            continue;
-                        }
-                    };
-                    if !is_client(entry.src_ip, entry.src_mac) {
-                        continue;
-                    }
-                    let n = u64::from(entry.repeats);
-                    let is_blocked = matches!(
-                        entry.result,
-                        QueryResult::Blocked | QueryResult::CachedBlock
-                    );
-                    activity.total += n;
-                    count_in_bucket(
-                        &mut rate,
-                        first,
-                        bucket_secs,
-                        entry.timestamp,
-                        n,
-                        is_blocked,
-                    );
-                    let counts = if is_blocked {
-                        activity.blocked += n;
-                        &mut blocked
-                    } else {
-                        &mut answered
-                    };
-                    *counts.entry(entry.domain).or_default() += n;
-                }
+        self.scan_queries(since_secs, now_secs, false, &mut |entry| {
+            if !is_client(entry.src_ip, entry.src_mac) {
+                return true;
             }
-            Err(redb::TableError::TableDoesNotExist(_)) => {}
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        }
+            let n = u64::from(entry.repeats);
+            let is_blocked = matches!(
+                entry.result,
+                QueryResult::Blocked | QueryResult::CachedBlock
+            );
+            activity.total += n;
+            count_in_bucket(
+                &mut rate,
+                first,
+                bucket_secs,
+                entry.timestamp,
+                n,
+                is_blocked,
+            );
+            let counts = if is_blocked {
+                activity.blocked += n;
+                &mut blocked
+            } else {
+                &mut answered
+            };
+            *counts.entry(entry.domain).or_default() += n;
+            true
+        })?;
 
         let top = |counts: HashMap<Arc<str>, u64>| {
             let mut rows: Vec<(String, u64)> = counts
@@ -1505,65 +1109,45 @@ impl LogStore for RedbDatabase {
         let mut activity = DnsDomainActivity::default();
         let mut clients = HashMap::<(IpAddr, Option<MacAddr>), DnsDomainClientCount>::new();
 
-        let txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        match txn.open_table(TABLE_DNS_QUERIES) {
-            Ok(table) => {
-                let upstreams = self.query_upstream_names();
-                for item in table
-                    .range((since_secs, 0)..=(now_secs, u64::MAX))
-                    .map_err(|e| DbError::Backend(e.to_string()))?
-                {
-                    let (_, val) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                    let entry = match decode_query(val.value(), &upstreams) {
-                        Ok(entry) => entry,
-                        Err(e) => {
-                            tracing::warn!("Skipping unreadable DNS query log entry: {e}");
-                            continue;
-                        }
-                    };
-                    if &*entry.domain != domain {
-                        continue;
-                    }
-                    let n = u64::from(entry.repeats);
-                    let is_blocked = matches!(
-                        entry.result,
-                        QueryResult::Blocked | QueryResult::CachedBlock
-                    );
-                    activity.total += n;
-                    if is_blocked {
-                        activity.blocked += n;
-                    }
-                    activity.last_seen = activity.last_seen.max(Some(entry.timestamp));
-                    count_in_bucket(
-                        &mut rate,
-                        first,
-                        bucket_secs,
-                        entry.timestamp,
-                        n,
-                        is_blocked,
-                    );
-                    let row = clients.entry((entry.src_ip, entry.src_mac)).or_insert(
-                        DnsDomainClientCount {
-                            ip: entry.src_ip,
-                            mac: entry.src_mac,
-                            total: 0,
-                            blocked: 0,
-                            last_seen: 0,
-                        },
-                    );
-                    row.total += n;
-                    if is_blocked {
-                        row.blocked += n;
-                    }
-                    row.last_seen = row.last_seen.max(entry.timestamp);
-                }
+        self.scan_queries(since_secs, now_secs, false, &mut |entry| {
+            if &*entry.domain != domain {
+                return true;
             }
-            Err(redb::TableError::TableDoesNotExist(_)) => {}
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        }
+            let n = u64::from(entry.repeats);
+            let is_blocked = matches!(
+                entry.result,
+                QueryResult::Blocked | QueryResult::CachedBlock
+            );
+            activity.total += n;
+            if is_blocked {
+                activity.blocked += n;
+            }
+            activity.last_seen = activity.last_seen.max(Some(entry.timestamp));
+            count_in_bucket(
+                &mut rate,
+                first,
+                bucket_secs,
+                entry.timestamp,
+                n,
+                is_blocked,
+            );
+            let row =
+                clients
+                    .entry((entry.src_ip, entry.src_mac))
+                    .or_insert(DnsDomainClientCount {
+                        ip: entry.src_ip,
+                        mac: entry.src_mac,
+                        total: 0,
+                        blocked: 0,
+                        last_seen: 0,
+                    });
+            row.total += n;
+            if is_blocked {
+                row.blocked += n;
+            }
+            row.last_seen = row.last_seen.max(entry.timestamp);
+            true
+        })?;
         activity.rate = rate;
         activity.clients = clients.into_values().collect();
         Ok(activity)
