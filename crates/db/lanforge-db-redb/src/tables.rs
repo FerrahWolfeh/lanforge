@@ -17,9 +17,6 @@ pub const TABLE_DNS_UPSTREAMS: TableDefinition<i64, &[u8]> = TableDefinition::ne
 pub const TABLE_ADBLOCK_URLS: TableDefinition<i64, &[u8]> = TableDefinition::new("adblock_urls");
 pub const TABLE_ADBLOCK_RULES: TableDefinition<i64, &[u8]> = TableDefinition::new("adblock_rules");
 pub const TABLE_LOG_EVENTS: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("log_events");
-/// One row per query, as stored before [`TABLE_DNS_QUERY_BLOCKS`]; migrated at open.
-pub const TABLE_DNS_QUERIES: TableDefinition<(u64, u64), &[u8]> =
-    TableDefinition::new("dns_queries");
 /// The DNS query log, packed into blocks keyed by `(oldest timestamp, sequence)`.
 pub const TABLE_DNS_QUERY_BLOCKS: TableDefinition<(u64, u64), &[u8]> =
     TableDefinition::new("dns_query_blocks");

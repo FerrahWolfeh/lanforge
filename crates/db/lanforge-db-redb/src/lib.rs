@@ -27,9 +27,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use tables::{
     TABLE_ADBLOCK_RULES, TABLE_ADBLOCK_URLS, TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES,
-    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS,
-    TABLE_DNS_REWRITES, TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS,
-    TABLE_LOG_EVENTS, TABLE_META, TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
+    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_REWRITES,
+    TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META,
+    TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
 };
 
 pub use self::DbWriteTx as WriteTx;
@@ -170,7 +170,7 @@ impl RedbDatabase {
             .create(p)
             .map_err(|e| DbError::Backend(e.to_string()))?;
         tracing::debug!("Redb database opened at {}", p.display());
-        let mut this = Self {
+        let this = Self {
             db: Arc::new(db),
             volatile,
             path: Some(p.to_path_buf()),
@@ -180,16 +180,7 @@ impl RedbDatabase {
             query_rows: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
-        if this.load_query_log()? {
-            // The packed log frees most of the file, which redb only gives back by compacting;
-            // on tmpfs the freed pages would stay RAM. Nothing else holds the database yet.
-            if let Some(db) = Arc::get_mut(&mut this.db) {
-                match db.compact() {
-                    Ok(_) => tracing::info!(path = %p.display(), "Compacted the runtime database"),
-                    Err(e) => tracing::warn!("Could not compact the runtime database: {e}"),
-                }
-            }
-        }
+        this.load_query_log()?;
         Ok(this)
     }
 
@@ -631,7 +622,6 @@ impl RedbDatabase {
         remove_table!(TABLE_ADBLOCK_URLS);
         remove_table!(TABLE_ADBLOCK_RULES);
         remove_table!(TABLE_LOG_EVENTS);
-        remove_table!(TABLE_DNS_QUERIES);
         remove_table!(TABLE_DNS_QUERY_BLOCKS);
         remove_table!(TABLE_DNS_QUERY_UPSTREAMS);
         remove_table!(TABLE_DNS_TELEMETRY);
@@ -952,138 +942,10 @@ mod tests {
         }
     }
 
-    /// Rows written before `repeats` existed (postcard is positional: they lack the last field)
-    /// are migrated at open, as one query each, and read in every reader of the query log.
+    /// The query log reads back exactly what was logged across reopens: an answer that only
+    /// looks like an address (non-canonical) stays text, and upstream indexes stay stable.
     #[test]
-    fn query_rows_from_before_repeats_still_read() {
-        use lanforge_db_core::LogStore;
-        use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let db = RedbDatabase::open_in_memory();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let entry = QueryLogEntry {
-            timestamp: now,
-            src_ip: "192.168.1.60".parse().unwrap(),
-            domain: Arc::from("old.example"),
-            upstream_us: 0,
-            qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
-            cached: false,
-            src_mac: Some("aa:bb:cc:dd:ee:01".parse().unwrap()),
-            answer: None,
-            protocol: TransportProtocol::Udp,
-            filter: None,
-            coalesce_id: None,
-            repeats: 1,
-            upstream: None,
-        };
-        let mut old_row = encode(&entry).unwrap();
-        assert_eq!(
-            old_row.pop(),
-            Some(0),
-            "upstream = None is the trailing byte"
-        );
-        assert_eq!(
-            old_row.pop(),
-            Some(1),
-            "repeats = 1 is the varint before it"
-        );
-        let txn = db.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(TABLE_DNS_QUERIES).unwrap();
-            table.insert((now, 0), old_row.as_slice()).unwrap();
-        }
-        txn.commit().unwrap();
-        db.load_query_log().unwrap();
-
-        let (rows, total) = db
-            .get_dns_query_history(10, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(total, 1);
-        assert_eq!(rows[0].domain.as_ref(), "old.example");
-        assert_eq!(rows[0].repeats, 1);
-        assert_eq!(
-            // A MAC client is counted from the table itself (an IP one from the hourly stats).
-            db.get_dns_top_domains_for_client("aa:bb:cc:dd:ee:01", 5)
-                .unwrap(),
-            vec![("old.example".to_string(), 1)]
-        );
-        let detailed = db.get_dns_query_rate_detailed(now - 60, now, 30).unwrap();
-        assert_eq!(detailed.iter().map(|b| b.total).sum::<u64>(), 1);
-    }
-
-    /// Rows written before `upstream` existed (they lack the last field) are migrated with
-    /// their `repeats`; full rows that have one keep it.
-    #[test]
-    fn query_rows_from_before_upstream_still_read() {
-        use lanforge_db_core::LogStore;
-        use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let db = RedbDatabase::open_in_memory();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let entry = |domain: &str, upstream: Option<&str>| QueryLogEntry {
-            timestamp: now,
-            src_ip: "192.168.1.60".parse().unwrap(),
-            domain: Arc::from(domain),
-            upstream_us: 900,
-            qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
-            cached: false,
-            src_mac: None,
-            answer: None,
-            protocol: TransportProtocol::Udp,
-            filter: None,
-            coalesce_id: None,
-            repeats: 3,
-            upstream: upstream.map(Arc::from),
-        };
-        let mut old_row = encode(&entry("old.example", None)).unwrap();
-        assert_eq!(
-            old_row.pop(),
-            Some(0),
-            "upstream = None is the trailing byte"
-        );
-        let new_row = encode(&entry("new.example", Some("tls://dns.google"))).unwrap();
-        let txn = db.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(TABLE_DNS_QUERIES).unwrap();
-            table.insert((now, 0), old_row.as_slice()).unwrap();
-            table.insert((now, 1), new_row.as_slice()).unwrap();
-        }
-        txn.commit().unwrap();
-        db.load_query_log().unwrap();
-
-        let (mut rows, total) = db
-            .get_dns_query_history(10, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(total, 2);
-        rows.sort_by(|a, b| b.domain.cmp(&a.domain));
-        assert_eq!(rows[0].domain.as_ref(), "old.example");
-        assert_eq!((rows[0].repeats, rows[0].upstream.as_deref()), (3, None));
-        assert_eq!(rows[1].domain.as_ref(), "new.example");
-        assert_eq!(
-            (rows[1].repeats, rows[1].upstream.as_deref()),
-            (3, Some("tls://dns.google"))
-        );
-    }
-
-    /// The query log reads back exactly what was logged across reopens: one-row-per-query rows
-    /// (full and compact, the latter pointing into the upstream table) are packed into blocks
-    /// at open and the old table dropped; an answer that only looks like an address
-    /// (non-canonical) stays text; upstream indexes and block keys stay unique after a reopen.
-    #[test]
-    fn query_log_round_trips_through_migration_and_reopen() {
-        use crate::query_log::encode_compact_row;
+    fn query_log_round_trips_across_reopen() {
         use lanforge_db_core::LogStore;
         use lanforge_types::network::dns::{
             DnsRecordType, FilterAction, FilterMatch, FilterOrigin, TransportProtocol,
@@ -1125,11 +987,8 @@ mod tests {
             repeats: 3,
             upstream: upstream.map(Arc::from),
         };
-        let legacy = [
-            entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53")),
-            entry(1, Some("192.0.2.1"), Some("udp://1.1.1.1:53")),
-        ];
         let logged = [
+            entry(1, Some("192.0.2.1"), Some("udp://1.1.1.1:53")),
             entry(2, Some("2001:db8::1"), Some("tls://dns.google")),
             entry(3, Some("2001:DB8::1"), Some("udp://1.1.1.1:53")),
             entry(4, Some("BLOCKED"), None),
@@ -1142,29 +1001,6 @@ mod tests {
         ];
         {
             let db = RedbDatabase::open_volatile(&path).unwrap();
-            let txn = db.db.begin_write().unwrap();
-            txn.open_table(TABLE_DNS_QUERY_UPSTREAMS)
-                .unwrap()
-                .insert(0, "udp://1.1.1.1:53")
-                .unwrap();
-            let mut rows = txn.open_table(TABLE_DNS_QUERIES).unwrap();
-            rows.insert((base, 0), encode(&legacy[0]).unwrap().as_slice())
-                .unwrap();
-            rows.insert(
-                (base + 1, 1),
-                encode_compact_row(&legacy[1], Some(0)).as_slice(),
-            )
-            .unwrap();
-            drop(rows);
-            txn.commit().unwrap();
-        }
-        {
-            let db = RedbDatabase::open_volatile(&path).unwrap();
-            let txn = db.db.begin_read().unwrap();
-            assert!(matches!(
-                txn.open_table(TABLE_DNS_QUERIES),
-                Err(redb::TableError::TableDoesNotExist(_))
-            ));
             let (first, rest) = logged.split_at(2);
             db.record_dns_queries_batch(&first.iter().cloned().map(Arc::new).collect::<Vec<_>>())
                 .unwrap();
@@ -1180,11 +1016,10 @@ mod tests {
         let (mut rows, total) = db
             .get_dns_query_history(10, None, None, None, None, None)
             .unwrap();
-        assert_eq!(total, 8);
+        assert_eq!(total, 7);
         rows.reverse();
-        let expected: Vec<String> = legacy
+        let expected: Vec<String> = logged
             .iter()
-            .chain(&logged)
             .chain([&late])
             .map(|e| format!("{e:?}"))
             .collect();

@@ -5,23 +5,20 @@
 //! into those lists and a timestamp relative to the block's oldest. The newest block is reopened
 //! and extended by each write until it would outgrow a page. A block's key is its oldest
 //! timestamp, so range reads seek to it; rows inside a block keep their logging order.
-//!
-//! One row per query, as stored before the blocks, is still decoded to migrate an older file.
 
-use crate::tables::{TABLE_DNS_QUERIES, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS};
-use crate::{RedbDatabase, decode};
+use crate::RedbDatabase;
+use crate::tables::{TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS};
 use lanforge_db_core::DbError;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::{DnsRecordType, FilterMatch, TransportProtocol};
 use lanforge_types::network::{QueryLogEntry, QueryResult};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -33,8 +30,6 @@ const BLOCK_LIMIT: usize = 4000;
 const BLOCK_CODEC: u8 = 1;
 /// Upper bound of rows tried for one block (a row takes at least a few bytes).
 const MAX_BLOCK_ROWS: usize = 1024;
-/// Rows migrated per step from the one-row-per-query table.
-const MIGRATION_CHUNK: usize = 2048;
 
 /// [`QueryLogEntry::answer`] as stored: an address when the text is one in canonical form (so it
 /// reads back byte for byte), the text otherwise.
@@ -275,13 +270,10 @@ fn fill_block(
 }
 
 impl RedbDatabase {
-    /// Loads the query log's in-memory state at open, migrating one-row-per-query tables;
-    /// `true` when it migrated rows.
-    pub(crate) fn load_query_log(&self) -> Result<bool, DbError> {
+    /// Loads the query log's in-memory state at open.
+    pub(crate) fn load_query_log(&self) -> Result<(), DbError> {
         self.load_query_upstreams()?;
-        let migrated = self.migrate_query_rows()?;
-        self.count_query_rows()?;
-        Ok(migrated)
+        self.count_query_rows()
     }
 
     /// Reads [`TABLE_DNS_QUERY_UPSTREAMS`] into memory (empty when the table does not exist).
@@ -336,49 +328,6 @@ impl RedbDatabase {
     pub(crate) fn reset_query_log(&self) {
         self.query_upstreams.write().clear();
         self.query_rows.store(0, Ordering::Relaxed);
-    }
-
-    /// Packs the rows of the one-row-per-query table into blocks and drops it; `true` when it
-    /// had rows.
-    fn migrate_query_rows(&self) -> Result<bool, DbError> {
-        let has_rows = match self.db.begin_read()?.open_table(TABLE_DNS_QUERIES) {
-            Ok(table) => !table.is_empty()?,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
-        let txn = self.db.begin_write()?;
-        if has_rows {
-            let upstreams = self.query_upstream_names();
-            let table = txn.open_table(TABLE_DNS_QUERIES)?;
-            let mut after = Bound::Unbounded;
-            let mut migrated = 0_usize;
-            loop {
-                let mut chunk = Vec::with_capacity(MIGRATION_CHUNK);
-                let mut read = 0;
-                for item in table
-                    .range((after, Bound::Unbounded))?
-                    .take(MIGRATION_CHUNK)
-                {
-                    let (key, value) = item?;
-                    after = Bound::Excluded(key.value());
-                    read += 1;
-                    match decode_query(value.value(), &upstreams) {
-                        Ok(entry) => chunk.push(entry),
-                        Err(e) => tracing::warn!("Skipping unreadable DNS query log row: {e}"),
-                    }
-                }
-                migrated += chunk.len();
-                self.append_query_rows(&txn, &chunk.iter().collect::<Vec<_>>())?;
-                if read < MIGRATION_CHUNK {
-                    break;
-                }
-            }
-            drop(table);
-            tracing::info!(rows = migrated, "Packed the DNS query log into blocks");
-        }
-        txn.delete_table(TABLE_DNS_QUERIES)?;
-        txn.commit()?;
-        Ok(has_rows)
     }
 
     /// Appends `rows` within `txn`: the newest block is extended while it fits a page, then new
@@ -603,167 +552,6 @@ impl RedbDatabase {
         }
         Ok(page)
     }
-}
-
-/// A `QueryLogEntry` as stored before `repeats` existed: one line was one query. Postcard is
-/// positional, so those rows fail to decode as the current struct and are read through this.
-#[derive(serde::Deserialize)]
-struct QueryLogEntryV1 {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: Arc<str>,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<MacAddr>,
-    answer: Option<String>,
-    protocol: TransportProtocol,
-    filter: Option<Box<FilterMatch>>,
-    coalesce_id: Option<u64>,
-}
-
-impl From<QueryLogEntryV1> for QueryLogEntry {
-    fn from(v1: QueryLogEntryV1) -> Self {
-        Self {
-            timestamp: v1.timestamp,
-            src_ip: v1.src_ip,
-            domain: v1.domain,
-            upstream_us: v1.upstream_us,
-            qtype: v1.qtype,
-            result: v1.result,
-            cached: v1.cached,
-            src_mac: v1.src_mac,
-            answer: v1.answer,
-            protocol: v1.protocol,
-            filter: v1.filter,
-            coalesce_id: v1.coalesce_id,
-            repeats: 1,
-            upstream: None,
-        }
-    }
-}
-
-/// A `QueryLogEntry` as stored before `upstream` existed (positional, like [`QueryLogEntryV1`]).
-#[derive(serde::Deserialize)]
-struct QueryLogEntryV2 {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: Arc<str>,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<MacAddr>,
-    answer: Option<String>,
-    protocol: TransportProtocol,
-    filter: Option<Box<FilterMatch>>,
-    coalesce_id: Option<u64>,
-    repeats: u32,
-}
-
-impl From<QueryLogEntryV2> for QueryLogEntry {
-    fn from(v2: QueryLogEntryV2) -> Self {
-        Self {
-            timestamp: v2.timestamp,
-            src_ip: v2.src_ip,
-            domain: v2.domain,
-            upstream_us: v2.upstream_us,
-            qtype: v2.qtype,
-            result: v2.result,
-            cached: v2.cached,
-            src_mac: v2.src_mac,
-            answer: v2.answer,
-            protocol: v2.protocol,
-            filter: v2.filter,
-            coalesce_id: v2.coalesce_id,
-            repeats: v2.repeats,
-            upstream: None,
-        }
-    }
-}
-
-/// Leading byte of a [`StoredQuery`] row. Older rows start with the generic codec version (1).
-const QUERY_ROW_COMPACT: u8 = 2;
-
-/// A one-row-per-query row in the compact format that preceded the blocks.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredQuery<'a> {
-    timestamp: u64,
-    src_ip: IpAddr,
-    domain: &'a str,
-    upstream_us: u32,
-    qtype: DnsRecordType,
-    result: QueryResult,
-    cached: bool,
-    src_mac: Option<[u8; 6]>,
-    #[serde(borrow)]
-    answer: StoredAnswer<'a>,
-    protocol: TransportProtocol,
-    filter: Option<Cow<'a, FilterMatch>>,
-    coalesce_id: Option<u64>,
-    repeats: u32,
-    upstream: Option<u32>,
-}
-
-impl StoredQuery<'_> {
-    fn into_entry(self, upstreams: &[Arc<str>]) -> QueryLogEntry {
-        QueryLogEntry {
-            timestamp: self.timestamp,
-            src_ip: self.src_ip,
-            domain: Arc::from(self.domain),
-            upstream_us: self.upstream_us,
-            qtype: self.qtype,
-            result: self.result,
-            cached: self.cached,
-            src_mac: self.src_mac.map(MacAddr),
-            answer: self.answer.to_text(),
-            protocol: self.protocol,
-            filter: self.filter.map(|filter| Box::new(filter.into_owned())),
-            coalesce_id: self.coalesce_id,
-            repeats: self.repeats,
-            upstream: self
-                .upstream
-                .and_then(|i| upstreams.get(usize::try_from(i).ok()?))
-                .cloned(),
-        }
-    }
-}
-
-/// Decodes a one-row-per-query row: compact, or the full `QueryLogEntry` (current,
-/// pre-`upstream` or pre-`repeats`).
-fn decode_query(bytes: &[u8], upstreams: &[Arc<str>]) -> Result<QueryLogEntry, DbError> {
-    if let Some((&QUERY_ROW_COMPACT, payload)) = bytes.split_first() {
-        return Ok(postcard::from_bytes::<StoredQuery<'_>>(payload)?.into_entry(upstreams));
-    }
-    decode::<QueryLogEntry>(bytes).or_else(|err| {
-        decode::<QueryLogEntryV2>(bytes)
-            .map(QueryLogEntry::from)
-            .or_else(|_| decode::<QueryLogEntryV1>(bytes).map(QueryLogEntry::from))
-            .map_err(|_| err)
-    })
-}
-
-/// A compact one-row-per-query row, as the previous release wrote it.
-#[cfg(test)]
-pub(crate) fn encode_compact_row(entry: &QueryLogEntry, upstream: Option<u32>) -> Vec<u8> {
-    let row = StoredQuery {
-        timestamp: entry.timestamp,
-        src_ip: entry.src_ip,
-        domain: &entry.domain,
-        upstream_us: entry.upstream_us,
-        qtype: entry.qtype,
-        result: entry.result,
-        cached: entry.cached,
-        src_mac: entry.src_mac.map(|mac| mac.0),
-        answer: StoredAnswer::of(entry.answer.as_deref()),
-        protocol: entry.protocol,
-        filter: entry.filter.as_deref().map(Cow::Borrowed),
-        coalesce_id: entry.coalesce_id,
-        repeats: entry.repeats,
-        upstream,
-    };
-    postcard::to_extend(&row, vec![QUERY_ROW_COMPACT]).expect("a row encodes")
 }
 
 #[cfg(test)]
