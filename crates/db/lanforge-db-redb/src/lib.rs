@@ -137,8 +137,10 @@ impl RedbDatabase {
     pub const CURRENT_SCHEMA_VERSION: u32 = 4;
     /// Read cache of the runtime database (redb's default is 1 GiB). Its file is on tmpfs, so
     /// cached pages were a second copy of RAM: at the 100k-query log cap the process held
-    /// ~40 MB of cache beside the ~33 MB file; with 4 MiB it holds ~14 MB, at the same speed.
-    pub const RUNTIME_CACHE_BYTES: usize = 4 << 20;
+    /// ~40 MB of cache beside the ~33 MB file. With the box's real log read by the `WebUI`, 4 MiB
+    /// left 14.2 MB anonymous and 1 MiB 7.5 MB: the full-log scans are bound by decoding, not
+    /// I/O (67 vs 71 ms), and the analytics page by the hourly buckets (5.9 vs 4.4 ms).
+    pub const RUNTIME_CACHE_BYTES: usize = 1 << 20;
     /// Independent schema version for volatile runtime tables.
     pub const RUNTIME_SCHEMA_VERSION: u32 = 1;
 
