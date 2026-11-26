@@ -1,7 +1,7 @@
 use super::mock_bras;
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1116,7 +1116,7 @@ async fn test_pppoe_follows_the_isp_ipv6_resolvers_from_ra() {
 }
 
 /// What the concentrator saw, plus the serve task as the supervisor's runner holds it.
-type Served = JoinHandle<(PppoeService<TestHost>, Result<(), CoreError>)>;
+type Served<H = TestHost> = JoinHandle<(PppoeService<H>, Result<(), CoreError>)>;
 
 /// Starts the service against a mock concentrator.
 fn start_with_bras(
@@ -1128,11 +1128,25 @@ fn start_with_bras(
     mpsc::Sender<ServiceCommand>,
     Served,
 ) {
+    start_on_host(ctx, cfg, bras, TestHost)
+}
+
+/// [`start_with_bras`] on another host.
+fn start_on_host<H: PppoeHost>(
+    ctx: &LanforgeContext,
+    cfg: PppoeConfig,
+    bras: MockBrasConfig,
+    host: H,
+) -> (
+    Arc<Mutex<mock_bras::Seen>>,
+    mpsc::Sender<ServiceCommand>,
+    Served<H>,
+) {
     ctx.update_pppoe_config(cfg.clone());
     let (handle_inert, transport) = PppoeTransport::inert();
     let seen = Arc::clone(&bras.seen);
     let _bras = spawn_mock_bras(handle_inert, bras);
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
+    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, host);
     let ctx_clone = ctx.clone();
     let (h, cmd_tx) = controlled_handle(ctx);
     let handle = tokio::spawn(async move {
@@ -2021,6 +2035,74 @@ async fn a_short_carrier_flap_keeps_a_live_session() {
         ctx.pppoe_status().map(|s| s.state),
         Some(PppoeSessionState::Connected)
     );
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = timeout(Duration::from_secs(2), handle).await;
+}
+
+/// [`TestHost`] with the WAN cable out until `plugged`; counts the carrier (sysfs) reads.
+#[derive(Clone, Default)]
+struct UnpluggedHost {
+    plugged: Arc<AtomicBool>,
+    carrier_reads: Arc<AtomicUsize>,
+}
+
+impl PppoeHost for UnpluggedHost {
+    fn interface(&self, name: &str) -> Option<(u32, MacAddr)> {
+        TestHost.interface(name)
+    }
+
+    fn carrier(&self, _name: &str) -> Option<bool> {
+        self.carrier_reads.fetch_add(1, Ordering::Relaxed);
+        Some(self.plugged.load(Ordering::Relaxed))
+    }
+
+    fn ppp_available(&self) -> bool {
+        true
+    }
+
+    async fn bring_up(
+        &self,
+        session: &PppoeSession,
+        lcp: &LcpNegotiated,
+        ipcp: &IpcpNegotiated,
+    ) -> Result<(String, Option<KernelSession>), PppoeError> {
+        TestHost.bring_up(session, lcp, ipcp).await
+    }
+
+    fn ra_listener(&self, _interface: &str) -> Option<Icmp6Transport> {
+        None
+    }
+}
+
+/// A router booted with the WAN cable out waits for the link without polling sysfs every second
+/// (it did, for as long as the cable stayed out), and dials as soon as the link comes up.
+#[tokio::test(start_paused = true)]
+async fn a_router_without_wan_carrier_waits_for_the_link_without_polling() {
+    let (ctx, bus) = create_test_context();
+    let mut sub = bus.subscribe_pppoe();
+    set_wan_carrier(&ctx, false, 1);
+    let cfg = PppoeConfig {
+        enabled: true,
+        wan_iface: "eth1".into(),
+        username: "client1".into(),
+        ..Default::default()
+    };
+    let host = UnpluggedHost::default();
+    let (_seen, _cmd_tx, handle) =
+        start_on_host(&ctx, cfg, MockBrasConfig::default(), host.clone());
+
+    sleep(Duration::from_secs(120)).await;
+    assert_eq!(
+        ctx.pppoe_status().map(|s| s.state),
+        Some(PppoeSessionState::WaitingForCarrier)
+    );
+    let reads = host.carrier_reads.load(Ordering::Relaxed);
+    assert!(reads <= 5, "{reads} carrier reads in 2 min without a link");
+
+    host.plugged.store(true, Ordering::Relaxed);
+    set_wan_carrier(&ctx, true, 2);
+    session_up_within(&mut sub, Duration::from_secs(5)).await;
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = timeout(Duration::from_secs(2), handle).await;
