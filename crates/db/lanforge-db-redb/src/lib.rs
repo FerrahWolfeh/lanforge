@@ -1164,6 +1164,12 @@ mod tests {
         assert_eq!(detailed_rates[0].total, 4);
         assert_eq!(detailed_rates[0].forwarded, 3);
         assert_eq!(detailed_rates[0].blocked, 1);
+        // Read from the head of the hourly record (`total` first, then `blocked`).
+        assert_eq!(
+            db.get_dns_blocked_query_rate(since_secs, bucket_base + 900)
+                .unwrap(),
+            vec![((bucket_base / 3600) * 3600, 1)]
+        );
 
         // Test Lifetime Stats
         let initial_lifetime = db.load_dns_lifetime_stats().unwrap();

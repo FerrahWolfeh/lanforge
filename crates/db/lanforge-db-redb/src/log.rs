@@ -36,6 +36,8 @@ pub struct BlockedQueryEntry {
 
 const MAX_HOURLY_CARDINALITY: usize = 2_000;
 
+/// Positional postcard record: `total` and `blocked` stay the first two fields (see
+/// [`HourlyDnsHead`]); new fields go at the end.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct HourlyDnsStats {
     total: u64,
@@ -54,6 +56,14 @@ struct HourlyDnsStats {
     other_blocked_clients: u64,
     client_domains: BTreeMap<String, u64>,
     other_client_domains: u64,
+}
+
+/// The leading counters of an [`HourlyDnsStats`] record. Postcard ignores the bytes after the
+/// last field read, so this skips the string maps that dominate the record's decode cost.
+#[derive(serde::Deserialize)]
+struct HourlyDnsHead {
+    _total: u64,
+    blocked: u64,
 }
 
 fn bump_capped(map: &mut BTreeMap<String, u64>, key: String, n: u64, other: &mut u64) {
@@ -1166,8 +1176,8 @@ impl LogStore for RedbDatabase {
             .map_err(|e| DbError::Backend(e.to_string()))?
             .map(|row| {
                 let (key, value) = row.map_err(|e| DbError::Backend(e.to_string()))?;
-                let stats: HourlyDnsStats = decode(value.value())?;
-                Ok((key.value(), stats.blocked))
+                let head: HourlyDnsHead = decode(value.value())?;
+                Ok((key.value(), head.blocked))
             })
             .collect()
     }
