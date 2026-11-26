@@ -79,6 +79,12 @@ impl<'a, S: BuildHasher + Clone> ReadinessTracker<'a, S> {
         }
     }
 
+    /// `SystemReady` has been published: nothing is left to track.
+    #[must_use]
+    pub const fn system_ready_sent(&self) -> bool {
+        self.system_ready_sent
+    }
+
     /// `READY=1` has been sent to systemd.
     #[must_use]
     pub const fn systemd_ready_sent(&self) -> bool {
@@ -247,7 +253,8 @@ where
                 info!("SIGINT received — starting graceful shutdown...");
                 break;
             }
-            _ = status_timer.tick() => {
+            // Only until `SystemReady`: past it every tick re-read all service states for nothing.
+            _ = status_timer.tick(), if !tracker.system_ready_sent() => {
                 tracker.check_pending();
             }
             // Fires at the deadline itself (at once if the bootstrap already passed it): the
