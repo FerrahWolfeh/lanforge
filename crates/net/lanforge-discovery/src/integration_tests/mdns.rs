@@ -6,7 +6,7 @@ use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
 use lanforge_dns_wire::{WireDecoder, WireEncoder};
 use lanforge_transport::{InertHandle, UdpTransport};
-use lanforge_types::device::DeviceClass;
+use lanforge_types::device::{DeviceClass, DeviceStatus};
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::{DnsClass, DnsMessage, DnsRData, DnsRecord, DnsRecordType};
 use lanforge_types::system::{ServiceId, ServiceState};
@@ -331,6 +331,64 @@ async fn new_device_is_asked_with_back_off() {
     }
     assert_eq!(gaps, vec![2, 60, 600, 3600, 3600]);
     running.stop().await;
+}
+
+/// An unnamed device that is offline is not looked at while it stays away (the prober woke every
+/// minute for it, indefinitely), and is asked as soon as it is back.
+#[tokio::test(start_paused = true)]
+async fn an_offline_device_is_asked_once_it_is_back_not_polled() {
+    use std::future::{Future, poll_fn};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ctx = context();
+    let mac = MacAddr([0x02, 0, 0, 0, 0, 0x36]);
+    let ip = Ipv4Addr::new(192, 168, 1, 36);
+    let _ = ctx.apply(DeviceUpdate::ArpSeen {
+        mac,
+        ip,
+        is_active: false,
+    });
+    assert_eq!(
+        ctx.get_device(&mac).map(|d| d.status),
+        Some(DeviceStatus::Offline)
+    );
+
+    let (handle, transport) = UdpTransport::inert();
+    let mut prober = MdnsProber::with_transport(quiet_meta(), transport);
+    let (cmd, rx) = mpsc::channel(4);
+    let h = ServiceHandle::with_command_channel(ServiceId::Mdns, ctx.clone(), rx);
+    let c = ctx.clone();
+    let mut serve = Box::pin(async move { prober.serve(&c, &h).await });
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&polls);
+    let task = tokio::spawn(poll_fn(move |cx| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        serve.as_mut().poll(cx)
+    }));
+    for _ in 0..2 {
+        let (q, _) = next_query(&handle).await;
+        assert_eq!(q[0].0, "_services._dns-sd._udp.local");
+    }
+
+    let before = polls.load(Ordering::Relaxed);
+    assert_eq!(query_within(&handle, Duration::from_hours(1)).await, None);
+    let idle = polls.load(Ordering::Relaxed) - before;
+    assert!(
+        idle <= 3,
+        "woke {idle} times in an hour for an offline device"
+    );
+
+    let _ = ctx.apply(DeviceUpdate::ArpSeen {
+        mac,
+        ip,
+        is_active: true,
+    });
+    let (q, _) = query_within(&handle, Duration::from_secs(5))
+        .await
+        .expect("asked once back");
+    assert_eq!(q, reverse_query("36.1.168.192.in-addr.arpa"));
+
+    Running { cmd, task }.stop().await;
 }
 
 /// An answer names the device its reverse name belongs to, not whoever sent it. A Bonjour Sleep

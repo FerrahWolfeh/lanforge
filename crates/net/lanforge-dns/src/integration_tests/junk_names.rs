@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn root_goes_upstream_and_a_junk_loop_is_one_counted_log_line() {
@@ -200,4 +200,44 @@ async fn no_question_is_formerr_and_a_response_is_ignored() {
         .expect("reply");
     assert_eq!(parse_response(&reply).expect("valid").header.id, 2);
     ctx.terminate();
+}
+
+/// The repeat windows are flushed only while one is open: an idle DNS service is not woken every
+/// 10 s for an empty query log (it was, around the clock).
+#[tokio::test(start_paused = true)]
+async fn an_idle_query_log_does_not_wake_the_service() {
+    use std::future::{Future, poll_fn};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ctx = init_test_context();
+    let cfg = DnsConfig {
+        enabled: true,
+        ..mock_config()
+    };
+    assert!(cfg.query_log.enabled);
+    let (_handle, mut service) = DnsService::inert(cfg, ctx.clone());
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let h = ServiceHandle::with_command_channel(ServiceId::Dns, ctx.clone(), cmd_rx);
+    let ctx_serve = ctx.clone();
+    let mut serve = Box::pin(async move { service.serve(&ctx_serve, &h).await });
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&polls);
+    let serve = tokio::spawn(poll_fn(move |cx| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        serve.as_mut().poll(cx)
+    }));
+    wait_for_service_online(&ctx, ServiceId::Dns).await;
+    sleep(Duration::from_secs(5)).await;
+
+    let before = polls.load(Ordering::Relaxed);
+    sleep(Duration::from_secs(600)).await;
+    let idle = polls.load(Ordering::Relaxed) - before;
+    assert!(idle <= 10, "woke {idle} times in 10 idle minutes");
+
+    cmd_tx.send(ServiceCommand::Stop).await.expect("alive");
+    timeout(Duration::from_secs(2), serve)
+        .await
+        .expect("serve returns on Stop")
+        .expect("join")
+        .expect("serve ok");
 }

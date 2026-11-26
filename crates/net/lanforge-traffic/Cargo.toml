@@ -9,12 +9,13 @@ authors.workspace = true
 # Lanforge
 lanforge-core = { workspace = true }
 lanforge-types = { workspace = true }
+lanforge-transport = { workspace = true }
 
 # Workspace & Async
 tokio = { workspace = true, features = ["sync", "time", "rt", "process", "fs"] }
 tracing = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+rtnetlink = { workspace = true }
+futures = { workspace = true }
 
 [features]
 default = ["inert"]

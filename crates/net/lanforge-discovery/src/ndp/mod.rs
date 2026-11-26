@@ -67,7 +67,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinSet;
-use tokio::time::{interval, sleep};
+use tokio::time::{Instant as TokioInstant, interval, sleep, sleep_until};
 use tracing::{debug, error, info, trace, warn};
 
 // ---------------------------------------------------------------------------
@@ -336,7 +336,9 @@ impl AsyncService for DiscoveryService {
         let mut current_ula: Option<Ipv6Prefix> = if_state.ula.map(Ipv6Prefix::from_addr);
 
         let mut pending_batch = Vec::with_capacity(50);
-        let mut flush_timer = interval(Duration::from_millis(self.cfg.batch_interval_ms));
+        // Armed by the first entry of a batch, so an idle LAN never wakes this loop.
+        let batch_interval = Duration::from_millis(self.cfg.batch_interval_ms);
+        let mut flush_at: Option<TokioInstant> = None;
         h.ready();
 
         loop {
@@ -395,14 +397,18 @@ impl AsyncService for DiscoveryService {
                             current_gua.as_ref(),
                             current_ula.as_ref(),
                         );
+                        if pending_batch.is_empty() {
+                            flush_at = None;
+                        } else {
+                            flush_at.get_or_insert_with(|| TokioInstant::now() + batch_interval);
+                        }
                     }
                 }
 
-                _ = flush_timer.tick() => {
-                    if !pending_batch.is_empty() {
-                        let batch = mem::replace(&mut pending_batch, Vec::with_capacity(50));
-                        self.flush_neighbor_batch(batch);
-                    }
+                () = sleep_until(flush_at.unwrap_or_else(TokioInstant::now)), if flush_at.is_some() => {
+                    flush_at = None;
+                    let batch = mem::replace(&mut pending_batch, Vec::with_capacity(50));
+                    self.flush_neighbor_batch(batch);
                 }
 
                 res = handle.next_event() => {

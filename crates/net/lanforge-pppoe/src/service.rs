@@ -31,7 +31,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::time::{Instant, interval, sleep, sleep_until};
+use tokio::time::{Instant, interval, interval_at, sleep, sleep_until};
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone)]
@@ -73,6 +73,10 @@ const PADT_RELEASE: Duration = Duration::from_secs(6);
 /// BNG) coming back. A PADI creates no session, so this is not the reconnect cycling the backoff
 /// protects the ISP from.
 const PADO_PROBE_INTERVAL: Duration = Duration::from_secs(20);
+
+/// While the WAN has no carrier, link changes wake the wait; this re-check (and reminder log)
+/// only covers a change the interfaces snapshot might not carry.
+const CARRIER_RECHECK: Duration = Duration::from_secs(30);
 
 /// Sends a probe every [`PADO_PROBE_INTERVAL`] and returns once a concentrator answers.
 async fn probe_until_pado(discovery: &PppoeDiscovery, transport: &PppoeTransport) {
@@ -613,6 +617,9 @@ impl<H: PppoeHost> PppoeService<H> {
     }
 
     async fn wait_for_carrier(&mut self) -> Result<(), PppoeError> {
+        // Subscribed before the first look, so a carrier arriving in between still wakes us.
+        let mut links = self.ctx.watch_interfaces();
+        links.borrow_and_update();
         if self.host.carrier(&self.cfg.wan_iface) == Some(true) {
             info!(
                 wan_iface = %self.cfg.wan_iface,
@@ -632,8 +639,8 @@ impl<H: PppoeHost> PppoeService<H> {
         self.settle_degraded(DegradedReason::custom("no carrier on the WAN interface"));
 
         let mut bus_rx = self.ctx.bus().subscribe_system();
-        let mut check_timer = interval(Duration::from_secs(1));
-        let mut wait_ticks = 0u64;
+        let started = Instant::now();
+        let mut recheck = interval_at(started + CARRIER_RECHECK, CARRIER_RECHECK);
 
         loop {
             if !self.ctx.is_running() {
@@ -662,26 +669,21 @@ impl<H: PppoeHost> PppoeService<H> {
                         }
                     }
                 }
-                _ = check_timer.tick() => {
-                    wait_ticks += 1;
-                    if self.host.carrier(&self.cfg.wan_iface) == Some(true) {
-                        info!(
-                            wan_iface = %self.cfg.wan_iface,
-                            waited_secs = wait_ticks,
-                            "Physical carrier detected on WAN interface (link UP), proceeding to PPPoE discovery"
-                        );
-                        // A re-plugged cable is a new situation, not one more failure.
-                        self.backoff.reset();
+                Ok(()) = links.changed() => {
+                    links.borrow_and_update();
+                    if self.carrier_back(started) {
                         return Ok(());
                     }
-
-                    if wait_ticks.is_multiple_of(15) {
-                        warn!(
-                            wan_iface = %self.cfg.wan_iface,
-                            waited_secs = wait_ticks,
-                            "Still waiting for physical carrier on WAN interface..."
-                        );
+                }
+                _ = recheck.tick() => {
+                    if self.carrier_back(started) {
+                        return Ok(());
                     }
+                    warn!(
+                        wan_iface = %self.cfg.wan_iface,
+                        waited_secs = started.elapsed().as_secs(),
+                        "Still waiting for physical carrier on WAN interface..."
+                    );
                 }
                 res = bus_rx.recv() => {
                     // A closed bus means the daemon is going away; a lagged one only missed events.
@@ -697,6 +699,21 @@ impl<H: PppoeHost> PppoeService<H> {
                 }
             }
         }
+    }
+
+    /// Whether the WAN carrier is back; a re-plugged cable resets the reconnect backoff.
+    fn carrier_back(&mut self, waiting_since: Instant) -> bool {
+        if self.host.carrier(&self.cfg.wan_iface) != Some(true) {
+            return false;
+        }
+        info!(
+            wan_iface = %self.cfg.wan_iface,
+            waited_secs = waiting_since.elapsed().as_secs(),
+            "Physical carrier detected on WAN interface (link UP), proceeding to PPPoE discovery"
+        );
+        // A re-plugged cable is a new situation, not one more failure.
+        self.backoff.reset();
+        true
     }
 
     #[allow(clippy::too_many_lines)]

@@ -36,7 +36,7 @@ impl PadtWatch<'_> {
 }
 
 /// The LCP echo timer: first tick one period from now (an immediate tick would count a missed
-/// echo before the peer could answer). `0` (echo off) still ticks every second, sending nothing.
+/// echo before the peer could answer). With `0` (echo off) the loop never polls it.
 fn echo_timer(interval_secs: u64) -> Interval {
     let period = Duration::from_secs(interval_secs.max(1));
     interval_at(Instant::now() + period, period)
@@ -138,55 +138,54 @@ pub(crate) async fn run_keepalive(
                 }
                 carrier = now;
             }
-            _ = interval_timer.tick() => {
+            // Echo off (`0`): the arm is disabled rather than ticking every second for nothing.
+            _ = interval_timer.tick(), if interval_secs > 0 => {
                 let limit = if confirming { CARRIER_RETURN_ECHOES } else { max_failures };
-                if interval_secs > 0 {
-                    echo_id = echo_id.wrapping_add(1);
-                    if let Err(e) = send_echo_request(
-                        session,
-                        echo_id,
-                        local_magic,
-                    ).await {
-                        warn!(error = %e, "Failed to send LCP Echo-Request");
-                    }
+                echo_id = echo_id.wrapping_add(1);
+                if let Err(e) = send_echo_request(
+                    session,
+                    echo_id,
+                    local_magic,
+                ).await {
+                    warn!(error = %e, "Failed to send LCP Echo-Request");
+                }
 
-                    failed_echoes += 1;
-                    // The request just sent is outstanding, not missed yet.
-                    let missed = failed_echoes - 1;
-                    if missed > 0 {
-                        warn!(
-                            missed,
-                            max = limit,
-                            "Missing LCP Echo-Reply from ISP Access Concentrator"
-                        );
-                        let _ = ctx.bus().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveWarning {
-                            consecutive_failures: missed,
-                            max_failures: limit,
-                        }));
-                    }
-                    if limit > 0 && failed_echoes > limit {
-                        warn!(
-                            missed,
-                            max = limit,
-                            "LCP keepalive failure threshold exceeded, disconnecting PPPoE session"
-                        );
-                        if let Some((arp, target_ip, sender_ip, timeout)) = prober {
-                            if let Ok(Some(reply)) = arp.probe(target_ip, sender_ip, timeout).await {
-                                info!(
-                                    target_ip = %target_ip,
-                                    rtt_ms = reply.rtt.as_secs_f64() * 1000.0,
-                                    "Terminal responded to probe: local hardware underlay is intact, failure is upstream with ISP/optical link"
-                                );
-                                return Err(PppoeError::KeepAliveTimeout);
-                            }
-                            warn!(
+                failed_echoes += 1;
+                // The request just sent is outstanding, not missed yet.
+                let missed = failed_echoes - 1;
+                if missed > 0 {
+                    warn!(
+                        missed,
+                        max = limit,
+                        "Missing LCP Echo-Reply from ISP Access Concentrator"
+                    );
+                    let _ = ctx.bus().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveWarning {
+                        consecutive_failures: missed,
+                        max_failures: limit,
+                    }));
+                }
+                if limit > 0 && failed_echoes > limit {
+                    warn!(
+                        missed,
+                        max = limit,
+                        "LCP keepalive failure threshold exceeded, disconnecting PPPoE session"
+                    );
+                    if let Some((arp, target_ip, sender_ip, timeout)) = prober {
+                        if let Ok(Some(reply)) = arp.probe(target_ip, sender_ip, timeout).await {
+                            info!(
                                 target_ip = %target_ip,
-                                "Terminal failed to respond to probe: local hardware/terminal crash or cable disconnected"
+                                rtt_ms = reply.rtt.as_secs_f64() * 1000.0,
+                                "Terminal responded to probe: local hardware underlay is intact, failure is upstream with ISP/optical link"
                             );
-                            return Err(PppoeError::TerminalUnreachable(target_ip, "wan".into()));
+                            return Err(PppoeError::KeepAliveTimeout);
                         }
-                        return Err(PppoeError::KeepAliveTimeout);
+                        warn!(
+                            target_ip = %target_ip,
+                            "Terminal failed to respond to probe: local hardware/terminal crash or cable disconnected"
+                        );
+                        return Err(PppoeError::TerminalUnreachable(target_ip, "wan".into()));
                     }
+                    return Err(PppoeError::KeepAliveTimeout);
                 }
             }
 

@@ -295,8 +295,9 @@ struct Probe {
     sent: usize,
 }
 
-/// Devices without a name, and when each is asked next. A device leaves when it gets a name or
-/// goes away.
+/// Devices without a name, and when each is asked next. A device leaves when it gets a name, goes
+/// away, or has nothing to ask (offline, no address); its next event (back online, a new
+/// address) schedules it again.
 #[derive(Default)]
 struct NameProbes {
     pending: HashMap<MacAddr, Probe>,
@@ -357,16 +358,16 @@ impl NameProbes {
                 if !dev.hostname.name.is_empty() {
                     return false;
                 }
-                // An offline device or one without an address is looked at again soon, unasked.
-                let mut wait = PROBE_BACKOFF[0];
-                if dev.status != DeviceStatus::Offline
-                    && let Some(ip) = probe_address(dev)
-                {
-                    due.push(ip);
-                    wait = PROBE_BACKOFF[probe.sent.min(PROBE_BACKOFF.len() - 1)];
-                    probe.sent += 1;
+                // Re-checking these every minute woke the loop for as long as they stayed away.
+                if dev.status == DeviceStatus::Offline {
+                    return false;
                 }
-                probe.due = now + wait;
+                let Some(ip) = probe_address(dev) else {
+                    return false;
+                };
+                due.push(ip);
+                probe.due = now + PROBE_BACKOFF[probe.sent.min(PROBE_BACKOFF.len() - 1)];
+                probe.sent += 1;
                 true
             });
         });

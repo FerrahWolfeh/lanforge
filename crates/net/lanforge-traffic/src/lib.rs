@@ -7,6 +7,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 #![allow(clippy::missing_panics_doc, clippy::missing_errors_doc)]
 
+mod cake_stats;
 pub mod collector;
 pub mod host;
 pub mod service;
@@ -14,8 +15,7 @@ pub mod sqm;
 pub mod tuning;
 
 pub use collector::{
-    collect_traffic_telemetry, get_traffic_history_snapshot, record_traffic_telemetry_tick,
-    restore_traffic_history,
+    collect_traffic_telemetry, get_traffic_history_snapshot, restore_traffic_history,
 };
 #[cfg(any(test, feature = "inert"))]
 pub use host::InertTraffic;
