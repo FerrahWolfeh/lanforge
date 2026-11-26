@@ -154,10 +154,16 @@ impl TransportSnapshot {
     /// count from zero.
     #[must_use]
     pub const fn failing_since(&self, earlier: &Self) -> bool {
-        let errors = self.errors.saturating_sub(earlier.errors);
-        let moved = self.rx_packets.saturating_sub(earlier.rx_packets)
-            + self.tx_packets.saturating_sub(earlier.tx_packets);
+        let errors = Self::window(self.errors, earlier.errors);
+        let moved = Self::window(self.rx_packets, earlier.rx_packets)
+            + Self::window(self.tx_packets, earlier.tx_packets);
         errors >= Self::FAILING_MIN_ERRORS && errors > moved
+    }
+
+    /// One counter's growth over a sampling window; a counter that went backwards belongs to a
+    /// new socket, so its whole value is the growth.
+    const fn window(now: u64, earlier: u64) -> u64 {
+        if now >= earlier { now - earlier } else { now }
     }
 
     /// Adds `other`'s counters (a service with several sockets shows their sum); the most
@@ -316,12 +322,12 @@ impl TransportMetrics {
 mod tests {
     use super::TransportSnapshot;
 
-    fn snap(rx: u64, tx: u64, errors: u64, dropped: u64) -> TransportSnapshot {
+    fn snap(rx: u64, tx: u64, errors: u64, rate_limited: u64) -> TransportSnapshot {
         TransportSnapshot {
             rx_packets: rx,
             tx_packets: tx,
             errors,
-            dropped,
+            rate_limited,
             ..TransportSnapshot::default()
         }
     }
@@ -347,5 +353,9 @@ mod tests {
     fn counters_of_new_sockets_count_from_zero() {
         // A restart registered fresh counters: the window starts over, nothing underflows.
         assert!(!snap(0, 0, 3, 0).failing_since(&snap(500, 500, 40, 0)));
+        // Rebound socket that fails at once: its 15 errors count from zero, not as `0`.
+        assert!(snap(0, 0, 15, 0).failing_since(&snap(500, 500, 40, 0)));
+        // Traffic of the new socket counts from zero too, so a busy one is not failing.
+        assert!(!snap(20, 0, 15, 0).failing_since(&snap(500, 500, 40, 0)));
     }
 }
