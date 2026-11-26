@@ -6,7 +6,6 @@ use lanforge_api::api::{
 };
 use lanforge_api::config_file::NamedUpstream;
 use lanforge_core::context::state::State;
-use lanforge_db_core::DbError;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::{
     DnsRecordType, DnsRequest, DnsResponse, UpstreamHealthSnapshot, UpstreamStatus,
@@ -221,10 +220,7 @@ impl ClientContext {
         // Every client address: rows are folded per device below, then cut to `limit`.
         let data = match storage
             .call(move |s: &lanforge_db_core::Stores| {
-                let mut data = s.log().get_dns_analytics(limit, client_clone.as_deref())?;
-                data.top_clients = s.log().get_dns_top_clients(usize::MAX)?;
-                data.top_blocked_clients = s.log().get_dns_top_blocked_clients(usize::MAX)?;
-                Ok::<_, DbError>(data)
+                s.log().get_dns_analytics(limit, client_clone.as_deref())
             })
             .await
         {

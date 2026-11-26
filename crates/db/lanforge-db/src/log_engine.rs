@@ -7,7 +7,7 @@ use lanforge_types::device::Device;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
-use lanforge_types::storage::{DnsClientActivity, DnsDomainActivity};
+use lanforge_types::storage::{DnsAnalyticsData, DnsClientActivity, DnsDomainActivity};
 use std::env;
 use std::ffi::CString;
 use std::io::Error as IoError;
@@ -199,6 +199,14 @@ impl LogStore for LogDb {
     ) -> Result<(Vec<QueryLogEntry>, usize), DbError> {
         self.inner
             .get_dns_query_history(limit, offset, client, domain, qtype, result)
+    }
+
+    fn get_dns_analytics(
+        &self,
+        limit: usize,
+        client: Option<&str>,
+    ) -> Result<DnsAnalyticsData, DbError> {
+        self.inner.get_dns_analytics(limit, client)
     }
 
     fn get_dns_top_domains(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {

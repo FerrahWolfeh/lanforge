@@ -585,7 +585,8 @@ pub trait LogStore: Send + Sync {
         Ok(())
     }
 
-    /// Aggregates and returns consolidated DNS analytics snapshot.
+    /// Aggregates and returns consolidated DNS analytics snapshot. `limit` cuts the domain lists;
+    /// the client lists come back whole, for the caller to fold per device before cutting.
     fn get_dns_analytics(
         &self,
         limit: usize,
@@ -606,10 +607,12 @@ pub trait LogStore: Send + Sync {
         let detailed_rates = self
             .get_dns_query_rate_detailed(since_secs, now_secs, 900)
             .unwrap_or_default();
-        let top_clients = self.get_dns_top_clients(limit).unwrap_or_default();
+        let top_clients = self.get_dns_top_clients(usize::MAX).unwrap_or_default();
         let protocol_stats = self.get_dns_protocol_stats().unwrap_or_default();
         let top_blocked_domains = self.get_dns_top_blocked_domains(limit).unwrap_or_default();
-        let top_blocked_clients = self.get_dns_top_blocked_clients(limit).unwrap_or_default();
+        let top_blocked_clients = self
+            .get_dns_top_blocked_clients(usize::MAX)
+            .unwrap_or_default();
         let blocked_query_rate = self
             .get_dns_blocked_query_rate(since_secs, now_secs)
             .unwrap_or_default();

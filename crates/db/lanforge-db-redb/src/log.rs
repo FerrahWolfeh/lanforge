@@ -13,7 +13,9 @@ use lanforge_types::network::dns::{
     DnsLifetimeStats, DnsRecordType, FilterMatch, TransportProtocol,
 };
 use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
-use lanforge_types::storage::{DnsClientActivity, DnsDomainActivity, DnsDomainClientCount};
+use lanforge_types::storage::{
+    DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, DnsDomainClientCount,
+};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
@@ -186,6 +188,80 @@ fn load_recent_hourly_stats(db: &RedbDatabase) -> Result<Vec<HourlyDnsStats>, Db
             decode(value.value())
         })
         .collect()
+}
+
+fn ranked(counts: BTreeMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
+    let mut rows: Vec<_> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows.truncate(limit);
+    rows
+}
+
+/// The `limit` biggest keys of one per-bucket map, summed over the buckets.
+fn top_by(
+    buckets: &[HourlyDnsStats],
+    limit: usize,
+    pick: fn(&HourlyDnsStats) -> &BTreeMap<String, u64>,
+) -> Vec<(String, u64)> {
+    let mut counts = BTreeMap::<String, u64>::new();
+    for bucket in buckets {
+        for (key, count) in pick(bucket) {
+            *counts.entry(key.clone()).or_default() += count;
+        }
+    }
+    ranked(counts, limit)
+}
+
+fn top_domains_of_ip(buckets: &[HourlyDnsStats], ip: IpAddr, limit: usize) -> Vec<(String, u64)> {
+    let prefix = format!("{ip}|");
+    let mut counts = BTreeMap::<String, u64>::new();
+    for bucket in buckets {
+        for (key, count) in &bucket.client_domains {
+            if let Some(domain) = key.strip_prefix(&prefix) {
+                *counts.entry(domain.to_string()).or_default() += count;
+            }
+        }
+    }
+    ranked(counts, limit)
+}
+
+fn top_clients_of(buckets: &[HourlyDnsStats], limit: usize) -> Vec<(String, u64, u64)> {
+    let mut counts = BTreeMap::<String, (u64, u64)>::new();
+    for bucket in buckets {
+        for (client, count) in &bucket.clients {
+            counts.entry(client.clone()).or_default().0 += count;
+        }
+        for (client, count) in &bucket.blocked_clients {
+            counts.entry(client.clone()).or_default().1 += count;
+        }
+    }
+    let mut rows: Vec<_> = counts
+        .into_iter()
+        .map(|(client, (total, blocked))| (client, total, blocked))
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows.truncate(limit);
+    rows
+}
+
+fn query_types_of(buckets: &[HourlyDnsStats]) -> Vec<(u16, u64)> {
+    let mut counts = BTreeMap::<u16, u64>::new();
+    for bucket in buckets {
+        for (qtype, count) in &bucket.qtypes {
+            *counts.entry(*qtype).or_default() += count;
+        }
+    }
+    counts.into_iter().collect()
+}
+
+fn protocols_of(buckets: &[HourlyDnsStats]) -> Vec<(String, u64)> {
+    let mut counts = BTreeMap::<String, u64>::new();
+    for bucket in buckets {
+        for (protocol, count) in &bucket.protocols {
+            *counts.entry(protocol.clone()).or_default() += count;
+        }
+    }
+    counts.into_iter().collect()
 }
 
 fn query_matches(
@@ -860,36 +936,9 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_top_domains(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_DNS_STATS_HOURLY) {
-            Ok(table) => table,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(error) => return Err(DbError::Backend(error.to_string())),
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let start = (now / 3600).saturating_sub(167) * 3600;
-        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-        for row in table
-            .range(start..)
-            .map_err(|e| DbError::Backend(e.to_string()))?
-            .take(168)
-        {
-            let (_, value) = row.map_err(|e| DbError::Backend(e.to_string()))?;
-            let stats: HourlyDnsStats = decode(value.value())?;
-            for (domain, count) in stats.domains {
-                *counts.entry(domain).or_default() += count;
-            }
-        }
-        let mut rows: Vec<_> = counts.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        rows.truncate(limit);
-        Ok(rows)
+        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
+            &b.domains
+        }))
     }
 
     fn get_dns_top_domains_for_client(
@@ -898,19 +947,11 @@ impl LogStore for RedbDatabase {
         limit: usize,
     ) -> Result<Vec<(String, u64)>, DbError> {
         if let Ok(ip) = client.parse::<IpAddr>() {
-            let prefix = format!("{ip}|");
-            let mut counts = BTreeMap::<String, u64>::new();
-            for bucket in load_recent_hourly_stats(self)? {
-                for (key, count) in bucket.client_domains {
-                    if let Some(domain) = key.strip_prefix(&prefix) {
-                        *counts.entry(domain.to_string()).or_default() += count;
-                    }
-                }
-            }
-            let mut rows: Vec<_> = counts.into_iter().collect();
-            rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            rows.truncate(limit);
-            return Ok(rows);
+            return Ok(top_domains_of_ip(
+                &load_recent_hourly_stats(self)?,
+                ip,
+                limit,
+            ));
         }
         let read_txn = self
             .db
@@ -954,13 +995,7 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_query_types(&self) -> Result<Vec<(u16, u64)>, DbError> {
-        let mut counts = BTreeMap::<u16, u64>::new();
-        for bucket in load_recent_hourly_stats(self)? {
-            for (qtype, count) in bucket.qtypes {
-                *counts.entry(qtype).or_default() += count;
-            }
-        }
-        Ok(counts.into_iter().collect())
+        Ok(query_types_of(&load_recent_hourly_stats(self)?))
     }
 
     fn get_dns_query_rate_detailed(
@@ -1058,58 +1093,58 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_top_clients(&self, limit: usize) -> Result<Vec<(String, u64, u64)>, DbError> {
-        let mut counts = BTreeMap::<String, (u64, u64)>::new();
-        for bucket in load_recent_hourly_stats(self)? {
-            for (client, count) in bucket.clients {
-                counts.entry(client).or_default().0 += count;
-            }
-            for (client, count) in bucket.blocked_clients {
-                counts.entry(client).or_default().1 += count;
-            }
-        }
-        let mut rows: Vec<_> = counts
-            .into_iter()
-            .map(|(client, (total, blocked))| (client, total, blocked))
-            .collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        rows.truncate(limit);
-        Ok(rows)
+        Ok(top_clients_of(&load_recent_hourly_stats(self)?, limit))
     }
 
     fn get_dns_protocol_stats(&self) -> Result<Vec<(String, u64)>, DbError> {
-        let mut counts = BTreeMap::<String, u64>::new();
-        for bucket in load_recent_hourly_stats(self)? {
-            for (protocol, count) in bucket.protocols {
-                *counts.entry(protocol).or_default() += count;
-            }
-        }
-        Ok(counts.into_iter().collect())
+        Ok(protocols_of(&load_recent_hourly_stats(self)?))
     }
 
     fn get_dns_top_blocked_domains(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        let mut counts = BTreeMap::<String, u64>::new();
-        for bucket in load_recent_hourly_stats(self)? {
-            for (domain, count) in bucket.blocked_domains {
-                *counts.entry(domain).or_default() += count;
-            }
-        }
-        let mut rows: Vec<_> = counts.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        rows.truncate(limit);
-        Ok(rows)
+        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
+            &b.blocked_domains
+        }))
     }
 
     fn get_dns_top_blocked_clients(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        let mut counts = BTreeMap::<String, u64>::new();
-        for bucket in load_recent_hourly_stats(self)? {
-            for (client, count) in bucket.blocked_clients {
-                *counts.entry(client).or_default() += count;
-            }
-        }
-        let mut rows: Vec<_> = counts.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        rows.truncate(limit);
-        Ok(rows)
+        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
+            &b.blocked_clients
+        }))
+    }
+
+    /// One read of the hourly buckets for every list of the analytics page; the default would
+    /// decode the whole week once per list.
+    fn get_dns_analytics(
+        &self,
+        limit: usize,
+        client: Option<&str>,
+    ) -> Result<DnsAnalyticsData, DbError> {
+        let buckets = load_recent_hourly_stats(self)?;
+        let top_domains = match client {
+            Some(c) => self
+                .get_dns_top_domains_for_client(c, limit)
+                .unwrap_or_default(),
+            None => top_by(&buckets, limit, |b| &b.domains),
+        };
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let since_secs = now_secs.saturating_sub(86400);
+        Ok(DnsAnalyticsData {
+            top_domains,
+            query_types: query_types_of(&buckets),
+            detailed_rates: self
+                .get_dns_query_rate_detailed(since_secs, now_secs, 900)
+                .unwrap_or_default(),
+            top_clients: top_clients_of(&buckets, usize::MAX),
+            protocol_stats: protocols_of(&buckets),
+            top_blocked_domains: top_by(&buckets, limit, |b| &b.blocked_domains),
+            top_blocked_clients: top_by(&buckets, usize::MAX, |b| &b.blocked_clients),
+            blocked_query_rate: self
+                .get_dns_blocked_query_rate(since_secs, now_secs)
+                .unwrap_or_default(),
+        })
     }
 
     fn get_dns_blocked_query_rate(

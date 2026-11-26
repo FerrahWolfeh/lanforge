@@ -1141,6 +1141,15 @@ mod tests {
         assert_eq!(top_clients.len(), 1);
         // Counts are queries, not lines: the folded line weighs 3.
         assert_eq!(top_clients[0], ("192.168.1.50".to_string(), 4, 1));
+        // The one-read analytics page agrees with the single lists; client lists come back whole.
+        let analytics = db.get_dns_analytics(1, None).unwrap();
+        assert_eq!(analytics.top_domains, db.get_dns_top_domains(1).unwrap());
+        assert_eq!(analytics.top_blocked_domains.len(), 1);
+        assert_eq!(analytics.top_clients, top_clients);
+        assert_eq!(
+            analytics.top_blocked_clients,
+            db.get_dns_top_blocked_clients(usize::MAX).unwrap()
+        );
         assert_eq!(
             db.get_dns_top_domains_for_client("192.168.1.50", 5)
                 .unwrap(),
