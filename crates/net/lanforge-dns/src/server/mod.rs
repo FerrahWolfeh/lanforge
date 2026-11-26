@@ -19,6 +19,7 @@ use lanforge_types::network::dns::{
     DnsRecordType, FilterMatch, QueryLogEntry, QueryResult, TransportProtocol,
 };
 use std::collections::HashMap;
+use std::future;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -208,12 +209,23 @@ impl DnsContext {
         }
     }
 
-    /// Writes the folded-repeat lines whose window ended by `now` (see [`QueryRing::admit`]).
-    pub fn flush_log_repeats(&self, now: u64) {
-        if let Some(log) = &self.query_log {
-            for entry in log.flush_repeats(now) {
-                self.emit_log(log, entry);
-            }
+    /// Writes the folded-repeat lines whose window ended by `now` (see [`QueryRing::admit`]);
+    /// returns whether windows are still open.
+    pub fn flush_log_repeats(&self, now: u64) -> bool {
+        let Some(log) = &self.query_log else {
+            return false;
+        };
+        for entry in log.flush_repeats(now) {
+            self.emit_log(log, entry);
+        }
+        log.repeats_open()
+    }
+
+    /// Resolves once a repeat window opens in the query log; never without a query log.
+    pub async fn log_repeats_opened(&self) {
+        match &self.query_log {
+            Some(log) => log.repeats_opened().await,
+            None => future::pending().await,
         }
     }
 

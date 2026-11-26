@@ -472,9 +472,11 @@ impl AsyncService for DnsService {
         name_lookup.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         name_lookup.reset_after(NAME_RETRY);
 
-        // Closes the query log's repeat windows (see `QueryRing::admit`).
+        // Closes the query log's repeat windows (see `QueryRing::admit`). Armed while a window is
+        // open: with no queries the loop is never woken for it.
         let mut repeat_tick = time::interval(LOG_REPEAT_TICK);
         repeat_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut repeats_open = false;
 
         // What the service reports: a listener that never opened outranks the upstream state,
         // which the WAN flips; the WAN coming back never clears a listener fault.
@@ -500,8 +502,12 @@ impl AsyncService for DnsService {
                 break;
             }
             tokio::select! {
-                _ = repeat_tick.tick(), if dns_ctx.query_log.is_some() => {
-                    dns_ctx.flush_log_repeats(unix_now_secs());
+                () = dns_ctx.log_repeats_opened(), if !repeats_open => {
+                    repeats_open = true;
+                    repeat_tick.reset();
+                }
+                _ = repeat_tick.tick(), if repeats_open => {
+                    repeats_open = dns_ctx.flush_log_repeats(unix_now_secs());
                 }
                 _ = name_lookup.tick() => {
                     if !resync_upstreams(ctx, &dns_ctx, false).await {

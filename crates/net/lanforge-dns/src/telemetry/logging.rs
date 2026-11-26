@@ -3,6 +3,7 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 /// How long a burst of identical queries is folded before its line is written.
 pub const REPEAT_WINDOW_SECS: u64 = 60;
@@ -20,6 +21,8 @@ pub struct QueryRing {
     capacity: usize,
     entries: Mutex<VecDeque<QueryLogEntry>>,
     groups: Mutex<HashMap<RepeatKey, RepeatGroup>>,
+    /// Signalled when the first group opens, so the window flush only runs while one is open.
+    opened: Notify,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -54,6 +57,7 @@ impl QueryRing {
             capacity,
             entries: Mutex::new(VecDeque::with_capacity(capacity)),
             groups: Mutex::new(HashMap::new()),
+            opened: Notify::new(),
         }
     }
 
@@ -75,6 +79,10 @@ impl QueryRing {
             return None;
         }
         if groups.len() < MAX_REPEAT_GROUPS {
+            if groups.is_empty() {
+                // A stored permit: a flush loop not waiting yet still sees it.
+                self.opened.notify_one();
+            }
             groups.insert(
                 key,
                 RepeatGroup {
@@ -105,6 +113,17 @@ impl QueryRing {
             }
         });
         out
+    }
+
+    /// Whether any repeat window is open (the flush has work ahead).
+    #[must_use]
+    pub fn repeats_open(&self) -> bool {
+        !self.groups.lock().is_empty()
+    }
+
+    /// Resolves once a repeat window opens in an empty ring.
+    pub async fn repeats_opened(&self) {
+        self.opened.notified().await;
     }
 
     /// Every folded line still open, for a stop: no count is lost.
@@ -143,6 +162,8 @@ impl QueryRing {
 mod tests {
     use super::*;
     use lanforge_types::network::dns::TransportProtocol;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     fn query(ts: u64, domain: &str, result: QueryResult) -> QueryLogEntry {
         QueryLogEntry {
@@ -161,6 +182,36 @@ mod tests {
             repeats: 0,
             upstream: None,
         }
+    }
+
+    /// The service flushes only while a window is open: the first window of an empty ring must
+    /// signal it (even before it waits), and a ring whose windows went quiet reports closed.
+    #[tokio::test]
+    async fn the_first_window_signals_the_flush_until_the_ring_goes_quiet() {
+        async fn opened(ring: &QueryRing) -> bool {
+            timeout(Duration::ZERO, ring.repeats_opened()).await.is_ok()
+        }
+        let ring = QueryRing::new(16);
+        assert!(!ring.repeats_open());
+        assert!(
+            ring.admit(query(1000, "a.example", QueryResult::Forwarded))
+                .is_some()
+        );
+        assert!(opened(&ring).await, "first window signalled");
+        assert!(
+            ring.admit(query(1001, "b.example", QueryResult::Forwarded))
+                .is_some()
+        );
+        assert!(!opened(&ring).await, "only the first window signals");
+        assert!(ring.repeats_open());
+
+        assert!(ring.flush_repeats(1061).is_empty());
+        assert!(!ring.repeats_open(), "quiet windows close");
+        assert!(
+            ring.admit(query(1100, "a.example", QueryResult::Forwarded))
+                .is_some()
+        );
+        assert!(opened(&ring).await, "signalled again once empty");
     }
 
     #[test]
