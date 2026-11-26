@@ -45,6 +45,7 @@ import type {
 	LeaseTarget,
 	LoginRequest,
 	LoginResponse,
+	MemoryResponse,
 	ReverseResolverEntry,
 	RewriteRule,
 	DnsRecordType,
@@ -400,6 +401,7 @@ export const validateToken = (token: string) =>
 // ---------------------------------------------------------------------------
 
 export const status = () => get<StatusResponse>('/status');
+export const memory = () => get<MemoryResponse>('/memory');
 export const scan = async (): Promise<void> => {
 	try {
 		await post<void>('/scan');
