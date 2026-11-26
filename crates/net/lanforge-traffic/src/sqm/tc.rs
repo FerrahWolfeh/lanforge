@@ -39,7 +39,7 @@ pub async fn apply_sqm(
         wan = %wan_iface,
         download_mbps = cfg.download_mbps,
         upload_mbps = cfg.upload_mbps,
-        framing = ?framing,
+        overhead = ?framing.overhead(cfg.overhead),
         "Applying SQM (CAKE) traffic shaper"
     );
 

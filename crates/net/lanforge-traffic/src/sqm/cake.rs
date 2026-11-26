@@ -30,6 +30,16 @@ impl WanFraming {
             Self::Ethernet
         }
     }
+
+    /// The overhead profile CAKE gets on this link: `configured`, with `Auto` resolved.
+    #[must_use]
+    pub const fn overhead(self, configured: SqmOverhead) -> SqmOverhead {
+        match (configured, self) {
+            (SqmOverhead::Auto, Self::Pppoe) => SqmOverhead::Pppoe,
+            (SqmOverhead::Auto, Self::Ethernet) => SqmOverhead::Ethernet,
+            (other, _) => other,
+        }
+    }
 }
 
 /// Generates arguments for the CAKE qdisc.
@@ -74,18 +84,9 @@ pub fn build_cake_args(
         args.push(format!("{rtt}ms"));
     }
 
-    // Overhead compensation
-    let effective_overhead = match cfg.overhead {
-        SqmOverhead::Auto => match framing {
-            WanFraming::Pppoe => SqmOverhead::Pppoe,
-            WanFraming::Ethernet => SqmOverhead::Ethernet,
-        },
-        other => other,
-    };
-
     // tc's `overhead N` sets the value and keywords such as `ethernet` add to it: the old
     // `overhead 34 ethernet` became 72 on the owner's box. Spell the totals out instead.
-    match effective_overhead {
+    match framing.overhead(cfg.overhead) {
         // CAKE on the PPP link sees bare IP packets: Ethernet on the wire (preamble 8 + header
         // 14 + FCS 4 + inter-frame gap 12 = 38) plus PPPoE 6 + PPP protocol 2.
         SqmOverhead::Pppoe => {
