@@ -1,38 +1,7 @@
-use std::path::Path;
-use std::sync::OnceLock;
-use tokio::process::Command;
+use futures::TryStreamExt;
+use rtnetlink::{LinkIfb, LinkUnspec};
+use std::io::ErrorKind;
 use tracing::{debug, warn};
-
-/// Resolves the absolute path to the `ip` binary.
-fn resolve_ip_binary() -> &'static str {
-    static IP_PATH: OnceLock<&'static str> = OnceLock::new();
-    IP_PATH.get_or_init(|| {
-        for candidate in ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"] {
-            if Path::new(candidate).exists() {
-                return candidate;
-            }
-        }
-        "ip"
-    })
-}
-
-/// Resolves the absolute path to the `modprobe` binary.
-fn resolve_modprobe_binary() -> &'static str {
-    static MODPROBE_PATH: OnceLock<&'static str> = OnceLock::new();
-    MODPROBE_PATH.get_or_init(|| {
-        for candidate in [
-            "/usr/sbin/modprobe",
-            "/sbin/modprobe",
-            "/usr/bin/modprobe",
-            "/bin/modprobe",
-        ] {
-            if Path::new(candidate).exists() {
-                return candidate;
-            }
-        }
-        "modprobe"
-    })
-}
 
 /// Derives a clean, standard Linux IFB device name (max 15 characters).
 #[must_use]
@@ -49,79 +18,56 @@ pub fn resolve_ifb_name(iface: &str, configured: &str) -> String {
     candidate
 }
 
-/// Prepares and activates an IFB interface for ingress queue redirection.
+/// Creates `ifb_name` if missing and brings it up; returns its interface index.
 ///
-/// Returns `true` once the device is up; failures are logged here.
-pub async fn setup_ifb(ifb_name: &str) -> bool {
-    let modprobe_bin = resolve_modprobe_binary();
-    let ip_bin = resolve_ip_binary();
-
-    // 1. Ensure kernel module is loaded
-    let _ = Command::new(modprobe_bin)
-        .args(["ifb", "numifbs=0"])
-        .output()
-        .await;
-
-    // 2. Create the virtual IFB link (idempotent; ignores EEXIST)
-    let add_res = Command::new(ip_bin)
-        .args(["link", "add", "name", ifb_name, "type", "ifb"])
-        .output()
-        .await;
-
-    if let Ok(out) = add_res
-        && !out.status.success()
+/// Creating the link autoloads the `ifb` module (systemd's `modprobe.d` sets `numifbs=0`, so no
+/// stray `ifb0`/`ifb1` appear); failures are logged here.
+pub async fn setup_ifb(rt: &rtnetlink::Handle, ifb_name: &str) -> Option<u32> {
+    if let Err(e) = rt
+        .link()
+        .add(LinkIfb::new(ifb_name).build())
+        .execute()
+        .await
+        && !matches!(&e, rtnetlink::Error::NetlinkError(m) if m.to_io().kind() == ErrorKind::AlreadyExists)
     {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if !stderr.contains("File exists") {
-            warn!(
-                ifb = %ifb_name,
-                stderr = %stderr.trim(),
-                "Failed to create virtual IFB link (ensure 'ifb' kernel module is loaded: 'sudo modprobe ifb')"
-            );
-        }
+        warn!(ifb = %ifb_name, error = %e, "Failed to create the IFB device");
+        return None;
     }
+    let index = link_index(rt, ifb_name).await?;
+    if let Err(e) = rt
+        .link()
+        .set(LinkUnspec::new_with_index(index).up().build())
+        .execute()
+        .await
+    {
+        warn!(ifb = %ifb_name, error = %e, "Failed to bring the IFB device up");
+        return None;
+    }
+    debug!(ifb = %ifb_name, "IFB device is up");
+    Some(index)
+}
 
-    // 3. Bring IFB interface UP
-    let up_res = Command::new(ip_bin)
-        .args(["link", "set", "dev", ifb_name, "up"])
-        .output()
-        .await;
-
-    match up_res {
-        Ok(out) if out.status.success() => {
-            debug!(ifb = %ifb_name, "IFB device is UP");
-            true
-        }
-        Ok(out) => {
-            warn!(
-                ifb = %ifb_name,
-                stderr = %String::from_utf8_lossy(&out.stderr).trim(),
-                "Failed to bring IFB device UP"
-            );
-            false
-        }
-        Err(e) => {
-            warn!(ifb = %ifb_name, error = %e, "Could not execute ip command to raise IFB");
-            false
-        }
+/// Deletes `ifb_name` (its qdisc goes with it); a missing device is fine.
+pub async fn teardown_ifb(rt: &rtnetlink::Handle, ifb_name: &str) {
+    let Some(index) = link_index(rt, ifb_name).await else {
+        return;
+    };
+    match rt.link().del(index).execute().await {
+        Ok(()) => debug!(ifb = %ifb_name, "Removed IFB device"),
+        Err(e) => debug!(ifb = %ifb_name, error = %e, "Could not remove IFB device"),
     }
 }
 
-/// Tears down and deletes an IFB interface.
-pub async fn teardown_ifb(ifb_name: &str) {
-    let ip_bin = resolve_ip_binary();
-
-    let _ = Command::new(ip_bin)
-        .args(["link", "set", "dev", ifb_name, "down"])
-        .output()
-        .await;
-
-    let _ = Command::new(ip_bin)
-        .args(["link", "del", "dev", ifb_name])
-        .output()
-        .await;
-
-    debug!(ifb = %ifb_name, "Removed IFB device");
+/// The interface index of `name`, if the link exists.
+pub(crate) async fn link_index(rt: &rtnetlink::Handle, name: &str) -> Option<u32> {
+    let links = rt.link().get().match_name(name.to_string()).execute();
+    match Box::pin(links).try_next().await {
+        Ok(link) => link.map(|l| l.header.index),
+        Err(e) => {
+            debug!(dev = %name, error = %e, "Link lookup failed");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

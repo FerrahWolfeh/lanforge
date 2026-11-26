@@ -5,14 +5,15 @@
 //! `TCA_OPTIONS` blob, raw `TCA_STATS_APP` bytes). The attribute numbers below are the kernel's
 //! `TCA_CAKE_*` from `include/uapi/linux/pkt_sched.h`.
 
+use crate::sqm::cake::{
+    CAKE_DIFFSERV_BESTEFFORT, CAKE_DIFFSERV_DIFFSERV3, CAKE_DIFFSERV_DIFFSERV4,
+    TCA_CAKE_BASE_RATE64, TCA_CAKE_DIFFSERV_MODE,
+};
 use lanforge_types::network::traffic::{CakeQdiscStats, CakeTinStats};
 use rtnetlink::packet_core::{DefaultNla, Nla, NlaBuffer, NlasIterator};
 use rtnetlink::packet_route::tc::{TcAttribute, TcMessage, TcOption, TcStats2, TcXstats};
 
 const KIND: &str = "cake";
-
-const TCA_CAKE_BASE_RATE64: u16 = 2;
-const TCA_CAKE_DIFFSERV_MODE: u16 = 3;
 
 /// `TCA_STATS2` member carrying the 64-bit packet count once it overflows `u32`.
 const TCA_STATS_PKT64: u16 = 8;
@@ -36,10 +37,6 @@ const TCA_CAKE_TIN_STATS_BASE_DELAY_US: u16 = 20;
 const TCA_CAKE_TIN_STATS_SPARSE_FLOWS: u16 = 21;
 const TCA_CAKE_TIN_STATS_BULK_FLOWS: u16 = 22;
 const TCA_CAKE_TIN_STATS_UNRESPONSIVE_FLOWS: u16 = 23;
-
-const CAKE_DIFFSERV_DIFFSERV3: u32 = 0;
-const CAKE_DIFFSERV_DIFFSERV4: u32 = 1;
-const CAKE_DIFFSERV_BESTEFFORT: u32 = 3;
 
 /// The statistics of a CAKE qdisc message, `dev` left empty for the caller; `None` for any
 /// other qdisc kind.

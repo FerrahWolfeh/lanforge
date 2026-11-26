@@ -39,7 +39,7 @@ pub struct TrafficService<H: TrafficHost = KernelTraffic> {
     wan_framing: WanFraming,
     tuned_interfaces: Vec<String>,
     effective_cpu_mask: String,
-    /// NIC tuning, `tc` queues and counters: the kernel, or nothing in rootless tests.
+    /// NIC tuning, SQM queues and counters: the kernel, or nothing in rootless tests.
     host: H,
 }
 

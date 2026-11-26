@@ -1,4 +1,4 @@
-//! What the traffic service does to the machine: NIC tuning, `tc` SQM queues, counters.
+//! What the traffic service does to the machine: NIC tuning, SQM queues, counters.
 //!
 //! Injected like a transport: [`KernelTraffic`] in production, [`InertTraffic`] in rootless
 //! tests. The service itself holds no simulation branches.
@@ -40,14 +40,14 @@ pub trait TrafficHost: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = TrafficTelemetryResponse> + Send;
 }
 
-/// The real host: sysfs, ethtool and `tc`; counters over rtnetlink.
+/// The real host: sysfs and ethtool; SQM queues and counters over rtnetlink.
 #[derive(Debug, Clone)]
 pub struct KernelTraffic {
     rt: rtnetlink::Handle,
 }
 
 impl KernelTraffic {
-    /// A host reading qdisc counters through `rt`.
+    /// A host managing qdiscs through `rt`.
     #[must_use]
     pub const fn new(rt: rtnetlink::Handle) -> Self {
         Self { rt }
@@ -60,11 +60,11 @@ impl TrafficHost for KernelTraffic {
     }
 
     async fn apply_sqm(&self, wan: &str, cfg: &SqmConfig, framing: WanFraming) -> Option<String> {
-        apply_sqm(wan, cfg, framing).await
+        apply_sqm(&self.rt, wan, cfg, framing).await
     }
 
     async fn clear_sqm(&self, wan: &str, ingress_device: &str) {
-        clear_sqm(wan, ingress_device).await;
+        clear_sqm(&self.rt, wan, ingress_device).await;
     }
 
     async fn telemetry(&self, wan: Option<&str>, ifb: Option<&str>) -> TrafficTelemetryResponse {
