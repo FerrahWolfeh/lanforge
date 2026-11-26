@@ -10,9 +10,9 @@ use lanforge_api::api::{
     DhcpPoolsResponse, DhcpReconcileResponse, DnsAdblockGroupsResponse, DnsAdblockRulesResponse,
     DnsAllowlistResponse, DnsAnalyticsResponse, DnsCacheResponse, DnsCacheStatsExtResponse,
     DnsQueryLogResponse, DnsQueryResponse, DnsReverseResolversResponse, DnsRewritesResponse,
-    DnsUpstreamsResponse, HostConfigEntry, HostsResponse, LeasesResponse, ServiceBannersResponse,
-    ServiceStopImpactResponse, SetLogLevelRequest, SetupPayload, SetupResponse,
-    SetupStatusResponse, SimpleSuccess, StatusResponse, SystemConfigExport,
+    DnsUpstreamsResponse, HostConfigEntry, HostsResponse, LeasesResponse, MemoryResponse,
+    ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest, SetupPayload,
+    SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse, SystemConfigExport,
     SystemConfigImportResponse, UserListResponse, UserResponse, WhoisResponse,
 };
 use lanforge_api::rpc::LanforgeRpcClient;
@@ -566,6 +566,15 @@ impl LanforgeClient {
             .await
             .map(|s| *s)
             .map_err(|e| eyre!("{e}"))
+    }
+
+    pub async fn memory(&self) -> Result<Box<MemoryResponse>> {
+        #[cfg(feature = "remote")]
+        if self.remote.is_some() {
+            return Ok(Box::new(self.http_get("/memory").await?));
+        }
+        let mut rpc = self.connect_rpc().await?;
+        rpc.memory().await.map_err(|e| eyre!("{e}"))
     }
 
     pub async fn service_banners(&self) -> Result<ServiceBannersResponse> {

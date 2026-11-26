@@ -125,21 +125,3 @@ impl LoginArgs {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_login_args_default() {
-        let args = LoginArgs::default();
-        assert!(args.url.is_none());
-        assert!(args.token.is_none());
-    }
-
-    #[test]
-    fn test_url_normalization() {
-        let url = "https://192.168.1.1:8088/".trim().trim_end_matches('/');
-        assert_eq!(url, "https://192.168.1.1:8088");
-    }
-}

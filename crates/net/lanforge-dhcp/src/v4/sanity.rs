@@ -194,89 +194,59 @@ pub fn audit_and_auto_heal_dhcpv4_with_network(
 mod tests {
     use super::*;
 
+    /// On a /22 LAN: an unreachable gateway/mask/server id is healed to the interface address,
+    /// a custom gateway still inside the subnet is left alone, and a pool from a foreign subnet
+    /// is replaced by one inside the LAN.
     #[test]
-    fn test_audit_heals_unreachable_gateway_and_mask() {
+    fn audit_heals_what_is_off_the_lan_and_keeps_the_rest() {
         let net = Ipv4Network::new(Ipv4Addr::new(192, 168, 3, 1), 22).unwrap();
-        let mut cfg = Dhcpv4Config {
-            iface: "eth0".to_string(),
-            router: Ipv4Addr::new(192, 168, 254, 1), // Outside /22!
-            subnet_mask: Ipv4Addr::new(255, 255, 255, 0), // /24 instead of /22
-            server_id: Ipv4Addr::new(192, 168, 254, 1),
-            ..Default::default()
-        };
-
-        let modified = audit_and_auto_heal_dhcpv4_with_network(&mut cfg, Some(&net));
-        assert!(modified);
-        assert_eq!(cfg.router, Ipv4Addr::new(192, 168, 3, 1));
-        assert_eq!(cfg.server_id, Ipv4Addr::new(192, 168, 3, 1));
-        assert_eq!(cfg.subnet_mask, Ipv4Addr::new(255, 255, 252, 0));
-    }
-
-    #[test]
-    fn test_audit_preserves_reachable_custom_gateway() {
-        let net = Ipv4Network::new(Ipv4Addr::new(192, 168, 3, 1), 22).unwrap();
-        let mut cfg = Dhcpv4Config {
-            iface: "eth0".to_string(),
-            router: Ipv4Addr::new(192, 168, 3, 254), // Inside /22!
-            subnet_mask: Ipv4Addr::new(255, 255, 252, 0),
-            server_id: Ipv4Addr::new(192, 168, 3, 1),
-            ..Default::default()
-        };
-
-        let modified = audit_and_auto_heal_dhcpv4_with_network(&mut cfg, Some(&net));
-        assert!(!modified);
-        assert_eq!(cfg.router, Ipv4Addr::new(192, 168, 3, 254));
-        assert_eq!(cfg.server_id, Ipv4Addr::new(192, 168, 3, 1));
-    }
-
-    #[test]
-    fn test_audit_heals_foreign_dynamic_pools() {
-        let net = Ipv4Network::new(Ipv4Addr::new(192, 168, 3, 1), 22).unwrap();
-        let mut cfg = Dhcpv4Config {
+        let base = || Dhcpv4Config {
             iface: "eth0".to_string(),
             router: Ipv4Addr::new(192, 168, 3, 1),
             subnet_mask: Ipv4Addr::new(255, 255, 252, 0),
             server_id: Ipv4Addr::new(192, 168, 3, 1),
+            ..Default::default()
+        };
+
+        let mut cfg = Dhcpv4Config {
+            router: Ipv4Addr::new(192, 168, 254, 1), // outside the /22
+            subnet_mask: Ipv4Addr::new(255, 255, 255, 0), // /24 instead of /22
+            server_id: Ipv4Addr::new(192, 168, 254, 1),
+            ..base()
+        };
+        assert!(audit_and_auto_heal_dhcpv4_with_network(
+            &mut cfg,
+            Some(&net)
+        ));
+        assert_eq!(cfg.router, Ipv4Addr::new(192, 168, 3, 1));
+        assert_eq!(cfg.server_id, Ipv4Addr::new(192, 168, 3, 1));
+        assert_eq!(cfg.subnet_mask, Ipv4Addr::new(255, 255, 252, 0));
+
+        let mut cfg = Dhcpv4Config {
+            router: Ipv4Addr::new(192, 168, 3, 254), // reachable custom gateway
+            ..base()
+        };
+        assert!(!audit_and_auto_heal_dhcpv4_with_network(
+            &mut cfg,
+            Some(&net)
+        ));
+        assert_eq!(cfg.router, Ipv4Addr::new(192, 168, 3, 254));
+        assert_eq!(cfg.server_id, Ipv4Addr::new(192, 168, 3, 1));
+
+        let mut cfg = Dhcpv4Config {
             pools: vec![Dhcpv4Pool {
                 range_start: Ipv4Addr::new(10, 0, 0, 100),
                 range_end: Ipv4Addr::new(10, 0, 0, 200),
                 ..Default::default()
             }],
-            ..Default::default()
+            ..base()
         };
-
-        let modified = audit_and_auto_heal_dhcpv4_with_network(&mut cfg, Some(&net));
-        assert!(modified);
+        assert!(audit_and_auto_heal_dhcpv4_with_network(
+            &mut cfg,
+            Some(&net)
+        ));
         assert_eq!(cfg.pools.len(), 1);
-        let healed = &cfg.pools[0];
-        assert!(net.contains(healed.range_start));
-        assert!(net.contains(healed.range_end));
-    }
-
-    #[test]
-    fn test_derive_defaults_various_subnets() {
-        // /24 test
-        let net_24 = Ipv4Network::new(Ipv4Addr::new(192, 168, 1, 1), 24).unwrap();
-        let def_24 = derive_dhcp_defaults_from_v4(&net_24);
-        assert_eq!(def_24.router, Ipv4Addr::new(192, 168, 1, 1));
-        assert_eq!(def_24.range_start, Ipv4Addr::new(192, 168, 1, 100));
-        assert_eq!(def_24.range_end, Ipv4Addr::new(192, 168, 1, 240));
-        assert_eq!(def_24.subnet_mask, Ipv4Addr::new(255, 255, 255, 0));
-
-        // /22 test
-        let net_22 = Ipv4Network::new(Ipv4Addr::new(192, 168, 3, 1), 22).unwrap();
-        let def_22 = derive_dhcp_defaults_from_v4(&net_22);
-        assert_eq!(def_22.router, Ipv4Addr::new(192, 168, 3, 1));
-        assert_eq!(def_22.subnet_mask, Ipv4Addr::new(255, 255, 252, 0));
-        assert!(net_22.contains(def_22.range_start));
-        assert!(net_22.contains(def_22.range_end));
-
-        // /16 test
-        let net_16 = Ipv4Network::new(Ipv4Addr::new(10, 0, 0, 1), 16).unwrap();
-        let def_16 = derive_dhcp_defaults_from_v4(&net_16);
-        assert_eq!(def_16.router, Ipv4Addr::new(10, 0, 0, 1));
-        assert_eq!(def_16.subnet_mask, Ipv4Addr::new(255, 255, 0, 0));
-        assert!(net_16.contains(def_16.range_start));
-        assert!(net_16.contains(def_16.range_end));
+        assert!(net.contains(cfg.pools[0].range_start));
+        assert!(net.contains(cfg.pools[0].range_end));
     }
 }

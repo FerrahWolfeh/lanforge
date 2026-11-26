@@ -4,9 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-
+#[cfg(feature = "adblock")]
 use std::time::Duration;
-use tokio::task::yield_now;
+
 use tokio::time::timeout;
 
 use crate::ClientContext;
@@ -28,9 +28,11 @@ use lanforge_types::network::ra::PrefixLifetime;
 use lanforge_types::system::ServiceId;
 use tempfile::TempDir;
 
-/// A client with in-memory storage whose config file holds `text`.
+/// A client with in-memory storage whose config file holds `text`. Only the backup tests need
+/// the storage worker; the reload tests use [`offline_file`].
 pub(super) fn with_file(text: &str) -> (ClientContext, TempDir, PathBuf) {
-    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
+    let out = offline_file(text);
+    let ctx = out.0.ctx.clone();
     let db = Arc::new(
         LanforgeDb::open(&DatabaseConfig {
             config_path: "memory".to_string(),
@@ -40,12 +42,17 @@ pub(super) fn with_file(text: &str) -> (ClientContext, TempDir, PathBuf) {
     );
     let log_db = Arc::new(LogDb::open_in_memory());
     let mut worker = DbWorker::new(DatabaseConfig::default(), ctx.clone(), db, log_db);
-    let ctx_worker = ctx.clone();
     tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Db, ctx_worker.clone());
-        let _ = worker.serve(&ctx_worker, &h).await;
+        let h = ServiceHandle::new(ServiceId::Db, ctx.clone());
+        let _ = worker.serve(&ctx, &h).await;
     });
+    out
+}
 
+/// A client without storage (config reload and the config writers need none) whose config file
+/// holds `text`.
+fn offline_file(text: &str) -> (ClientContext, TempDir, PathBuf) {
+    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lanforge.toml");
     fs::write(&path, text).unwrap();
@@ -61,70 +68,83 @@ pub(super) fn with_file(text: &str) -> (ClientContext, TempDir, PathBuf) {
 }
 
 async fn reload(client: &ClientContext) {
-    // The storage worker starts on the runtime.
-    while client.ctx.storage_handle().is_none() {
-        yield_now().await;
-    }
     let res = client.handle_reload().await;
     assert!(matches!(res, Response::Success(_)), "{res:?}");
 }
 
+/// One reload of a file that edits every section: each applies (with what the daemon derives),
+/// a wrong entry inside a section is left out and reported while the rest of it applies, values
+/// the client cannot run on are replaced by the default (0 for the echo interval stays: off),
+/// the file is not rewritten, and the whole reload is ONE `ConfigChanged` naming every changed
+/// section, so no service sees half of the new file.
 #[tokio::test]
-async fn reload_applies_an_offline_pppoe_edit() {
-    let (client, _dir, _) = with_file(
-        "[pppoe]\nenabled = true\nusername = \"new-user\"\n\n[pppoe.nftables]\nbypass_dns = false\n",
-    );
-    reload(&client).await;
-    let live = client.ctx.get_pppoe_config().expect("applied");
-    assert_eq!(live.username, "new-user");
-    assert!(!live.nftables.bypass_dns, "nested fields are applied too");
-}
+async fn reload_applies_every_edited_section_as_one_change_and_leaves_out_wrong_entries() {
+    use lanforge_core::bus::{LanforgeEvent, SystemEvent};
+    use lanforge_types::config::DomainSet;
+    use lanforge_types::network::dns::upstream::UpstreamMode;
 
-/// A hand-edited `[pppoe]` value the client cannot run on (MRU 0, no PADI) does not reach it:
-/// it is reported and replaced by the default; the other keys apply, and echo 0 (off) stays.
-#[tokio::test]
-async fn reload_replaces_pppoe_values_the_client_cannot_run_on() {
-    let (client, _dir, _) = with_file(
-        "[pppoe]\nenabled = true\nusername = \"u\"\nmru = 0\ndiscovery_padi_retries = 0\nlcp_echo_interval_secs = 0\n",
+    let text = concat!(
+        "[system]\nsearch_domains = [\"home.arpa\"]\n\n",
+        "[pppoe]\nenabled = true\nusername = \"new-user\"\nmru = 0\n",
+        "discovery_padi_retries = 0\nlcp_echo_interval_secs = 0\n\n",
+        "[pppoe.nftables]\nbypass_dns = false\n\n",
+        "[traffic.sqm]\nenabled = true\ndownload_mbps = 700\nrtt_ms = 30\n\n",
+        "[dhcp.v4]\nlease = \"12h\"\nntp = []\n\n",
+        "[dhcp.v4.pools.lan]\nrange = \"192.168.1.100-192.168.1.200\"\n\n",
+        "[dhcp.v4.pools.typo]\nrange = \"192.168.1.10-192.168.1.300\"\n\n",
+        "[tftp]\nenabled = true\nblock_size = 1468\n\n",
+        "[firewall.port_forwards.game]\nproto = \"udp\"\nport = 7777\nto = \"192.0.2.7\"\n\n",
+        "[firewall.port_forwards.typo]\nport = 445\nto = \"192.0.2.300\"\n\n",
+        "[ra]\nmtu = 1492\n\n",
+        "[ra.prefixes.ula]\nprefix = \"fd00:1::/64\"\nvalid_lifetime = \"infinity\"\n\n",
+        "[ra.prefixes.typo]\nprefix = \"fd00:zz::/64\"\n\n",
+        "[dns]\nupstream_mode = \"parallel\"\n\n",
+        "[dns.upstreams.default]\naddresses = [\"udp://9.9.9.9:53\"]\n\n",
+        "[dns.reverse]\n\"10.8.0.0/24\" = \"udp://10.8.0.1:53\"\n\n",
+        "[dns.rewrites]\n\"nas.lan\" = \"192.0.2.10\"\n\"bad.lan\" = \"pixie\"\n",
     );
+    let (client, _dir, path) = offline_file(text);
+    let ctx = &client.ctx;
+    ctx.set_target_interface_name("lan0".into());
+    ctx.update_firewall_config(FirewallConfig::default());
+    let mut sys = ctx.bus().subscribe_system();
     reload(&client).await;
-    let live = client.ctx.get_pppoe_config().expect("applied");
-    let default = PppoeConfig::default();
-    assert_eq!(live.username, "u");
-    assert_eq!(live.mru, default.mru);
-    assert_eq!(live.discovery_padi_retries, default.discovery_padi_retries);
-    assert_eq!(live.lcp_echo_interval_secs, 0, "0 turns the echo off");
-    let issues = client.ctx.config_issues();
-    assert_eq!(issues.len(), 2, "{issues:?}");
+
+    let mut changes = Vec::new();
+    while let Ok(ev) = sys.try_recv() {
+        if let LanforgeEvent::System(SystemEvent::ConfigChanged { sections }) = ev.event {
+            changes.push(sections);
+        }
+    }
+    assert_eq!(
+        changes.len(),
+        1,
+        "one change for the whole reload: {changes:?}"
+    );
+    let want = DomainSet::PPPOE | DomainSet::TRAFFIC | DomainSet::DNS_UPSTREAMS;
     assert!(
-        issues.iter().all(|i| i.starts_with("[pppoe]")),
-        "{issues:?}"
+        changes[0].contains(want),
+        "all sections in it: {:?}",
+        changes[0]
     );
-}
 
-#[tokio::test]
-async fn reload_applies_an_offline_traffic_edit() {
-    let (client, _dir, _) =
-        with_file("[traffic.sqm]\nenabled = true\ndownload_mbps = 700\nrtt_ms = 30\n");
-    reload(&client).await;
-    let live = client.ctx.get_traffic_config().expect("applied");
-    assert!(live.sqm.enabled);
-    assert_eq!(live.sqm.download_mbps, 700);
-    assert_eq!(live.sqm.rtt_ms, Some(30));
-}
+    // [pppoe]: nested fields apply; MRU 0 and no PADI are replaced by the default.
+    let pppoe = ctx.get_pppoe_config().expect("applied");
+    let default = PppoeConfig::default();
+    assert_eq!(pppoe.username, "new-user");
+    assert!(!pppoe.nftables.bypass_dns, "nested fields are applied too");
+    assert_eq!(pppoe.mru, default.mru);
+    assert_eq!(pppoe.discovery_padi_retries, default.discovery_padi_retries);
+    assert_eq!(pppoe.lcp_echo_interval_secs, 0, "0 turns the echo off");
 
-/// An offline `[dhcp]` edit applies; a pool with a wrong range is left out (no address leased
-/// from it) and reported, the rest applies.
-#[tokio::test]
-async fn reload_applies_a_dhcp_edit_and_leaves_out_a_wrong_pool() {
-    let (client, _dir, _) = with_file(
-        "[dhcp.v4]\nlease = \"12h\"\nntp = []\n\n\
-         [dhcp.v4.pools.lan]\nrange = \"192.168.1.100-192.168.1.200\"\n\n\
-         [dhcp.v4.pools.typo]\nrange = \"192.168.1.10-192.168.1.300\"\n\n\
-         [tftp]\nenabled = true\nblock_size = 1468\n",
-    );
-    reload(&client).await;
-    let options = client.ctx.get_dhcp_options();
+    // [traffic]
+    let traffic = ctx.get_traffic_config().expect("applied");
+    assert!(traffic.sqm.enabled);
+    assert_eq!(traffic.sqm.download_mbps, 700);
+    assert_eq!(traffic.sqm.rtt_ms, Some(30));
+
+    // [dhcp] and [tftp]: the wrong pool is left out, no address is leased from it.
+    let options = ctx.get_dhcp_options();
     assert_eq!(options.v4.lease_time, 43200);
     assert!(
         options.v4.ntp_servers.is_empty(),
@@ -132,54 +152,97 @@ async fn reload_applies_a_dhcp_edit_and_leaves_out_a_wrong_pool() {
     );
     assert!(options.tftp.enabled);
     assert_eq!(options.tftp.block_size, 1468);
-    let pools = client.ctx.get_dhcp_v4_pools();
+    let pools = ctx.get_dhcp_v4_pools();
     assert_eq!(pools.len(), 1);
     assert_eq!(pools[0].name.as_deref(), Some("lan"));
-    let issues = client.ctx.config_issues();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(issues[0].contains("typo"), "{issues:?}");
+
+    // [firewall]: nothing is opened for the wrong entry.
+    let fw = ctx.get_firewall_config().unwrap();
+    assert_eq!(fw.port_forwards.len(), 1);
+    assert_eq!(fw.port_forwards[0].external_port, 7777);
+
+    // [ra]: what the daemon derives (interface, DNSSL from the search domains) is kept.
+    let ra = ctx.get_ra_server_config();
+    assert_eq!(ra.mtu, Some(1492));
+    assert_eq!(ra.iface.as_deref(), Some("lan0"));
+    assert_eq!(ra.prefixes.len(), 1);
+    assert_eq!(ra.prefixes[0].valid_lifetime, PrefixLifetime::Infinity);
+    assert_eq!(ra.dnssl[0].domains, ["home.arpa", "lan"], "derived");
+
+    // [dns] and `[system] search_domains` (DNS reads them in place; the site rule appends `lan`).
+    assert_eq!(ctx.get_dns_upstream_mode(), UpstreamMode::Parallel);
+    assert_eq!(
+        ctx.get_dns_upstreams(),
+        vec!["udp://9.9.9.9:53".parse().unwrap()]
+    );
+    assert_eq!(ctx.all_reverse_resolvers().len(), 1);
+    let rewrites = ctx.get_dns_rewrites();
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    assert_eq!(rewrites[0].domain, "nas.lan");
+    assert_eq!(ctx.get_site_domains().0, ["home.arpa", "lan"]);
+
+    // Exactly the wrong entries are reported, each against its own section.
+    let issues = ctx.config_issues();
+    assert_eq!(issues.len(), 6, "{issues:?}");
+    assert_eq!(
+        issues.iter().filter(|i| i.starts_with("[pppoe]")).count(),
+        2,
+        "{issues:?}"
+    );
+    for needle in ["typo", "typo", "typo", "\"bad.lan\""] {
+        assert!(issues.iter().any(|i| i.contains(needle)), "{issues:?}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), text, "file untouched");
 }
 
-/// A broken `[pppoe]` leaves the running `PPPoE` alone (its default would disable it) and is
-/// reported; the valid sections still apply.
+/// A section that does not fit its type is set aside: the running state of that section stays
+/// (its default would disable PPPOE, drop every port forward, demote every static host, lose the
+/// upstreams), it is reported, and the valid sections still apply.
 #[tokio::test]
-async fn broken_section_on_reload_keeps_running_config_and_is_reported() {
-    let (client, _dir, _) = with_file("[pppoe]\nmru = \"big\"\n\n[traffic.sqm]\nenabled = true\n");
-    let running = PppoeConfig {
+async fn unreadable_sections_are_set_aside_and_keep_the_running_state() {
+    let (client, _dir, _) = offline_file(concat!(
+        "[pppoe]\nmru = \"big\"\n\n[traffic.sqm]\nenabled = true\n\n",
+        "[firewall]\nenabled = \"yes\"\n\n[hosts.archie]\nmac = 7\n\n[dns]\nupstreams = 7\n",
+    ));
+    let ctx = &client.ctx;
+    let pppoe = PppoeConfig {
         enabled: true,
         username: "working".into(),
         ..Default::default()
     };
-    client.ctx.update_pppoe_config(running.clone());
-    reload(&client).await;
-    assert_eq!(client.ctx.get_pppoe_config(), Some(running));
-    assert!(
-        client
-            .ctx
-            .get_traffic_config()
-            .is_some_and(|t| t.sqm.enabled)
-    );
-    let issues = client.ctx.config_issues();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(issues[0].starts_with("[pppoe]"), "{issues:?}");
-}
+    ctx.update_pppoe_config(pppoe.clone());
+    let mut firewall = FirewallConfig::default();
+    firewall.port_forwards.push(PortForwardRule {
+        comment: Some("kept".into()),
+        src_zone: "external".into(),
+        internal_ip: "192.0.2.9".parse().unwrap(),
+        external_port: 9999,
+        internal_port: 9999,
+        protocol: L4Protocol::Tcp,
+        enable_hairpin: true,
+        family: None,
+    });
+    ctx.update_firewall_config(firewall.clone());
+    let hosts = vec![static_host("bc:fc:e7:8a:a9:73", "archie")];
+    let _ = ctx.apply_static_hosts(&hosts);
+    let upstreams: Vec<UpstreamTarget> = vec!["udp://1.1.1.1:53".parse().unwrap()];
+    ctx.update_dns_upstreams(upstreams.clone());
 
-/// An offline `[firewall]` edit applies; a wrong entry is left out (nothing opened for it) and
-/// reported, the rest applies.
-#[tokio::test]
-async fn reload_applies_a_firewall_edit_and_leaves_out_a_wrong_entry() {
-    let (client, _dir, _) = with_file(
-        "[firewall.port_forwards.game]\nproto = \"udp\"\nport = 7777\nto = \"192.0.2.7\"\n\n\
-         [firewall.port_forwards.typo]\nport = 445\nto = \"192.0.2.300\"\n",
-    );
-    client.ctx.update_firewall_config(FirewallConfig::default());
     reload(&client).await;
-    let fw = client.ctx.get_firewall_config().unwrap();
-    assert_eq!(fw.port_forwards.len(), 1);
-    assert_eq!(fw.port_forwards[0].external_port, 7777);
-    let issues = client.ctx.config_issues();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(issues[0].contains("typo"), "{issues:?}");
+
+    assert_eq!(ctx.get_pppoe_config(), Some(pppoe));
+    assert_eq!(ctx.get_firewall_config(), Some(firewall));
+    assert_eq!(ctx.static_hosts(), hosts);
+    assert_eq!(ctx.get_dns_upstreams(), upstreams);
+    assert!(ctx.get_traffic_config().is_some_and(|t| t.sqm.enabled));
+    let issues = ctx.config_issues();
+    assert_eq!(issues.len(), 4, "{issues:?}");
+    for section in ["[pppoe]", "[firewall]", "[hosts]", "[dns]"] {
+        assert!(
+            issues.iter().any(|i| i.starts_with(section)),
+            "{section} not reported: {issues:?}"
+        );
+    }
 }
 
 /// `[firewall]` asks for offload while SQM is on: the daemon runs without it (CAKE must see
@@ -190,7 +253,7 @@ async fn reload_applies_a_firewall_edit_and_leaves_out_a_wrong_entry() {
 async fn reload_keeps_the_admins_firewall_and_runs_the_effective_one() {
     let text = "# mine\n[traffic.sqm]\nenabled = true # keep\n\n\
                 [firewall]\nflow_offload = true # mine too\n";
-    let (client, _dir, path) = with_file(text);
+    let (client, _dir, path) = offline_file(text);
     client.ctx.set_target_interface_name("lan0".into());
     reload(&client).await;
 
@@ -214,63 +277,20 @@ async fn reload_keeps_the_admins_firewall_and_runs_the_effective_one() {
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
-/// A `[firewall]` that does not parse keeps the running firewall (its default would drop
-/// every port forward) and is reported.
-#[tokio::test]
-async fn unreadable_firewall_section_keeps_the_running_firewall() {
-    let (client, _dir, _) = with_file("[firewall]\nenabled = \"yes\"\n");
-    let mut running = FirewallConfig::default();
-    running.port_forwards.push(PortForwardRule {
-        comment: Some("kept".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.0.2.9".parse().unwrap(),
-        external_port: 9999,
-        internal_port: 9999,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: true,
-        family: None,
-    });
-    client.ctx.update_firewall_config(running.clone());
-    reload(&client).await;
-    assert_eq!(client.ctx.get_firewall_config(), Some(running));
-    assert!(client.ctx.config_issues()[0].starts_with("[firewall]"));
-}
-
 #[tokio::test]
 async fn invalid_file_applies_nothing() {
-    let (client, _dir, _) = with_file("[pppoe\nusername = \"x\"\n");
+    let (client, _dir, _) = offline_file("[pppoe\nusername = \"x\"\n");
     let before = client.ctx.get_pppoe_config();
     let res = client.handle_reload().await;
     assert!(matches!(res, Response::Error { .. }), "{res:?}");
     assert_eq!(client.ctx.get_pppoe_config(), before);
 }
 
-/// An offline `[ra]` edit applies with what the daemon derives (interface, DNSSL from the
-/// search domains); a prefix that cannot be read is left out and reported.
-#[tokio::test]
-async fn reload_applies_an_ra_edit_and_leaves_out_a_wrong_prefix() {
-    let (client, _dir, _) = with_file(
-        "[ra]\nmtu = 1492\n\n[ra.prefixes.ula]\nprefix = \"fd00:1::/64\"\n\
-         valid_lifetime = \"infinity\"\n\n[ra.prefixes.typo]\nprefix = \"fd00:zz::/64\"\n",
-    );
-    client.ctx.set_target_interface_name("lan0".into());
-    reload(&client).await;
-    let ra = client.ctx.get_ra_server_config();
-    assert_eq!(ra.mtu, Some(1492));
-    assert_eq!(ra.iface.as_deref(), Some("lan0"));
-    assert_eq!(ra.prefixes.len(), 1);
-    assert_eq!(ra.prefixes[0].valid_lifetime, PrefixLifetime::Infinity);
-    assert_eq!(ra.dnssl[0].domains, vec!["lan".to_string()], "derived");
-    let issues = client.ctx.config_issues();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(issues[0].contains("typo"), "{issues:?}");
-}
-
 /// Reloading an unchanged file keeps what the daemon derived (here the DNSSL): the lists are
 /// not imported raw over the live ones.
 #[tokio::test]
 async fn an_unchanged_ra_reload_keeps_the_derived_lists() {
-    let (client, _dir, _) = with_file(
+    let (client, _dir, _) = offline_file(
         "[system]\nsearch_domains = [\"home.arpa\"]\n\n[ra.prefixes.gua]\nsource = \"auto_gua\"\n",
     );
     reload(&client).await;
@@ -295,7 +315,7 @@ fn static_host(mac: &str, name: &str) -> StaticHost {
 #[tokio::test]
 async fn reload_demotes_a_host_taken_out_of_the_file() {
     let (client, _dir, _) =
-        with_file("[hosts.archie]\nmac = \"bc:fc:e7:8a:a9:73\"\nv4 = \"192.168.0.2\"\n");
+        offline_file("[hosts.archie]\nmac = \"bc:fc:e7:8a:a9:73\"\nv4 = \"192.168.0.2\"\n");
     let solarium = static_host("04:d9:f5:0a:25:94", "solarium");
     let _ = client
         .ctx
@@ -311,47 +331,6 @@ async fn reload_demotes_a_host_taken_out_of_the_file() {
     assert_eq!(dev.origin, Origin::Dynamic);
 }
 
-/// An unreadable `[hosts]` keeps every static host as it is (its default, no hosts, would
-/// demote them all) and is reported.
-#[tokio::test]
-async fn an_unreadable_hosts_section_keeps_the_static_hosts() {
-    let (client, _dir, _) = with_file("[hosts.archie]\nmac = 7\n");
-    let hosts = vec![static_host("bc:fc:e7:8a:a9:73", "archie")];
-    let _ = client.ctx.apply_static_hosts(&hosts);
-    reload(&client).await;
-    assert_eq!(client.ctx.static_hosts(), hosts);
-    assert!(client.ctx.config_issues()[0].starts_with("[hosts]"));
-}
-
-/// An offline `[dns]` edit applies on reload, a wrong answer is left out and reported, and the
-/// file is not rewritten.
-#[tokio::test]
-async fn reload_applies_a_dns_edit_and_leaves_out_a_wrong_answer() {
-    use lanforge_types::network::dns::upstream::UpstreamMode;
-
-    let text = "[dns]\nupstream_mode = \"parallel\"\n\n[dns.upstreams.default]\n\
-                addresses = [\"udp://9.9.9.9:53\"]\n\n[dns.reverse]\n\
-                \"10.8.0.0/24\" = \"udp://10.8.0.1:53\"\n\n[dns.rewrites]\n\
-                \"nas.lan\" = \"192.0.2.10\"\n\"bad.lan\" = \"pixie\"\n";
-    let (client, _dir, path) = with_file(text);
-    reload(&client).await;
-
-    let ctx = &client.ctx;
-    assert_eq!(ctx.get_dns_upstream_mode(), UpstreamMode::Parallel);
-    assert_eq!(
-        ctx.get_dns_upstreams(),
-        vec!["udp://9.9.9.9:53".parse().unwrap()]
-    );
-    assert_eq!(ctx.all_reverse_resolvers().len(), 1);
-    let rewrites = ctx.get_dns_rewrites();
-    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
-    assert_eq!(rewrites[0].domain, "nas.lan");
-    let issues = ctx.config_issues();
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(issues[0].contains("\"bad.lan\""), "{issues:?}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), text, "file untouched");
-}
-
 /// `[dns]`'s listeners (plain, `DoT`, `DoQ`), cache and `enabled` apply on reload only when
 /// they changed (the DNS service alone restarts or goes dormant). The file is their source: a
 /// `DoT` listener the file does not name is off.
@@ -360,7 +339,7 @@ async fn reload_applies_the_dns_listener_only_when_it_changed() {
     use lanforge_types::config::DnsListenConfig;
     use std::time::Duration;
 
-    let (client, _dir, path) = with_file(
+    let (client, _dir, path) = offline_file(
         "[dns]\nlisten = \"127.0.0.1:5353\"\ndot_listen = \"[::]:853\"\n\
          cache_size = 20000\ncache_min_ttl = \"1m\"\n",
     );
@@ -412,7 +391,7 @@ async fn a_dns_change_keeps_the_listeners_and_cache_in_the_file() {
     use lanforge_types::network::dns::DnsRecordType;
     use lanforge_types::network::dns::adblock::{RewriteAnswer, RewriteRule};
 
-    let (client, _dir, path) = with_file(
+    let (client, _dir, path) = offline_file(
         "[dns]\ndot_listen = \"[::]:853\"\ndoq_listen = \"[::]:853\"\ncache_size = 20000\n\
          cache_min_ttl = \"1m\"\n",
     );
@@ -439,65 +418,89 @@ async fn a_dns_change_keeps_the_listeners_and_cache_in_the_file() {
     assert!(written.contains("cache_min_ttl = "), "{written}");
 }
 
-/// A `[dns]` that does not fit its type is set aside: the running DNS keeps working.
-#[tokio::test]
-async fn an_unreadable_dns_section_keeps_the_running_dns() {
-    let (client, _dir, _) = with_file("[dns]\nupstreams = 7\n");
-    let running: Vec<UpstreamTarget> = vec!["udp://1.1.1.1:53".parse().unwrap()];
-    client.ctx.update_dns_upstreams(running.clone());
-    reload(&client).await;
-    assert_eq!(client.ctx.get_dns_upstreams(), running);
-    assert!(client.ctx.config_issues()[0].starts_with("[dns]"));
-}
-
-/// `[adblock]` and its rules file apply on reload; a rules file that cannot be read keeps the
-/// rules that run (an unread file is not an empty one).
+/// `[adblock]`, its global rules file, its groups and `bypass` apply on reload, each group with
+/// its own lists and rules file; a rules file (global or a group's) that cannot be read keeps the
+/// rules that run (an unread file is not an empty one). A `WebUI` change to `[adblock]` keeps the
+/// groups running.
 #[cfg(feature = "adblock")]
 #[tokio::test]
 async fn reload_applies_adblock_and_keeps_rules_it_cannot_read() {
-    let file = "[adblock]\nenabled = true\nlists = [\"l\"]\nrules = \"adblock/global.rules\"\n\n\
-                [adblock.sources.l]\nurl = \"https://example.com/l\"\n";
-    let (client, dir, _path) = with_file(file);
+    let file = "[adblock]\nenabled = true\nlists = [\"g\"]\nbypass = [\"dev:notebook\"]\n\
+                rules = \"adblock/global.rules\"\n\n\
+                [adblock.sources.g]\nurl = \"https://example.com/g\"\n\n\
+                [adblock.sources.k]\nurl = \"https://example.com/k\"\n\n\
+                [adblock.groups.bradesco]\nrules = \"adblock/bradesco.rules\"\nclients = [\"dev:pixel-faiko\"]\n\n\
+                [adblock.groups.kids]\nlists = [\"k\"]\nclients = [\"192.168.1.64/28\"]\n";
+    let (client, dir, _path) = offline_file(file);
     fs::create_dir(dir.path().join("adblock")).unwrap();
     fs::write(
         dir.path().join("adblock/global.rules"),
         "@@||bank.example^\n",
     )
     .unwrap();
+    fs::write(
+        dir.path().join("adblock/bradesco.rules"),
+        "@@||app-measurement.com^\n",
+    )
+    .unwrap();
 
     reload(&client).await;
     assert!(client.ctx.get_dns_adblock().enabled);
+    assert_eq!(client.ctx.get_dns_adblock_rules(), "@@||bank.example^\n");
+    // The global layer is only `lists`.
     let urls = client.ctx.get_dns_adblock_urls();
     assert_eq!(urls.len(), 1);
-    assert_eq!(urls[0].url, "https://example.com/l");
-    assert_eq!(client.ctx.get_dns_adblock_rules(), "@@||bank.example^\n");
+    assert_eq!(urls[0].url, "https://example.com/g");
+    let policy = client.ctx.get_dns_adblock_policy();
+    let bypass: Vec<String> = policy.bypass.iter().map(ToString::to_string).collect();
+    assert_eq!(bypass, ["dev:notebook"]);
+    let [bradesco, kids] = &policy.groups[..] else {
+        panic!("two groups: {policy:?}");
+    };
+    assert_eq!(bradesco.name, "bradesco");
+    assert_eq!(bradesco.rules, "@@||app-measurement.com^\n");
+    assert_eq!(bradesco.clients[0].to_string(), "dev:pixel-faiko");
+    assert!(bradesco.sources.is_empty());
+    assert_eq!(kids.sources.len(), 1);
+    assert_eq!(kids.sources[0].url, "https://example.com/k");
 
-    fs::remove_file(dir.path().join("adblock/global.rules")).unwrap();
-    fs::create_dir(dir.path().join("adblock/global.rules")).unwrap();
+    for rules in ["global.rules", "bradesco.rules"] {
+        fs::remove_file(dir.path().join("adblock").join(rules)).unwrap();
+        fs::create_dir(dir.path().join("adblock").join(rules)).unwrap();
+    }
     let _ = client.handle_reload().await;
     assert_eq!(
         client.ctx.get_dns_adblock_rules(),
         "@@||bank.example^\n",
         "an unreadable rules file must not drop the rules"
     );
-    assert!(
-        client
-            .ctx
-            .config_issues()
-            .iter()
-            .any(|i| i.contains("cannot be read")),
-        "{:?}",
-        client.ctx.config_issues()
+    assert_eq!(
+        client.ctx.get_dns_adblock_policy().groups[0].rules,
+        "@@||app-measurement.com^\n",
+        "an unreadable group rules file must not drop the group's rules"
     );
-}
+    let issues = client.ctx.config_issues();
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|i| i.contains("cannot be read") && !i.contains("[adblock.groups"))
+            .count(),
+        1,
+        "{issues:?}"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.contains("[adblock.groups.\"bradesco\"] rules")
+                && i.contains("cannot be read")),
+        "{issues:?}"
+    );
 
-/// `[system] search_domains` edited offline reaches the live site domains on reload (DNS reads
-/// them in place); the site rule appends `lan`.
-#[tokio::test]
-async fn reload_applies_the_site_search_domains() {
-    let (client, _dir, _) = with_file("[system]\nsearch_domains = [\"home.arpa\"]\n");
-    reload(&client).await;
-    assert_eq!(client.ctx.get_site_domains().0, ["home.arpa", "lan"]);
+    client
+        .change_adblock(|a| a.config.enabled = false)
+        .expect("adblock change");
+    assert_eq!(client.ctx.get_dns_adblock_policy().groups.len(), 2);
+    assert_eq!(client.ctx.get_dns_adblock_policy().bypass.len(), 1);
 }
 
 /// The `WebUI` loads the firewall, edits it and sends it back to be written to the file: the GET
@@ -508,48 +511,13 @@ async fn firewall_get_serves_an_empty_external_zone_as_written() {
     let text = "[pppoe]\nenabled = true\nwan_iface = \"wan0\"\n\n\
                 [firewall.zones.external]\ninput = \"drop\"\n\n\
                 [firewall.zones.internal]\ninterfaces = [\"lan0\"]\ninput = \"accept\"\n";
-    let (client, _dir, _path) = with_file(text);
+    let (client, _dir, _path) = offline_file(text);
     reload(&client).await;
     let Response::FirewallConfig(served) = client.handle_firewall_config().await else {
         panic!("firewall config");
     };
     let external = served.zones.iter().find(|z| z.name == "external").unwrap();
     assert!(external.interfaces.is_empty(), "{:?}", external.interfaces);
-}
-
-/// A reload that changes several file-owned sections applies them as one patch: one
-/// `ConfigChanged` naming every changed section, so each subscriber wakes once and no service
-/// sees half of the new file.
-#[tokio::test]
-async fn reload_applies_all_changed_sections_as_one_change() {
-    use lanforge_core::bus::{LanforgeEvent, SystemEvent};
-    use lanforge_types::config::DomainSet;
-
-    let (client, _dir, _) = with_file(concat!(
-        "[pppoe]\nenabled = true\nusername = \"new-user\"\n\n",
-        "[traffic.sqm]\nenabled = true\ndownload_mbps = 700\n\n",
-        "[dns.upstreams.default]\naddresses = [\"udp://9.9.9.9:53\"]\n",
-    ));
-    let mut sys = client.ctx.bus().subscribe_system();
-    reload(&client).await;
-
-    let mut changes = Vec::new();
-    while let Ok(Ok(ev)) = timeout(Duration::from_millis(100), sys.recv()).await {
-        if let LanforgeEvent::System(SystemEvent::ConfigChanged { sections }) = ev.event {
-            changes.push(sections);
-        }
-    }
-    assert_eq!(
-        changes.len(),
-        1,
-        "one change for the whole reload: {changes:?}"
-    );
-    let want = DomainSet::PPPOE | DomainSet::TRAFFIC | DomainSet::DNS_UPSTREAMS;
-    assert!(
-        changes[0].contains(want),
-        "all sections in it: {:?}",
-        changes[0]
-    );
 }
 
 /// Renaming a static host keeps everything that names it: `dev:<old>` in port forwards, DNS
@@ -563,7 +531,7 @@ async fn renaming_a_host_moves_its_dev_references() {
                 [firewall.port_forwards.qbt]\nport = 6881\nto = \"dev:nas\"\n\n\
                 [dns.rewrites]\n\"files.lan\" = \"dev:nas\"\n\n\
                 [adblock.groups.servers]\nclients = [\"dev:nas\", \"192.168.0.0/28\"]\n";
-    let (client, _dir, path) = with_file(text);
+    let (client, _dir, path) = offline_file(text);
     reload(&client).await;
     assert_eq!(client.ctx.static_hosts()[0].hostname, "nas");
 
@@ -598,69 +566,6 @@ async fn renaming_a_host_moves_its_dev_references() {
     assert_eq!(clients, ["dev:storage", "192.168.0.0/28"]);
 }
 
-/// The adblock groups and `bypass` run as the file has them after a reload, each group with
-/// its own lists and its rules file; a group rules file that cannot be read keeps the group's
-/// rules that run. A `WebUI` change to `[adblock]` keeps them running.
-#[cfg(feature = "adblock")]
-#[tokio::test]
-async fn reload_applies_adblock_groups_and_bypass() {
-    let file = "[adblock]\nenabled = true\nlists = [\"g\"]\nbypass = [\"dev:notebook\"]\n\n\
-                [adblock.sources.g]\nurl = \"https://example.com/g\"\n\n\
-                [adblock.sources.k]\nurl = \"https://example.com/k\"\n\n\
-                [adblock.groups.bradesco]\nrules = \"adblock/bradesco.rules\"\nclients = [\"dev:pixel-faiko\"]\n\n\
-                [adblock.groups.kids]\nlists = [\"k\"]\nclients = [\"192.168.1.64/28\"]\n";
-    let (client, dir, _path) = with_file(file);
-    fs::create_dir(dir.path().join("adblock")).unwrap();
-    fs::write(
-        dir.path().join("adblock/bradesco.rules"),
-        "@@||app-measurement.com^\n",
-    )
-    .unwrap();
-
-    reload(&client).await;
-    let policy = client.ctx.get_dns_adblock_policy();
-    let bypass: Vec<String> = policy.bypass.iter().map(ToString::to_string).collect();
-    assert_eq!(bypass, ["dev:notebook"]);
-    let [bradesco, kids] = &policy.groups[..] else {
-        panic!("two groups: {policy:?}");
-    };
-    assert_eq!(bradesco.name, "bradesco");
-    assert_eq!(bradesco.rules, "@@||app-measurement.com^\n");
-    assert_eq!(bradesco.clients[0].to_string(), "dev:pixel-faiko");
-    assert!(bradesco.sources.is_empty());
-    assert_eq!(kids.sources.len(), 1);
-    assert_eq!(kids.sources[0].url, "https://example.com/k");
-    // The global layer is still only `lists`.
-    let urls = client.ctx.get_dns_adblock_urls();
-    assert_eq!(urls.len(), 1);
-    assert_eq!(urls[0].url, "https://example.com/g");
-
-    fs::remove_file(dir.path().join("adblock/bradesco.rules")).unwrap();
-    fs::create_dir(dir.path().join("adblock/bradesco.rules")).unwrap();
-    let _ = client.handle_reload().await;
-    assert_eq!(
-        client.ctx.get_dns_adblock_policy().groups[0].rules,
-        "@@||app-measurement.com^\n",
-        "an unreadable group rules file must not drop the group's rules"
-    );
-    assert!(
-        client
-            .ctx
-            .config_issues()
-            .iter()
-            .any(|i| i.contains("[adblock.groups.\"bradesco\"] rules")
-                && i.contains("cannot be read")),
-        "{:?}",
-        client.ctx.config_issues()
-    );
-
-    client
-        .change_adblock(|a| a.config.enabled = false)
-        .expect("adblock change");
-    assert_eq!(client.ctx.get_dns_adblock_policy().groups.len(), 2);
-    assert_eq!(client.ctx.get_dns_adblock_policy().bypass.len(), 1);
-}
-
 /// The adblock groups API (the `WebUI`'s): create an empty group, give it rules (its own rules
 /// file, named in `[adblock]`) and a list, put a device in it from the device side, move it to
 /// `bypass`, delete the group. Everything lands in the files and in what runs.
@@ -674,7 +579,7 @@ async fn adblock_groups_are_managed_through_the_api() {
 
     let file = "[adblock]\nenabled = true\nlists = [\"g\"]\n\n\
                 [adblock.sources.g]\nurl = \"https://example.com/g\"\n";
-    let (client, dir, path) = with_file(file);
+    let (client, dir, path) = offline_file(file);
     reload(&client).await;
     let mac = MacAddr::parse("aa:aa:aa:aa:aa:01").unwrap();
     let _ = client.ctx.apply(DeviceUpdate::V4LeaseGranted {
@@ -810,7 +715,7 @@ async fn adblock_groups_are_managed_through_the_api() {
 async fn adblock_group_changes_add_up_on_a_read_only_config() {
     use lanforge_api::api::Response;
 
-    let (client, _dir, path) = with_file("[adblock]\nenabled = true\n");
+    let (client, _dir, path) = offline_file("[adblock]\nenabled = true\n");
     reload(&client).await;
     client.ctx.set_config_writable(false);
     let ok = |res: Response| assert!(matches!(res, Response::Success(_)), "{res:?}");
@@ -858,7 +763,7 @@ async fn deleting_an_adblock_group_keeps_a_rules_file_still_in_use() {
                 [adblock.groups.a]\nrules = \"adblock/shared.rules\"\n\n\
                 [adblock.groups.b]\nrules = \"adblock/b.rules\"\n\n\
                 [adblock.groups.c]\nrules = \"adblock/b.rules\"\n";
-    let (client, dir, _path) = with_file(file);
+    let (client, dir, _path) = offline_file(file);
     fs::create_dir_all(dir.path().join("adblock")).unwrap();
     fs::write(dir.path().join("adblock/shared.rules"), "||a.example^\n").unwrap();
     fs::write(dir.path().join("adblock/b.rules"), "||b.example^\n").unwrap();
@@ -897,7 +802,7 @@ async fn a_group_change_drops_the_sources_nothing_uses_any_more() {
                 [adblock.sources.s]\nurl = \"https://example.com/s\"\n\n\
                 [adblock.groups.kids]\nlists = [\"k\", \"s\", \"g\"]\n\n\
                 [adblock.groups.teens]\nlists = [\"s\"]\n";
-    let (client, _dir, path) = with_file(file);
+    let (client, _dir, path) = offline_file(file);
     reload(&client).await;
     let ok = |res: Response| assert!(matches!(res, Response::Success(_)), "{res:?}");
 
@@ -944,7 +849,7 @@ async fn adblock_groups_change_one_member_at_a_time() {
                 [adblock.sources.k]\nurl = \"https://example.com/k\"\n\n\
                 [adblock.groups.kids]\nclients = [\"192.168.1.64/28\"]\n\n\
                 [adblock.groups.bank]\n";
-    let (client, dir, path) = with_file(file);
+    let (client, dir, path) = offline_file(file);
     reload(&client).await;
     let mac = MacAddr::parse("aa:aa:aa:aa:aa:02").unwrap();
     let _ = client.ctx.apply(DeviceUpdate::V4LeaseGranted {
@@ -1160,9 +1065,14 @@ fn pppoe_update(password: &str) -> PppoeConfig {
     }
 }
 
+/// `secrets.toml` on reload: the private file's password wins over an inline one (reported); an
+/// inline password still works and is reported (and the TOML export hides it); a file that is
+/// not private (0o640) or not parseable is refused and set aside: the live password is kept, not
+/// emptied, even when the main file no longer carries an inline fallback.
 #[tokio::test]
-async fn reload_secrets_file_password_wins_over_inline() {
-    let (client, _dir, path) = with_file(PPPOE_INLINE);
+async fn reload_reads_the_pppoe_password_from_the_private_secrets_file_only() {
+    // The secrets file wins over the inline password.
+    let (client, _dir, path) = offline_file(PPPOE_INLINE);
     write_secrets(&path, 0o600, "[pppoe]\npassword = \"secret-pw\"\n");
     reload(&client).await;
     assert_eq!(live_password(&client), "secret-pw");
@@ -1173,58 +1083,51 @@ async fn reload_secrets_file_password_wins_over_inline() {
             .any(|i| i.contains("[pppoe] password") && i.contains("secrets.toml")),
         "{issues:?}"
     );
-}
 
-#[tokio::test]
-async fn reload_inline_password_still_works_and_is_reported() {
-    let (client, _dir, _) = with_file(PPPOE_INLINE);
+    // An inline password still works and is reported; the export never carries it.
+    let (client, _dir, _) = offline_file(PPPOE_INLINE);
+    let exported = client.export_system_config_toml().unwrap();
+    assert!(
+        !exported.contains("inline-pw") && exported.contains("username"),
+        "{exported}"
+    );
     reload(&client).await;
     assert_eq!(live_password(&client), "inline-pw");
     let issues = client.ctx.config_issues();
     assert!(issues.iter().any(|i| i.contains("move it")), "{issues:?}");
+
+    // A group-readable or unparseable secrets file is refused; the live password stays.
+    for (mode, text) in [
+        (0o640, "[pppoe]\npassword = \"secret-pw\"\n"),
+        (0o600, "[pppoe\n"),
+    ] {
+        let (client, _dir, path) = offline_file(PPPOE_INLINE);
+        reload(&client).await;
+        assert_eq!(live_password(&client), "inline-pw");
+        write_secrets(&path, mode, text);
+        reload(&client).await;
+        assert_eq!(live_password(&client), "inline-pw", "{mode:o} {text}");
+        let issues = client.ctx.config_issues();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.contains("secrets.toml") && i.contains("refused")),
+            "{issues:?}"
+        );
+
+        // No inline fallback either: the live password is kept, not emptied.
+        fs::write(&path, "[pppoe]\nenabled = true\nusername = \"u\"\n").unwrap();
+        reload(&client).await;
+        assert_eq!(live_password(&client), "inline-pw", "{mode:o} {text}");
+    }
 }
 
+/// Updating `[pppoe]` through the API: the password goes to a private (0o600) `secrets.toml`,
+/// never to the main file (the inline one is stripped), and the next reload reads it back clean.
+/// While the secrets file is set aside (0o644) the update is refused and nothing is written.
 #[tokio::test]
-async fn reload_refuses_a_group_readable_secrets_file_and_keeps_the_live_password() {
-    let (client, _dir, path) = with_file(PPPOE_INLINE);
-    reload(&client).await;
-    assert_eq!(live_password(&client), "inline-pw");
-    write_secrets(&path, 0o640, "[pppoe]\npassword = \"secret-pw\"\n");
-    reload(&client).await;
-    assert_eq!(live_password(&client), "inline-pw");
-    let issues = client.ctx.config_issues();
-    assert!(
-        issues
-            .iter()
-            .any(|i| i.contains("secrets.toml") && i.contains("refused")),
-        "{issues:?}"
-    );
-
-    // No inline fallback either: the live password is kept, not emptied.
-    fs::write(&path, "[pppoe]\nenabled = true\nusername = \"u\"\n").unwrap();
-    reload(&client).await;
-    assert_eq!(live_password(&client), "inline-pw");
-}
-
-#[tokio::test]
-async fn reload_sets_aside_an_unparseable_secrets_file() {
-    let (client, _dir, path) = with_file(PPPOE_INLINE);
-    reload(&client).await;
-    write_secrets(&path, 0o600, "[pppoe\n");
-    reload(&client).await;
-    assert_eq!(live_password(&client), "inline-pw");
-    assert!(
-        client
-            .ctx
-            .config_issues()
-            .iter()
-            .any(|i| i.contains("refused"))
-    );
-}
-
-#[tokio::test]
-async fn updating_pppoe_writes_a_private_secrets_file_and_strips_the_inline_password() {
-    let (client, _dir, path) = with_file(PPPOE_INLINE);
+async fn updating_pppoe_keeps_the_password_in_a_private_secrets_file() {
+    let (client, _dir, path) = offline_file(PPPOE_INLINE);
     reload(&client).await;
     let res = client
         .handle_update_pppoe_config(pppoe_update("new-pw"))
@@ -1253,11 +1156,9 @@ async fn updating_pppoe_writes_a_private_secrets_file_and_strips_the_inline_pass
     // And the TOML export never carries it.
     let exported = client.export_system_config_toml().unwrap();
     assert!(!exported.contains("new-pw"));
-}
 
-#[tokio::test]
-async fn updating_pppoe_is_refused_while_the_secrets_file_is_set_aside() {
-    let (client, _dir, path) = with_file(PPPOE_INLINE);
+    // A set-aside secrets file refuses the update and nothing is touched.
+    let (client, _dir, path) = offline_file(PPPOE_INLINE);
     reload(&client).await;
     let secrets = write_secrets(&path, 0o644, "[pppoe]\npassword = \"keep\"\n");
     let before_main = fs::read_to_string(&path).unwrap();
@@ -1271,14 +1172,4 @@ async fn updating_pppoe_is_refused_while_the_secrets_file_is_set_aside() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before_main);
     assert_eq!(live_password(&client), "inline-pw");
-}
-
-#[tokio::test]
-async fn the_toml_export_hides_an_inline_pppoe_password() {
-    let (client, _dir, _) = with_file(PPPOE_INLINE);
-    let exported = client.export_system_config_toml().unwrap();
-    assert!(
-        !exported.contains("inline-pw") && exported.contains("username"),
-        "{exported}"
-    );
 }

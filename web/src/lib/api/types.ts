@@ -146,6 +146,55 @@ export interface ResourceUsage {
 	memory_vms_bytes: number;
 }
 
+/** Mirrors `lanforge_api::api::MemoryResponse` (`GET /memory`). */
+export interface MemoryResponse {
+	rss_bytes: number;
+	/** Heap and thread stacks. */
+	anon_bytes: number;
+	/** Mapped binary and lists; the kernel drops and reloads them under pressure. */
+	file_bytes: number;
+	threads: number;
+	/** glibc's heap; null off glibc. */
+	heap: HeapUsage | null;
+	runtimes: RuntimeTasks[];
+	/** null when the runtime database is not a file. */
+	runtime_db: RuntimeDbUsage | null;
+}
+
+/** Mirrors `lanforge_api::api::HeapUsage`. */
+export interface HeapUsage {
+	in_use_bytes: number;
+	/** Free heap space, resident or not: its pages go back to the kernel every minute. */
+	free_bytes: number;
+	mmap_bytes: number;
+}
+
+/** Mirrors `lanforge_types::system::RuntimeTasks`. */
+export interface RuntimeTasks {
+	name: string;
+	workers: number;
+	alive_tasks: number;
+}
+
+/** Mirrors `lanforge_api::api::RuntimeDbUsage`. */
+export interface RuntimeDbUsage {
+	path: string;
+	/** Bytes the file occupies; on tmpfs this is RAM. */
+	resident_bytes: number;
+	file_bytes: number;
+	query_log_rows: number;
+	/** Largest first. */
+	tables: TableUsage[];
+}
+
+/** Mirrors `lanforge_types::storage::TableUsage`. */
+export interface TableUsage {
+	name: string;
+	entries: number;
+	stored_bytes: number;
+	fragmented_bytes: number;
+}
+
 export interface TransportSnapshot {
 	rx_packets: number;
 	rx_bytes: number;

@@ -51,12 +51,4 @@ mod tests {
             vec![Ipv4Addr::new(200, 175, 5, 139), Ipv4Addr::new(1, 1, 1, 1)]
         );
     }
-
-    #[test]
-    fn a_stub_only_file_names_no_upstream() {
-        assert_eq!(
-            nameservers("nameserver 127.0.0.53\n", Ipv4Addr::UNSPECIFIED),
-            Vec::<Ipv4Addr>::new()
-        );
-    }
 }

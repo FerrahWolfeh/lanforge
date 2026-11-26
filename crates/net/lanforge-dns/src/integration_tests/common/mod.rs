@@ -4,7 +4,8 @@
 pub mod tls;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -23,8 +24,12 @@ use crate::telemetry::stats::DnsStats;
 use lanforge_core::bus::EventBus;
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
+use lanforge_core::error::CoreError;
+use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
 use lanforge_dns_wire::{WireDecoder, WireEncoder, WireHeader, WireQuestion};
+use lanforge_types::DnsListenConfig;
 use lanforge_types::identifiers::MacAddr;
+use lanforge_types::network::ListenConfig;
 use lanforge_types::network::dns::upstream::UpstreamTarget;
 use lanforge_types::network::dns::{
     DnsClass, DnsMessage, DnsQuestion, DnsRData, DnsRecord, DnsRecordType, DnsResponseCode,
@@ -33,9 +38,10 @@ use lanforge_types::network::dns::{
 use lanforge_types::system::{ServiceId, ServiceState};
 use lanforge_types::update::DeviceUpdate;
 use parking_lot::Mutex;
-use tokio::net::UdpSocket;
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// Initializes a fresh isolated `LanforgeContext` for integration testing.
 #[must_use]
@@ -57,6 +63,121 @@ pub async fn wait_for_service_online(ctx: &LanforgeContext, service: ServiceId) 
         sleep(Duration::from_millis(5)).await;
     }
     panic!("Service '{service:?}' did not reach Online state within 2 seconds");
+}
+
+/// Bounds a test `.await`: a hung step fails the test instead of freezing the suite.
+pub async fn bounded<T>(fut: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(5), fut)
+        .await
+        .expect("step did not finish within 5 s")
+}
+
+/// A free loopback port for both TCP and UDP.
+#[must_use]
+pub fn free_port() -> u16 {
+    loop {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .expect("ephemeral port");
+        if StdUdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+/// One supervisor run of a real (socket-bound) `DnsService`, as the runner's factory builds it.
+pub struct ServiceRun {
+    pub cmd_tx: mpsc::Sender<ServiceCommand>,
+    pub serve: JoinHandle<Result<(), CoreError>>,
+}
+
+impl ServiceRun {
+    /// Spawns a fresh instance serving `ctx`'s live listen config.
+    #[must_use]
+    pub fn spawn(ctx: &LanforgeContext) -> Self {
+        use crate::server::service::DnsService;
+        let cfg = DnsConfig {
+            enabled: true,
+            ..mock_config()
+        };
+        let mut service = DnsService::new(cfg, ctx.clone());
+        let (cmd_tx, cmd_rx) = mpsc::channel(4);
+        let h = ServiceHandle::with_command_channel(ServiceId::Dns, ctx.clone(), cmd_rx);
+        let served = ctx.clone();
+        let serve = tokio::spawn(async move { service.serve(&served, &h).await });
+        Self { cmd_tx, serve }
+    }
+
+    /// `Stop`, then waits for `serve` to return `Ok`.
+    pub async fn stop(self) {
+        self.cmd_tx
+            .send(ServiceCommand::Stop)
+            .await
+            .expect("service alive");
+        self.finished().await.expect("serve ok");
+    }
+
+    /// Waits for `serve` to return on its own (or after a command) and yields its result.
+    pub async fn finished(self) -> Result<(), CoreError> {
+        timeout(Duration::from_secs(2), self.serve)
+            .await
+            .expect("serve must return")
+            .expect("join")
+    }
+}
+
+/// Points the live listen config at `addr` (enabled, plain DNS only).
+pub fn listen_on(ctx: &LanforgeContext, addr: SocketAddr) {
+    ctx.update_dns_listen(DnsListenConfig {
+        enabled: true,
+        listen: ListenConfig::Single(addr),
+        ..DnsListenConfig::default()
+    });
+}
+
+/// Runs DNS bound to `addr` and returns once it is `Online` and its TCP listener accepts.
+pub async fn start_bound_dns(ctx: &LanforgeContext, addr: SocketAddr) -> ServiceRun {
+    listen_on(ctx, addr);
+    let run = ServiceRun::spawn(ctx);
+    bounded(wait_for_service_online(ctx, ServiceId::Dns)).await;
+    bounded(async {
+        while TcpStream::connect(addr).await.is_err() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    run
+}
+
+/// Starts a DNS service on an inert transport, waits until it is online and returns the
+/// transport handle. The service stops with `ctx.terminate()`.
+pub async fn start_inert_dns(
+    ctx: &LanforgeContext,
+    cfg: DnsConfig,
+) -> lanforge_transport::InertHandle<SocketAddr> {
+    use crate::server::service::DnsService;
+    use lanforge_core::service::{AsyncService, ServiceHandle};
+    let (handle, mut service) = DnsService::inert(cfg, ctx.clone());
+    let served = ctx.clone();
+    tokio::spawn(async move {
+        let h = ServiceHandle::new(ServiceId::Dns, served.clone());
+        service
+            .serve(&served, &h)
+            .await
+            .expect("DNS service failed");
+    });
+    wait_for_service_online(ctx, ServiceId::Dns).await;
+    handle
+}
+
+/// Receives the next reply of an inert service, failing the test instead of hanging.
+pub async fn recv_bounded(handle: &lanforge_transport::InertHandle<SocketAddr>) -> Vec<u8> {
+    let (bytes, _) = timeout(Duration::from_secs(5), handle.recv_reply())
+        .await
+        .expect("no reply within 5 s")
+        .expect("reply channel closed");
+    bytes
 }
 
 #[must_use]

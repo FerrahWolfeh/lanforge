@@ -130,6 +130,11 @@ async fn a_backup_restores_files_users_tokens_and_device_settings() {
     // A fresh box: nothing configured, no users.
     let (target, target_dir, _) = with_file("");
     ready(&target).await;
+    // Users and tokens already there are replaced, not merged.
+    let _ = target
+        .handle_user_create("stale".into(), "pw-pw-pw-pw".into(), Some("admin".into()))
+        .await;
+    let _ = target.handle_ak_generate("stale".into(), None, None).await;
     let restored = target.handle_restore(bundle.clone()).await;
     assert!(matches!(restored, Response::Success(_)), "{restored:?}");
 
@@ -155,6 +160,18 @@ async fn a_backup_restores_files_users_tokens_and_device_settings() {
         "users with their password hashes"
     );
     assert!(token_is_valid(&target, Box::leak(raw_token.into_boxed_str())).await);
+    let Response::AuthTokens(tokens) = target.handle_ak_list().await else {
+        panic!("tokens");
+    };
+    assert_eq!(
+        tokens
+            .tokens
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["ci"],
+        "the stale token is gone"
+    );
 
     let tv = target
         .ctx
@@ -175,33 +192,6 @@ async fn a_backup_restores_files_users_tokens_and_device_settings() {
         target.ctx.get_site_domains().0,
         ["home", "lan"].map(String::from)
     );
-}
-
-#[tokio::test]
-async fn a_restore_replaces_the_users_and_tokens_it_finds() {
-    let (source, _dir, _) = configured_box().await;
-    let bundle = backup_of(&source).await;
-
-    let (target, _target_dir, _) = with_file("");
-    ready(&target).await;
-    let _ = target
-        .handle_user_create("stale".into(), "pw-pw-pw-pw".into(), Some("admin".into()))
-        .await;
-    let _ = target.handle_ak_generate("stale".into(), None, None).await;
-    let restored = target.handle_restore(bundle.clone()).await;
-    assert!(matches!(restored, Response::Success(_)), "{restored:?}");
-
-    let names: Vec<_> = users(&target)
-        .await
-        .into_iter()
-        .map(|u| u.username)
-        .collect();
-    assert_eq!(names, ["alice"]);
-    let Response::AuthTokens(tokens) = target.handle_ak_list().await else {
-        panic!("tokens");
-    };
-    assert_eq!(tokens.tokens.len(), 1);
-    assert_eq!(tokens.tokens[0].name, "ci");
 }
 
 fn read(dir: &Path, name: &str) -> Option<String> {

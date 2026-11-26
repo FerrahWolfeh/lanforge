@@ -1231,13 +1231,13 @@ fn encode_fqdn(fqdn: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{test_utils::init_test_context, v6::pool::PoolRange};
+    use crate::integration_tests::common::init_test_context;
     use dhcproto::{
         Decodable, Decoder,
         v6::{DhcpOptions, IANA, OptionCode},
     };
     use lanforge_types::{
-        device::{Device, Ipv6AddrOrSuffix, Origin},
+        device::{Ipv6AddrOrSuffix, Origin},
         network::{Ipv6Suffix, dhcp::Dhcpv6Pool},
         system::{PppoeSessionState, PppoeStatusResponse, ServiceState},
         update::{CliHostUpdate, DeviceUpdate, FieldUpdate, InterfaceState, V6LeaseUpdate},
@@ -1250,7 +1250,7 @@ mod tests {
     };
 
     fn dummy_server() -> Dhcpv6Server {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
 
         let ula = "fd97:f00d:cafe:3731::".parse::<Ipv6Addr>().unwrap();
         let start = "fd97:f00d:cafe:3731::100".parse::<Ipv6Addr>().unwrap();
@@ -1411,8 +1411,29 @@ mod tests {
         Message::decode(&mut Decoder::new(bytes)).expect("Should decode valid DHCPv6 reply")
     }
 
+    /// The status code inside the first `IA_NA` of a reply (panics on anything else).
+    fn iana_status(res: &HandleResult<'_>) -> Status {
+        let HandleResult::Reply(bytes, ..) = res else {
+            panic!("Expected a Reply");
+        };
+        let reply = decode_reply(bytes);
+        let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) else {
+            panic!("Missing IANA in Reply");
+        };
+        let Some(DhcpOption::StatusCode(status)) = iana.opts.get(OptionCode::StatusCode) else {
+            panic!("Missing StatusCode in IANA");
+        };
+        status.status
+    }
+
+    /// Error statuses inside the `IA_NA` (RFC 8415 §18.3): `NoAddrsAvail` for a SOLICIT with
+    /// nothing to give, `NotOnLink` for a REQUEST for an off-link address, `NoBinding` for a
+    /// RENEW of an unknown IA.
     #[test]
-    fn solicit_yields_no_addrs_avail_when_pool_empty() {
+    fn requests_that_cannot_be_served_get_an_ia_error_status() {
+        let identity = DeviceIdentity::new(dummy_mac(), None, None);
+        let mut resp_vec = Vec::with_capacity(1024);
+
         let cfg = Dhcpv6Config {
             enabled: true,
             iface: "lo".to_string(),
@@ -1429,46 +1450,18 @@ mod tests {
             ntp_servers: Vec::new(),
         };
         let pool = Ipv6Pool::new(&Vec::new(), None, 64);
-        let ctx = init_test_context();
-        let mut srv = Dhcpv6Server::new(cfg, pool, Duid::new(vec![1, 2, 3]), ctx);
-
-        let msg = build_solicit(true);
-        let mut resp_vec = Vec::with_capacity(1024);
-        let identity = DeviceIdentity::new(dummy_mac(), None, None);
-        let res = srv.handle_solicit(
-            &msg,
+        let mut empty =
+            Dhcpv6Server::new(cfg, pool, Duid::new(vec![1, 2, 3]), init_test_context().0);
+        let res = empty.handle_solicit(
+            &build_solicit(true),
             &dummy_client_duid(),
             Some(&identity),
             peer_ip(),
             &mut resp_vec,
         );
+        assert_eq!(iana_status(&res), Status::NoAddrsAvail);
 
-        match res {
-            HandleResult::Reply(bytes, _, _, _, _, _, _) => {
-                let reply = decode_reply(bytes);
-                if let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) {
-                    if let Some(DhcpOption::StatusCode(status)) =
-                        iana.opts.get(OptionCode::StatusCode)
-                    {
-                        assert_eq!(status.status, Status::NoAddrsAvail);
-                    } else {
-                        panic!("Missing StatusCode in IANA");
-                    }
-                } else {
-                    panic!("Missing IANA in Reply");
-                }
-            }
-            HandleResult::Ignore => panic!("Expected Reply"),
-        }
-    }
-
-    #[test]
-    fn request_not_on_link_yields_status_code() {
         let mut srv = dummy_server();
-        let mut msg = Message::new(MessageType::Request);
-        msg.opts_mut()
-            .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
-
         let wrong_ip: Ipv6Addr = "2001:db8::1".parse().unwrap();
         let mut ia_opts = DhcpOptions::new();
         ia_opts.insert(DhcpOption::IAAddr(IAAddr {
@@ -1477,15 +1470,16 @@ mod tests {
             valid_life: 0,
             opts: DhcpOptions::new(),
         }));
+        let mut msg = Message::new(MessageType::Request);
+        msg.opts_mut()
+            .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
         msg.opts_mut().insert(DhcpOption::IANA(IANA {
             id: 1,
             t1: 0,
             t2: 0,
             opts: ia_opts,
         }));
-
         let mut resp_vec = Vec::with_capacity(1024);
-        let identity = DeviceIdentity::new(dummy_mac(), None, None);
         let res = srv.handle_request(
             &msg,
             dummy_client_duid(),
@@ -1493,29 +1487,8 @@ mod tests {
             peer_ip(),
             &mut resp_vec,
         );
+        assert_eq!(iana_status(&res), Status::NotOnLink);
 
-        match res {
-            HandleResult::Reply(bytes, _, _, _, _, _, _) => {
-                let reply = decode_reply(bytes);
-                if let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) {
-                    if let Some(DhcpOption::StatusCode(status)) =
-                        iana.opts.get(OptionCode::StatusCode)
-                    {
-                        assert_eq!(status.status, Status::NotOnLink);
-                    } else {
-                        panic!("Missing StatusCode in IANA");
-                    }
-                } else {
-                    panic!("Missing IANA in Reply");
-                }
-            }
-            HandleResult::Ignore => panic!("Expected Reply with NotOnLink"),
-        }
-    }
-
-    #[test]
-    fn renew_no_binding_yields_status_code() {
-        let mut srv = dummy_server();
         let mut msg = Message::new(MessageType::Renew);
         msg.opts_mut()
             .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
@@ -1525,9 +1498,7 @@ mod tests {
             t2: 0,
             opts: DhcpOptions::new(),
         }));
-
         let mut resp_vec = Vec::with_capacity(1024);
-        let identity = DeviceIdentity::new(dummy_mac(), None, None);
         let res = srv.handle_renew(
             &msg,
             dummy_client_duid(),
@@ -1535,35 +1506,45 @@ mod tests {
             peer_ip(),
             &mut resp_vec,
         );
-
-        match res {
-            HandleResult::Reply(bytes, _, _, _, _, _, _) => {
-                let reply = decode_reply(bytes);
-                if let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) {
-                    if let Some(DhcpOption::StatusCode(status)) =
-                        iana.opts.get(OptionCode::StatusCode)
-                    {
-                        assert_eq!(status.status, Status::NoBinding);
-                    } else {
-                        panic!("Missing StatusCode in IANA");
-                    }
-                } else {
-                    panic!("Missing IANA in Reply");
-                }
-            }
-            HandleResult::Ignore => panic!("Expected Reply with NoBinding"),
-        }
+        assert_eq!(iana_status(&res), Status::NoBinding);
     }
 
+    /// RFC 8415 §18.3.7: a DECLINE for an address the client holds is acknowledged, the IA is
+    /// reported as released and the address is quarantined, so it is not offered again once the
+    /// client's binding is gone. The binding is committed to the context first, as the service
+    /// does after the REPLY (without it the server logs "no binding found" and ignores the
+    /// address).
     #[test]
-    fn decline_acknowledgment_and_blacklisting() {
+    fn decline_quarantines_the_address_of_a_committed_binding() {
         let mut srv = dummy_server();
         let ip: Ipv6Addr = "fd97:f00d:cafe:3731::101".parse().unwrap();
         let duid = dummy_client_duid();
         let mac = dummy_mac();
-
-        // Simulate allocation
-        srv.pool.allocate(&srv.ctx, &duid, 1, Some(mac), None);
+        // A one-address pool: after the client is gone the address is the only candidate, so
+        // a second client getting nothing proves it is quarantined (not merely taken).
+        srv.pool = Ipv6Pool::new(
+            &[Dhcpv6Pool {
+                range_start: Some(Ipv6AddrOrSuffix::Full(ip)),
+                range_end: Some(Ipv6AddrOrSuffix::Full(ip)),
+                ..Default::default()
+            }],
+            srv.cfg.ula_prefix,
+            64,
+        );
+        assert_eq!(
+            srv.pool.allocate(&srv.ctx, &duid, 1, Some(mac), None),
+            vec![ip]
+        );
+        let _ = srv
+            .ctx
+            .apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+                mac: Some(mac),
+                duid: duid.clone(),
+                iaid: 1,
+                ips: iter::once(ip).collect(),
+                expires: SystemTime::now() + Duration::from_hours(1),
+            })));
+        assert!(srv.pool.has_binding(&srv.ctx, &duid, 1));
 
         let mut msg = Message::new(MessageType::Decline);
         msg.opts_mut()
@@ -1585,53 +1566,73 @@ mod tests {
         let mut resp_vec = Vec::with_capacity(1024);
         let identity = DeviceIdentity::new(mac, None, None);
         let res = srv.handle_decline(&msg, &duid, Some(&identity), peer_ip(), &mut resp_vec);
+        let HandleResult::Reply(bytes, _, _, _, _, released, _) = res else {
+            panic!("Expected Decline acknowledgment");
+        };
+        assert_eq!(
+            released.na,
+            vec![1],
+            "the declined IA is reported as released"
+        );
+        let reply = decode_reply(bytes);
+        assert_eq!(reply.msg_type(), MessageType::Reply);
+        assert!(reply.opts().get(OptionCode::StatusCode).is_some());
 
-        match res {
-            HandleResult::Reply(bytes, _, _, _, _, _, _) => {
-                let reply = decode_reply(bytes);
-                assert_eq!(reply.msg_type(), MessageType::Reply);
-                assert!(reply.opts().get(OptionCode::StatusCode).is_some());
-            }
-            HandleResult::Ignore => panic!("Expected Decline acknowledgment"),
-        }
-
-        // Verify blacklist (ip is no longer available)
-        srv.pool.decline(ip);
+        // The binding is dropped (what the service does with `released`); the address stays
+        // out of the pool for everyone else.
+        let _ = srv.ctx.apply(DeviceUpdate::HostRemoved { mac });
+        let other = Duid::new(vec![0, 3, 0, 1, 9, 9, 9, 9, 9, 9]);
         let ips = srv
             .pool
-            .allocate(&srv.ctx, &dummy_client_duid(), 2, Some(mac), None);
-        assert!(!ips.contains(&ip));
+            .allocate(&srv.ctx, &other, 2, Some(MacAddr([9; 6])), None);
+        assert!(
+            ips.is_empty(),
+            "declined {ip} must not be offered again, got {ips:?}"
+        );
     }
 
+    /// Address lifetimes are capped by the lifetimes of the delegated WAN prefix (RFC 8415
+    /// §18.3.1: never promise longer than the prefix the address lives under) and follow the
+    /// configured lease time when the WAN prefix is unknown.
     #[test]
     fn lifetime_capping_respects_wan_prefix() {
-        let mut srv = dummy_server();
-        // WAN prefix lifetime = 3600s
-        srv.prefix_lifetimes = Some((1800, 3600));
+        let ia_addr_lifetimes = |srv: &mut Dhcpv6Server| {
+            let mut resp_vec = Vec::with_capacity(1024);
+            let identity = DeviceIdentity::new(dummy_mac(), None, None);
+            let res = srv.handle_solicit(
+                &build_solicit(true),
+                &dummy_client_duid(),
+                Some(&identity),
+                peer_ip(),
+                &mut resp_vec,
+            );
+            let HandleResult::Reply(bytes, ..) = res else {
+                panic!("Expected Reply");
+            };
+            let reply = decode_reply(bytes);
+            let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) else {
+                panic!("Missing IANA in Reply");
+            };
+            let Some(DhcpOption::IAAddr(ia_addr)) = iana.opts.get(OptionCode::IAAddr) else {
+                panic!("Missing IAAddr in IANA");
+            };
+            (ia_addr.preferred_life, ia_addr.valid_life)
+        };
 
-        let msg = build_solicit(true);
-        let mut resp_vec = Vec::with_capacity(1024);
-        let identity = DeviceIdentity::new(dummy_mac(), None, None);
-        let res = srv.handle_solicit(
-            &msg,
-            &dummy_client_duid(),
-            Some(&identity),
-            peer_ip(),
-            &mut resp_vec,
+        let mut srv = dummy_server();
+        assert_eq!(
+            ia_addr_lifetimes(&mut srv),
+            (43200, 86400),
+            "uncapped: lease_time"
         );
 
-        match res {
-            HandleResult::Reply(bytes, _, _, _, _, _, _) => {
-                let reply = decode_reply(bytes);
-                if let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA)
-                    && let Some(DhcpOption::IAAddr(ia_addr)) = iana.opts.get(OptionCode::IAAddr)
-                {
-                    assert_eq!(ia_addr.preferred_life, 1800);
-                    assert_eq!(ia_addr.valid_life, 3600);
-                }
-            }
-            HandleResult::Ignore => panic!("Expected Reply"),
-        }
+        let mut srv = dummy_server();
+        srv.prefix_lifetimes = Some((1800, 3600));
+        assert_eq!(
+            ia_addr_lifetimes(&mut srv),
+            (1800, 3600),
+            "capped by the WAN prefix"
+        );
     }
 
     #[test]
@@ -1671,7 +1672,7 @@ mod tests {
             ntp_servers: Vec::new(),
         };
         let pool = Ipv6Pool::new(&Vec::new(), Some(ula), 48);
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         let mut srv = Dhcpv6Server::new(cfg, pool, dummy_client_duid(), ctx);
 
         let mut msg = Message::new(MessageType::Solicit);
@@ -1714,25 +1715,34 @@ mod tests {
     #[test]
     fn test_boot_options() {
         let mut srv = dummy_server();
-        srv.cfg.boot_file = Some("http://[fd00::1]/boot/ipxe.efi".into());
-
         let mac = dummy_mac();
-        let mut reply = Message::new(MessageType::Reply);
-        reply.set_xid([1, 2, 3]);
+        let bootfile_url = |srv: &Dhcpv6Server, identity: Option<&DeviceIdentity>| {
+            let mut reply = Message::new(MessageType::Reply);
+            srv.add_boot_options(&mut reply, identity);
+            match reply.opts().get(OptionCode::Unknown(59)) {
+                Some(DhcpOption::Unknown(opt)) => Some(opt.data().to_vec()),
+                Some(other) => panic!("unexpected option 59 shape: {other:?}"),
+                None => None,
+            }
+        };
+        assert_eq!(bootfile_url(&srv, None), None, "no boot file configured");
 
-        // 1. Global config
-        srv.add_boot_options(&mut reply, None);
-        assert!(
-            reply.opts().get(OptionCode::Unknown(59)).is_some(),
-            "Missing Bootfile URL (Option 59)"
+        // 1. Global config: a full URL is passed through (Bootfile URL, RFC 5970).
+        srv.cfg.boot_file = Some("http://[fd00::1]/boot/ipxe.efi".into());
+        assert_eq!(
+            bootfile_url(&srv, None),
+            Some(b"http://[fd00::1]/boot/ipxe.efi".to_vec())
         );
 
-        // 2. Per-device override
-        let mut dev = Device::new(mac);
-        dev.identity_mut().hostname.name = "host".to_string();
-        dev.identity_mut().origin = Origin::Static;
-        dev.identity_mut().boot_file = Some("http://custom/boot.efi".into());
-        // Register it so srv.ctx can find it
+        // 1b. A bare file name is turned into a URL on the ULA.
+        srv.cfg.boot_file = Some("ipxe.efi".into());
+        assert_eq!(
+            bootfile_url(&srv, None),
+            Some(b"http://[fd97:f00d:cafe:3731::]:8080/boot/ipxe.efi".to_vec())
+        );
+        srv.cfg.boot_file = Some("http://[fd00::1]/boot/ipxe.efi".into());
+
+        // 2. A per-device boot file wins over the global one, only for that device.
         let _ = srv.ctx.apply(DeviceUpdate::CliHostUpdated {
             mac,
             update: Box::new(CliHostUpdate {
@@ -1746,19 +1756,21 @@ mod tests {
                 class: FieldUpdate::NoChange,
             }),
         });
-
         let identity = DeviceIdentity::new(mac, None, None);
-        let mut reply = Message::new(MessageType::Reply);
-        reply.set_xid([0, 1, 2]);
-        srv.add_boot_options(&mut reply, Some(&identity));
-        assert!(
-            reply.opts().get(OptionCode::Unknown(59)).is_some(),
-            "Missing custom Bootfile URL (Option 59)"
+        assert_eq!(
+            bootfile_url(&srv, Some(&identity)),
+            Some(b"http://custom/boot.efi".to_vec())
+        );
+        let other = DeviceIdentity::new(MacAddr([9; 6]), None, None);
+        assert_eq!(
+            bootfile_url(&srv, Some(&other)),
+            Some(b"http://[fd00::1]/boot/ipxe.efi".to_vec())
         );
     }
 
+    /// A RELEASE or DECLINE from a DUID that does not own the binding releases nothing.
     #[test]
-    fn unauthorized_v6_release_is_ignored() {
+    fn rogue_v6_release_and_decline_release_nothing() {
         let mut srv = dummy_server();
         let ctx = srv.ctx.clone();
         let duid_legit = Duid::new(vec![1, 2, 3]);
@@ -1766,7 +1778,6 @@ mod tests {
         let ip = "fd00::100".parse().unwrap();
         let iaid = 777;
 
-        // 1. DUID legit has the lease in context
         let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
             mac: Some(dummy_mac()),
             duid: duid_legit,
@@ -1775,91 +1786,39 @@ mod tests {
             expires: SystemTime::now() + Duration::from_hours(1),
         })));
 
-        // 2. DUID rogue tries to release the IP
-        let mut msg = Message::new(MessageType::Release);
-        msg.opts_mut()
-            .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
-        msg.opts_mut()
-            .insert(DhcpOption::ClientId(duid_rogue.bytes.to_vec()));
+        for kind in [MessageType::Release, MessageType::Decline] {
+            let mut msg = Message::new(kind);
+            msg.opts_mut()
+                .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
+            msg.opts_mut()
+                .insert(DhcpOption::ClientId(duid_rogue.bytes.to_vec()));
+            let mut iana_opts = DhcpOptions::new();
+            iana_opts.insert(DhcpOption::IAAddr(IAAddr {
+                addr: ip,
+                preferred_life: 3600,
+                valid_life: 3600,
+                opts: DhcpOptions::new(),
+            }));
+            msg.opts_mut().insert(DhcpOption::IANA(IANA {
+                id: iaid,
+                t1: 1800,
+                t2: 2880,
+                opts: iana_opts,
+            }));
 
-        let mut iana_opts = DhcpOptions::new();
-        iana_opts.insert(DhcpOption::IAAddr(IAAddr {
-            addr: ip,
-            preferred_life: 3600,
-            valid_life: 3600,
-            opts: DhcpOptions::new(),
-        }));
-        msg.opts_mut().insert(DhcpOption::IANA(IANA {
-            id: iaid,
-            t1: 1800,
-            t2: 2880,
-            opts: iana_opts,
-        }));
-
-        let mut resp_vec = Vec::new();
-        let res = srv.handle_release(&msg, &duid_rogue, None, peer_ip(), &mut resp_vec);
-
-        match res {
-            HandleResult::Reply(_, _, _, _, _, released, _) => {
-                assert!(
-                    released.na.is_empty(),
-                    "Rogue RELEASE should not release anything"
-                );
-            }
-            HandleResult::Ignore => panic!("Expected Reply"),
-        }
-    }
-
-    #[test]
-    fn unauthorized_v6_decline_is_ignored() {
-        let mut srv = dummy_server();
-        let ctx = srv.ctx.clone();
-        let duid_legit = Duid::new(vec![1, 2, 3]);
-        let duid_rogue = Duid::new(vec![9, 9, 9]);
-        let ip = "fd00::100".parse().unwrap();
-        let iaid = 777;
-
-        // 1. DUID legit has the lease
-        let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
-            mac: Some(dummy_mac()),
-            duid: duid_legit,
-            iaid,
-            ips: iter::once(ip).collect(),
-            expires: SystemTime::now() + Duration::from_hours(1),
-        })));
-
-        // 2. DUID rogue declines the IP
-        let mut msg = Message::new(MessageType::Decline);
-        msg.opts_mut()
-            .insert(DhcpOption::ServerId(srv.server_duid.bytes.to_vec()));
-        msg.opts_mut()
-            .insert(DhcpOption::ClientId(duid_rogue.bytes.to_vec()));
-
-        let mut iana_opts = DhcpOptions::new();
-        iana_opts.insert(DhcpOption::IAAddr(IAAddr {
-            addr: ip,
-            preferred_life: 3600,
-            valid_life: 3600,
-            opts: DhcpOptions::new(),
-        }));
-        msg.opts_mut().insert(DhcpOption::IANA(IANA {
-            id: iaid,
-            t1: 1800,
-            t2: 2880,
-            opts: iana_opts,
-        }));
-
-        let mut resp_vec = Vec::new();
-        let res = srv.handle_decline(&msg, &duid_rogue, None, peer_ip(), &mut resp_vec);
-
-        match res {
-            HandleResult::Reply(_, _, _, _, _, released, _) => {
-                assert!(
-                    released.na.is_empty(),
-                    "Rogue DECLINE should not release anything"
-                );
-            }
-            HandleResult::Ignore => panic!("Expected Reply"),
+            let mut resp_vec = Vec::new();
+            let res = if kind == MessageType::Release {
+                srv.handle_release(&msg, &duid_rogue, None, peer_ip(), &mut resp_vec)
+            } else {
+                srv.handle_decline(&msg, &duid_rogue, None, peer_ip(), &mut resp_vec)
+            };
+            let HandleResult::Reply(_, _, _, _, _, released, _) = res else {
+                panic!("Expected Reply for rogue {kind:?}");
+            };
+            assert!(
+                released.na.is_empty(),
+                "Rogue {kind:?} should not release anything"
+            );
         }
     }
 
@@ -1878,27 +1837,6 @@ mod tests {
         assert!(reply.opts().get(OptionCode::Unknown(2)).is_none());
         // Option 99 must be present
         assert!(reply.opts().get(OptionCode::Unknown(99)).is_some());
-    }
-
-    #[test]
-    fn invalid_v6_pool_range_underflow_protection() {
-        // Create pool configuration with range_start > range_end
-        let cfg = Dhcpv6Pool {
-            range_start: Some(Ipv6AddrOrSuffix::Full("fd00::200".parse().unwrap())),
-            range_end: Some(Ipv6AddrOrSuffix::Full("fd00::100".parse().unwrap())),
-            ..Default::default()
-        };
-        let range = PoolRange::from_config(&cfg);
-        // Should fallback to empty Floating range
-        assert!(matches!(range, PoolRange::Floating { .. }));
-        if let PoolRange::Floating {
-            start_suffix,
-            end_suffix,
-        } = range
-        {
-            assert_eq!(start_suffix, [0; 8]);
-            assert_eq!(end_suffix, [0; 8]);
-        }
     }
 
     #[test]

@@ -126,7 +126,7 @@ impl ClientContext {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_setup(&self, payload: SetupPayload) -> Response {
         let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Error {
+            return Response::Unavailable {
                 error: "Storage service not available".into(),
             };
         };

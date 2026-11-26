@@ -187,28 +187,20 @@ mod tests {
         p.into_state()
     }
 
-    /// A PD renumbering as networkd leaves it: the kernel dumps the new GUA first and the
-    /// withdrawn one (deprecated) after it. The new one must be picked, with its own lifetimes.
+    /// Which of the dumped addresses the picker reports, whatever the dump order: a PD
+    /// renumbering as networkd leaves it (new GUA first, the withdrawn deprecated one after, or
+    /// the reverse) must pick the new one with its own lifetimes; privacy and failed-DAD addresses
+    /// lose to stable ones, fixed ULA/IPv4 beat dynamic ones; only unusable GUAs leave it empty.
     #[test]
-    fn renumbering_picks_new_gua_over_deprecated_one() {
-        let state = pick(&[
-            msg("2001:db8:2::1", AddressFlags::empty(), (3600, 7200)),
-            msg("2001:db8:1::1", AddressFlags::Deprecated, (0, 5000)),
-        ]);
-        assert_eq!(state.gua, Some("2001:db8:2::1".parse().unwrap()));
-        assert_eq!((state.gua_preferred, state.gua_valid), (3600, 7200));
+    fn picks_the_usable_address_of_each_class() {
+        let new = msg("2001:db8:2::1", AddressFlags::empty(), (3600, 7200));
+        let old = msg("2001:db8:1::1", AddressFlags::Deprecated, (0, 5000));
+        for dump in [[new.clone(), old.clone()], [old, new]] {
+            let state = pick(&dump);
+            assert_eq!(state.gua, Some("2001:db8:2::1".parse().unwrap()));
+            assert_eq!((state.gua_preferred, state.gua_valid), (3600, 7200));
+        }
 
-        // Same with the opposite dump order.
-        let state = pick(&[
-            msg("2001:db8:1::1", AddressFlags::Deprecated, (0, 5000)),
-            msg("2001:db8:2::1", AddressFlags::empty(), (3600, 7200)),
-        ]);
-        assert_eq!(state.gua, Some("2001:db8:2::1".parse().unwrap()));
-        assert_eq!((state.gua_preferred, state.gua_valid), (3600, 7200));
-    }
-
-    #[test]
-    fn fixed_and_stable_addresses_win() {
         let state = pick(&[
             // Privacy (temporary) address, newest, dumped first.
             msg("2001:db8:1::abcd", AddressFlags::Secondary, (1800, 3600)),
@@ -230,10 +222,7 @@ mod tests {
         assert_eq!((state.gua_preferred, state.gua_valid), (3600, 7200));
         assert_eq!(state.ula, Some("fd00::1".parse().unwrap()));
         assert_eq!(state.v4, Some(("10.0.0.1".parse().unwrap(), 64)));
-    }
 
-    #[test]
-    fn only_unusable_addresses_leave_the_class_empty() {
         let state = pick(&[msg("2001:db8:1::1", AddressFlags::Dadfailed, (0, 0))]);
         assert_eq!(state.gua, None);
         assert_eq!((state.gua_preferred, state.gua_valid), (0, 0));

@@ -12,8 +12,8 @@ use lanforge_types::network::firewall::{
 };
 use lanforge_types::network::traffic::TrafficTelemetryResponse;
 use lanforge_types::system::{
-    Cap, PppoeStatusResponse, RaStatusResponse, ServiceBanner, ServiceId, ServiceState,
-    SystemStatus, TrafficStatusResponse,
+    Cap, PppoeStatusResponse, RaStatusResponse, RuntimeTasks, ServiceBanner, ServiceId,
+    ServiceState, SystemStatus, TrafficStatusResponse,
 };
 use lanforge_types::update::{DhcpV4PoolUpdate, DhcpV6PoolUpdate};
 use parking_lot::RwLock;
@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
@@ -124,6 +125,8 @@ pub struct ServiceRuntime {
     /// Config file problems found at the last load or reload, shown to the admin.
     pub config_issues: RwLock<Vec<String>>,
     pub compiled_caps: RwLock<SmallVec<[Cap; 32]>>,
+    /// The daemon's Tokio runtimes by name, for their task counts.
+    tokio_runtimes: RwLock<Vec<(&'static str, Handle)>>,
 }
 
 impl ServiceRuntime {
@@ -169,7 +172,32 @@ impl ServiceRuntime {
             config_change_lock: parking_lot::Mutex::new(()),
             config_issues: RwLock::new(Vec::new()),
             compiled_caps: RwLock::new(CompiledCaps::detect_default_compiled()),
+            tokio_runtimes: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Records a Tokio runtime under `name`, replacing one a restarted service left.
+    pub fn register_tokio_runtime(&self, name: &'static str, handle: Handle) {
+        let mut runtimes = self.tokio_runtimes.write();
+        runtimes.retain(|(n, _)| *n != name);
+        runtimes.push((name, handle));
+    }
+
+    /// Workers and live tasks of every registered Tokio runtime.
+    #[must_use]
+    pub fn tokio_runtime_tasks(&self) -> Vec<RuntimeTasks> {
+        self.tokio_runtimes
+            .read()
+            .iter()
+            .map(|(name, handle)| {
+                let metrics = handle.metrics();
+                RuntimeTasks {
+                    name: (*name).to_owned(),
+                    workers: metrics.num_workers(),
+                    alive_tasks: metrics.num_alive_tasks(),
+                }
+            })
+            .collect()
     }
 
     #[must_use]

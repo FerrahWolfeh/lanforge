@@ -41,6 +41,7 @@ pub fn router() -> Router<AppState> {
         .route("/setup-status", get(handle_setup_status))
         .route("/setup", post(handle_setup))
         .route("/service_banners", get(handle_service_banners))
+        .route("/memory", get(handle_memory))
         .route("/service/{id}/control", post(handle_service_control))
         .route("/service/{id}/stop-impact", get(handle_service_stop_impact))
         .route(
@@ -82,6 +83,11 @@ async fn handle_capabilities(State(state): State<AppState>) -> impl IntoResponse
 async fn handle_service_banners(State(state): State<AppState>) -> impl IntoResponse {
     let ctx = create_client_ctx(&state);
     crate::http_response!(ctx.handle_service_banners().await, ServiceBanners)
+}
+
+async fn handle_memory(State(state): State<AppState>) -> impl IntoResponse {
+    let ctx = create_client_ctx(&state);
+    crate::http_response!(ctx.handle_memory().await, Memory)
 }
 
 async fn handle_reload(State(state): State<AppState>) -> impl IntoResponse {
@@ -241,6 +247,11 @@ async fn handle_setup(
             .into_response(),
         ApiResponse::NotFound { error } => (
             StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        ApiResponse::Unavailable { error } => (
+            StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": error })),
         )
             .into_response(),

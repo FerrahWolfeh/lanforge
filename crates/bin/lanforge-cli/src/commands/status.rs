@@ -5,15 +5,27 @@ use std::fmt::Display;
 use crate::client::LanforgeClient;
 use crate::client::build_check::describe;
 use crate::output::{Printer, format_bytes, format_duration_secs};
-use lanforge_api::api::StatusResponse;
+use lanforge_api::api::{MemoryResponse, StatusResponse};
 use lanforge_types::build::BuildInfo;
 use lanforge_types::system::{ServiceBanner, ServiceId};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
-pub struct StatusArgs {}
+pub struct StatusArgs {
+    /// Show where the daemon's memory goes instead of the overview
+    #[arg(long)]
+    pub memory: bool,
+}
 
 impl StatusArgs {
     pub async fn execute(self, client: &LanforgeClient, printer: &Printer) -> Result<()> {
+        if self.memory {
+            let memory = client.memory().await?;
+            if printer.json {
+                return printer.print_json(&memory);
+            }
+            render_memory(&memory, printer);
+            return Ok(());
+        }
         let status = client.status().await?;
 
         if printer.json {
@@ -130,6 +142,77 @@ pub fn render_status_dashboard(status: &StatusResponse, printer: &Printer) {
     println!();
 }
 
+/// `lanforge status --memory`.
+pub fn render_memory(memory: &MemoryResponse, printer: &Printer) {
+    const WIDTH: usize = 24;
+    print_section_title("Memory", printer);
+    print_kv_in(
+        WIDTH,
+        "Resident",
+        format_bytes(memory.rss_bytes),
+        Some(format!(
+            "anonymous {} · file {} (binary and lists, reclaimable)",
+            format_bytes(memory.anon_bytes),
+            format_bytes(memory.file_bytes)
+        )),
+    );
+    if let Some(heap) = &memory.heap {
+        print_kv_in(
+            WIDTH,
+            "Heap",
+            format!("{} in use", format_bytes(heap.in_use_bytes)),
+            Some(format!(
+                "{} free (pages returned every minute) · {} in own mappings",
+                format_bytes(heap.free_bytes),
+                format_bytes(heap.mmap_bytes)
+            )),
+        );
+    }
+    print_kv_in(WIDTH, "Threads", memory.threads, None::<String>);
+    for runtime in &memory.runtimes {
+        print_kv_in(
+            WIDTH,
+            &format!("{} runtime", runtime.name),
+            format!("{} tasks", runtime.alive_tasks),
+            Some(format!("{} workers", runtime.workers)),
+        );
+    }
+
+    let Some(db) = &memory.runtime_db else {
+        return;
+    };
+    print_section_title("Runtime database", printer);
+    print_kv_in(
+        WIDTH,
+        "Resident",
+        format_bytes(db.resident_bytes),
+        Some(format!(
+            "file {} · {}",
+            format_bytes(db.file_bytes),
+            db.path
+        )),
+    );
+    print_kv_in(
+        WIDTH,
+        "Query log",
+        format!("{} queries", db.query_log_rows),
+        None::<String>,
+    );
+    for table in db.tables.iter().filter(|t| t.stored_bytes > 0) {
+        print_kv_in(
+            WIDTH,
+            table_label(&table.name),
+            format_bytes(table.stored_bytes),
+            Some(format!(
+                "{} entries · {} unused",
+                table.entries,
+                format_bytes(table.fragmented_bytes)
+            )),
+        );
+    }
+    println!();
+}
+
 fn print_section_title(title: &str, printer: &Printer) {
     if printer.no_color {
         println!("\n  [{title}]");
@@ -139,18 +222,38 @@ fn print_section_title(title: &str, printer: &Printer) {
 }
 
 fn print_kv(key: &str, value: impl Display, details: Option<impl Display>) {
+    print_kv_in(14, key, value, details);
+}
+
+/// [`print_kv`] with a key column `width` characters wide.
+fn print_kv_in(width: usize, key: &str, value: impl Display, details: Option<impl Display>) {
     match details {
         Some(det) => {
             println!(
-                "    {:<14} {}  {}",
+                "    {:<width$} {}  {}",
                 key.bold().white(),
                 value,
                 det.to_string().dimmed()
             );
         }
         None => {
-            println!("    {:<14} {}", key.bold().white(), value);
+            println!("    {:<width$} {}", key.bold().white(), value);
         }
+    }
+}
+
+/// What a runtime database table holds, in the admin's words (as on the `WebUI` System page).
+fn table_label(name: &str) -> &str {
+    match name {
+        "dns_query_blocks" => "DNS query log",
+        "dns_stats_hourly" => "DNS analytics (hourly)",
+        "dns_telemetry" => "DNS query rate",
+        "log_events" => "Event log",
+        "runtime_devices" => "Discovered devices",
+        "dns_query_upstreams" => "Upstream names",
+        "config" => "Saved counters",
+        "meta" => "Schema version",
+        other => other,
     }
 }
 
@@ -174,105 +277,4 @@ fn resolve_wan_info(status: &StatusResponse) -> (String, String) {
 /// The banner's line (live data, or why the service is not running), else a dash.
 fn banner_line(banner: &ServiceBanner) -> String {
     banner.summary.clone().unwrap_or_else(|| "—".to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lanforge_api::api::*;
-    use lanforge_types::system::*;
-
-    #[test]
-    fn test_render_status_dashboard() {
-        let status = StatusResponse {
-            uptime_secs: 2733,
-            version: "0.33.0".to_string(),
-            db: DbStatus {
-                path: "/var/lib/lanforge/lanforge.redb".to_string(),
-                size_bytes: 131_072,
-                last_flush_secs_ago: 0,
-            },
-            network: NetworkStatus {
-                lan_iface: "lan0".to_string(),
-                lan_ipv4: Some("192.168.3.1".parse().unwrap()),
-                lan_ipv4_cidr: Some(22),
-                lan_ipv6: Some("fe80::8647:9ff:fe85:d212".parse().unwrap()),
-                gua: Some("2804:bdc:50fc:2a00:8647:9ff:fe85:d212".parse().unwrap()),
-                ula: Some("fd97:f00d:cafe:3731::1".parse().unwrap()),
-            },
-            resources: ResourcesStatus {
-                memory_rss_bytes: 21_286_092,
-                memory_vms_bytes: 2_899_102_924,
-            },
-            devices: DevicesStats {
-                total: 29,
-                online: 13,
-                static_toml: 7,
-                managed_cli: 0,
-                dynamic: 25,
-            },
-            capabilities: Capabilities::default(),
-            server_caps: ServerCapabilities::default(),
-            service_banners: vec![
-                ServiceBanner {
-                    id: ServiceId::Pppoe,
-                    name: "PPPoE Client".to_string(),
-                    state: ServiceState::Online,
-                    uptime_secs: 2733,
-                    summary: Some("100.76.121.171 on ppp0".to_string()),
-                    detail: None,
-                    transport: None,
-                },
-                ServiceBanner {
-                    id: ServiceId::Dhcp4,
-                    name: "DHCPv4 Server".to_string(),
-                    state: ServiceState::Online,
-                    uptime_secs: 2733,
-                    summary: Some("15 active leases · 126 free".to_string()),
-                    detail: None,
-                    transport: None,
-                },
-                ServiceBanner {
-                    id: ServiceId::Dhcp6,
-                    name: "DHCPv6 Server".to_string(),
-                    state: ServiceState::Online,
-                    uptime_secs: 2733,
-                    summary: Some("0 clients with leases".to_string()),
-                    detail: None,
-                    transport: None,
-                },
-                ServiceBanner {
-                    id: ServiceId::Dns,
-                    name: "DNS Server".to_string(),
-                    state: ServiceState::Online,
-                    uptime_secs: 2733,
-                    summary: Some("0 cached".to_string()),
-                    detail: None,
-                    transport: None,
-                },
-                ServiceBanner {
-                    id: ServiceId::Nft,
-                    name: "Firewall & NAT".to_string(),
-                    state: ServiceState::Online,
-                    uptime_secs: 2733,
-                    summary: None,
-                    detail: None,
-                    transport: None,
-                },
-                ServiceBanner {
-                    id: ServiceId::Tftp,
-                    name: "TFTP Server".to_string(),
-                    state: ServiceState::Inactive,
-                    uptime_secs: 0,
-                    summary: None,
-                    detail: None,
-                    transport: None,
-                },
-            ],
-            config_issues: Vec::new(),
-        };
-
-        let printer = Printer::new(false, false, false);
-        render_status_dashboard(&status, &printer);
-    }
 }

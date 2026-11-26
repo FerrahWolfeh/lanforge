@@ -791,7 +791,7 @@ fn apply_learned_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{create_test_v6_config, init_test_context};
+    use crate::integration_tests::common::{create_test_v6_config, init_test_context};
     use lanforge_types::device::IPv6State;
 
     fn leased(ctx: &LanforgeContext, mac: MacAddr) -> Vec<Ipv6Addr> {
@@ -812,7 +812,7 @@ mod tests {
     /// renumber replaces the GUA at once.
     #[test]
     fn a_binding_keeps_every_address_of_the_ia() {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         let cfg = create_test_v6_config();
         let pool = pool::Ipv6Pool::new(&cfg.pools, cfg.ula_prefix, cfg.ula_prefix_len);
         let mut server = server::Dhcpv6Server::new(

@@ -48,7 +48,7 @@ impl ClientContext {
             });
         }
 
-        Response::Error {
+        Response::Unavailable {
             error: "DNS service or cache not available".into(),
         }
     }
@@ -69,7 +69,7 @@ impl ClientContext {
             }));
         }
 
-        Response::Error {
+        Response::Unavailable {
             error: "DNS service or cache not available".into(),
         }
     }

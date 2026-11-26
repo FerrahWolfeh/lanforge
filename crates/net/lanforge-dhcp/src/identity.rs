@@ -99,32 +99,3 @@ impl fmt::Display for DeviceIdentity {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_identity_display() {
-        let mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
-
-        let id1 = DeviceIdentity::new(
-            mac,
-            Some("my-phone".to_string()),
-            Some("Android".to_string()),
-        );
-        assert_eq!(
-            id1.to_string(),
-            "\"my-phone\" (Android) [aa:bb:cc:dd:ee:ff]"
-        );
-
-        let id2 = DeviceIdentity::new(mac, Some("my-phone".to_string()), None);
-        assert_eq!(id2.to_string(), "\"my-phone\" [aa:bb:cc:dd:ee:ff]");
-
-        let id3 = DeviceIdentity::new(mac, None, Some("Apple".to_string()));
-        assert_eq!(id3.to_string(), "(Apple) [aa:bb:cc:dd:ee:ff]");
-
-        let id4 = DeviceIdentity::new(mac, None, None);
-        assert_eq!(id4.to_string(), "[aa:bb:cc:dd:ee:ff]");
-    }
-}

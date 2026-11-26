@@ -194,30 +194,4 @@ mod tests {
         assert_eq!(rules.verdict("kept.com").map(|v| v.action), Some(BLOCK));
         assert_eq!((rules.block_len(), rules.allow_len()), (1, 0));
     }
-
-    /// The owner's 4 Bradesco allows, written by the config cut-over as `@@||x^`: the domains and
-    /// every subdomain are allowed, as the stored allowlist did.
-    #[test]
-    fn owner_bradesco_allows() {
-        let rules = ManualRules::from_text(
-            "@@||app-measurement.com^\n@@||www.googletagmanager.com^\n\
-             @@||js-cdn.dynatrace.com^\n@@||analytics.google.com^\n",
-        );
-        for qname in [
-            "app-measurement.com",
-            "region1.app-measurement.com",
-            "www.googletagmanager.com",
-            "js-cdn.dynatrace.com",
-            "analytics.google.com",
-        ] {
-            assert_eq!(
-                rules.verdict(qname).map(|v| v.action),
-                Some(ALLOW),
-                "{qname}"
-            );
-        }
-        for qname in ["googletagmanager.com", "dynatrace.com", "google.com"] {
-            assert_eq!(rules.verdict(qname), None, "{qname}");
-        }
-    }
 }

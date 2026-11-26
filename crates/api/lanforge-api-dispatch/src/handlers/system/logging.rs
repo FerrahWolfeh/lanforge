@@ -13,7 +13,7 @@ impl ClientContext {
     fn log_levels(&self) -> Result<Arc<LogLevels>, Response> {
         self.ctx
             .get_shared::<LogLevels>()
-            .ok_or_else(|| Response::Error {
+            .ok_or_else(|| Response::Unavailable {
                 error: "log filter control is not available".into(),
             })
     }

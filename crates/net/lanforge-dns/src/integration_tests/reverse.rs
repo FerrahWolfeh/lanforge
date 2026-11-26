@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 /// A UDP resolver that answers every PTR question with one fixed name and counts the queries;
 /// an empty name makes it mute (a tailnet peer's resolver that never answers).
@@ -274,31 +274,44 @@ async fn reverse_resolver_change_applies_in_place() {
 }
 
 /// A client in a reverse subnet is named from its resolver's PTR answer (a transient host),
-/// by its raw host name: the first label.
+/// by its raw host name: the first label. Tailscale space is tagged as such, any other
+/// client as a plain local PTR.
 #[tokio::test]
 async fn client_in_a_reverse_subnet_gets_named() {
     let ctx = init_test_context();
     let tailnet = PtrUpstream::spawn("archie.tailnet.ts.net.").await;
-    ctx.set_reverse_resolvers(vec![reverse("100.64.0.0/10", &tailnet)]);
+    let lan = PtrUpstream::spawn("socket-transient.local.").await;
+    ctx.set_reverse_resolvers(vec![
+        reverse("100.64.0.0/10", &tailnet),
+        reverse("10.9.8.0/24", &lan),
+    ]);
     let handle = serve(&ctx).await;
-    let client_ip: IpAddr = "100.64.0.5".parse().expect("client address");
 
-    let query = DnsPacketBuilder::query("nonexistent.lan", DnsRecordType::A).build_bytes();
-    handle
-        .inject(query, SocketAddr::new(client_ip, 40000))
-        .await;
-    handle.recv_reply().await.expect("a reply");
+    for (ip, name, origin) in [
+        ("100.64.0.5", "archie", TransientOrigin::Tailscale),
+        ("10.9.8.7", "socket-transient", TransientOrigin::LocalPtr),
+    ] {
+        let client_ip: IpAddr = ip.parse().expect("client address");
+        let query = DnsPacketBuilder::query("nonexistent.lan", DnsRecordType::A).build_bytes();
+        handle
+            .inject(query, SocketAddr::new(client_ip, 40000))
+            .await;
+        timeout(Duration::from_secs(2), handle.recv_reply())
+            .await
+            .expect("a reply in time")
+            .expect("a reply");
 
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let host = loop {
-        if let Some(host) = ctx.get_transient_host(&client_ip) {
-            break host;
-        }
-        assert!(Instant::now() < deadline, "the client was never named");
-        sleep(Duration::from_millis(10)).await;
-    };
-    assert_eq!(host.hostname.name, "archie");
-    assert_eq!(host.origin, TransientOrigin::Tailscale);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let host = loop {
+            if let Some(host) = ctx.get_transient_host(&client_ip) {
+                break host;
+            }
+            assert!(Instant::now() < deadline, "{ip} was never named");
+            sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(host.hostname.name, name);
+        assert_eq!(host.origin, origin);
+    }
     ctx.terminate();
 }
 

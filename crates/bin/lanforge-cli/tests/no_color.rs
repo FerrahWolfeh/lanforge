@@ -27,26 +27,16 @@ fn stderr_with(no_color: &str) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// `NO_COLOR=1` (and any other non-empty value) never stops a command; the failed command prints
+/// one plain `error:` line and exits 1: no ANSI codes, no `Location:` of the CLI source and no
+/// backtrace hint, which made a daemon refusal look like a crash.
 #[test]
-fn no_color_one_does_not_stop_the_cli() {
-    for value in ["1", "yes", "true", ""] {
+fn no_color_never_stops_the_cli_and_an_error_is_one_plain_line() {
+    for value in ["yes", "true", ""] {
         let err = stderr_with(value);
         assert!(!err.contains("--no-color"), "NO_COLOR={value:?}: {err}");
     }
-}
 
-/// The error report is plain too.
-#[test]
-fn no_color_set_leaves_no_ansi_codes() {
-    let err = stderr_with("1");
-    assert!(err.contains("error"), "{err:?}");
-    assert!(!err.contains('\u{1b}'), "{err:?}");
-}
-
-/// A failed command prints one `error:` line and exits 1: no `Location:` of the CLI source and no
-/// backtrace hint, which made a daemon refusal look like a crash.
-#[test]
-fn an_error_is_one_line_and_exit_code_one() {
     let out = Command::new(env!("CARGO_BIN_EXE_lanforge"))
         .args(["-s", "/nonexistent/lanforge.sock", "status"])
         .env("NO_COLOR", "1")
@@ -59,6 +49,8 @@ fn an_error_is_one_line_and_exit_code_one() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("--no-color"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err:?}");
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert_eq!(err.lines().count(), 1, "{err}");
     assert!(

@@ -4,8 +4,6 @@ pub mod handlers;
 #[cfg(test)]
 use lanforge_db as _;
 #[cfg(test)]
-use lanforge_dhcp as _;
-#[cfg(test)]
 use tempfile as _;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -20,11 +18,11 @@ use lanforge_api::api::{
     DnsAdblockUrlsResponse, DnsAllowlistResponse, DnsAnalyticsResponse, DnsCacheResponse,
     DnsCacheStatsExtResponse, DnsQueryLogResponse, DnsQueryResponse, DnsReverseResolversResponse,
     DnsRewritesResponse, DnsStatsResponse, DnsUpstreamModeResponse, DnsUpstreamsResponse,
-    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, Response, RpcCallError,
-    ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest, SetupPayload,
-    SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse, SystemConfigExport,
-    SystemConfigImportResponse, TransientHostsResponse, UserListResponse, UserResponse,
-    WhoisResponse,
+    EventKind, HostConfigEntry, HostsResponse, LeasesResponse, MemoryResponse, Response,
+    RpcCallError, ServiceBannersResponse, ServiceStopImpactResponse, SetLogLevelRequest,
+    SetupPayload, SetupResponse, SetupStatusResponse, SimpleSuccess, StatusResponse,
+    SystemConfigExport, SystemConfigImportResponse, TransientHostsResponse, UserListResponse,
+    UserResponse, WhoisResponse,
 };
 use lanforge_api::rpc::LanforgeRpc;
 use lanforge_core::context::LanforgeContext;
@@ -764,6 +762,13 @@ impl LanforgeRpc for ClientContext {
         }
     }
 
+    async fn memory(&self) -> Result<Box<MemoryResponse>, RpcCallError> {
+        match self.handle_memory().await {
+            Response::Memory(m) => Ok(m),
+            other => Err(Self::map_failure(other)),
+        }
+    }
+
     async fn system_config_toml(&self) -> Result<String, RpcCallError> {
         self.export_system_config_toml()
             .map_err(RpcCallError::NotFound)
@@ -1099,6 +1104,7 @@ impl ClientContext {
         match response {
             Response::Rejected { error } => RpcCallError::Rejected(error),
             Response::NotFound { error } => RpcCallError::NotFound(error),
+            Response::Unavailable { error } => RpcCallError::Unavailable(error),
             Response::Error { error } => Self::map_error(error),
             _ => RpcCallError::InvalidResponseType,
         }

@@ -6,6 +6,7 @@ pub mod log;
 pub mod log_filter;
 pub mod name_bindings;
 pub mod prefix;
+mod query_log;
 pub mod tables;
 pub mod user;
 
@@ -13,6 +14,7 @@ use lanforge_crypto::token_digest;
 use lanforge_db_core::DbError;
 use lanforge_db_core::config_keys::IN_USE;
 use lanforge_types::auth::ApiTokenEntry;
+use parking_lot::RwLock;
 pub use redb;
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde::Serialize;
@@ -25,9 +27,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use tables::{
     TABLE_ADBLOCK_RULES, TABLE_ADBLOCK_URLS, TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES,
-    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_REWRITES, TABLE_DNS_STATS_HOURLY,
-    TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META, TABLE_RUNTIME_DEVICES,
-    TABLE_STATIC_HOSTS, TABLE_USERS,
+    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_REWRITES,
+    TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META,
+    TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
 };
 
 pub use self::DbWriteTx as WriteTx;
@@ -54,6 +56,11 @@ pub(crate) fn encode_into<T: Serialize + ?Sized>(
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DbError> {
+    decode_ref(bytes)
+}
+
+/// [`decode`] for types that borrow from `bytes` (`&str` keys): no copy of the text.
+pub(crate) fn decode_ref<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DbError> {
     let Some((&version, payload)) = bytes.split_first() else {
         return Err(DbError::Validation("empty encoded database value".into()));
     };
@@ -114,6 +121,11 @@ pub struct RedbDatabase {
     pub(crate) path: Option<PathBuf>,
     pub(crate) log_seq: Arc<AtomicU64>,
     pub(crate) last_prune: Arc<AtomicI64>,
+    /// [`TABLE_DNS_QUERY_UPSTREAMS`] in index order; query rows store the index.
+    pub(crate) query_upstreams: Arc<RwLock<Vec<Arc<str>>>>,
+    /// Rows in [`TABLE_DNS_QUERY_BLOCKS`], kept beside the blocks so paging and the cap need
+    /// not read every block.
+    pub(crate) query_rows: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for RedbDatabase {
@@ -129,8 +141,10 @@ impl RedbDatabase {
     pub const CURRENT_SCHEMA_VERSION: u32 = 4;
     /// Read cache of the runtime database (redb's default is 1 GiB). Its file is on tmpfs, so
     /// cached pages were a second copy of RAM: at the 100k-query log cap the process held
-    /// ~40 MB of cache beside the ~33 MB file; with 4 MiB it holds ~14 MB, at the same speed.
-    pub const RUNTIME_CACHE_BYTES: usize = 4 << 20;
+    /// ~40 MB of cache beside the ~33 MB file. With the box's real log read by the `WebUI`, 4 MiB
+    /// left 14.2 MB anonymous and 1 MiB 7.5 MB: the full-log scans are bound by decoding, not
+    /// I/O (67 vs 71 ms), and the analytics page by the hourly buckets (5.9 vs 4.4 ms).
+    pub const RUNTIME_CACHE_BYTES: usize = 1 << 20;
     /// Independent schema version for volatile runtime tables.
     pub const RUNTIME_SCHEMA_VERSION: u32 = 1;
 
@@ -156,14 +170,27 @@ impl RedbDatabase {
             .create(p)
             .map_err(|e| DbError::Backend(e.to_string()))?;
         tracing::debug!("Redb database opened at {}", p.display());
-        let this = Self {
+        let mut this = Self {
             db: Arc::new(db),
             volatile,
             path: Some(p.to_path_buf()),
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
+            query_upstreams: Arc::default(),
+            query_rows: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
+        this.load_query_log()?;
+        if this.migrate_hourly_stats()? {
+            // The rewrite frees pages that redb only gives back by compacting; on tmpfs they
+            // would stay RAM. Nothing else holds the database yet.
+            if let Some(db) = Arc::get_mut(&mut this.db) {
+                match db.compact() {
+                    Ok(_) => tracing::info!(path = %p.display(), "Compacted the runtime database"),
+                    Err(e) => tracing::warn!("Could not compact the runtime database: {e}"),
+                }
+            }
+        }
         Ok(this)
     }
 
@@ -182,8 +209,12 @@ impl RedbDatabase {
             path: None, // Marked None so is_in_memory() returns true
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
+            query_upstreams: Arc::default(),
+            query_rows: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
+        this.load_query_log()?;
+        this.migrate_hourly_stats()?;
         Ok(this)
     }
 
@@ -602,13 +633,15 @@ impl RedbDatabase {
         remove_table!(TABLE_ADBLOCK_URLS);
         remove_table!(TABLE_ADBLOCK_RULES);
         remove_table!(TABLE_LOG_EVENTS);
-        remove_table!(TABLE_DNS_QUERIES);
+        remove_table!(TABLE_DNS_QUERY_BLOCKS);
+        remove_table!(TABLE_DNS_QUERY_UPSTREAMS);
         remove_table!(TABLE_DNS_TELEMETRY);
         remove_table!(TABLE_DNS_STATS_HOURLY);
         remove_table!(TABLE_META);
         write_txn
             .commit()
             .map_err(|e| DbError::Backend(e.to_string()))?;
+        self.reset_query_log();
         Ok(())
     }
 }
@@ -920,29 +953,202 @@ mod tests {
         }
     }
 
-    /// Rows written before `repeats` existed (postcard is positional: they lack the last field)
-    /// still read, as one query each, in every reader of the query table.
+    /// The query log reads back exactly what was logged across reopens: an answer that only
+    /// looks like an address (non-canonical) stays text, and upstream indexes stay stable.
     #[test]
-    fn query_rows_from_before_repeats_still_read() {
+    fn query_log_round_trips_across_reopen() {
+        use lanforge_db_core::LogStore;
+        use lanforge_types::network::dns::{
+            DnsRecordType, FilterAction, FilterMatch, FilterOrigin, TransportProtocol,
+        };
+        use lanforge_types::network::{QueryLogEntry, QueryResult};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.redb");
+        // Recent enough that the 7-day prune keeps every row.
+        let base = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 3600;
+        let entry = |seq: u64, answer: Option<&str>, upstream: Option<&str>| QueryLogEntry {
+            timestamp: base + seq,
+            src_ip: if seq.is_multiple_of(2) {
+                "192.168.1.60".parse().unwrap()
+            } else {
+                "2001:db8::60".parse().unwrap()
+            },
+            domain: Arc::from(format!("host{seq}.example").as_str()),
+            upstream_us: 900,
+            qtype: DnsRecordType::AAAA,
+            result: QueryResult::Forwarded,
+            cached: seq == 3,
+            src_mac: Some(MacAddr([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01])),
+            answer: answer.map(str::to_owned),
+            protocol: TransportProtocol::Udp,
+            filter: (seq == 4).then(|| {
+                Box::new(FilterMatch {
+                    action: FilterAction::Block,
+                    origin: FilterOrigin::List { source_id: -7 },
+                    rule: Some("||ads.example^".into()),
+                    important: true,
+                })
+            }),
+            coalesce_id: (seq == 5).then_some(42),
+            repeats: 3,
+            upstream: upstream.map(Arc::from),
+        };
+        let logged = [
+            entry(1, Some("192.0.2.1"), Some("udp://1.1.1.1:53")),
+            entry(2, Some("2001:db8::1"), Some("tls://dns.google")),
+            entry(3, Some("2001:DB8::1"), Some("udp://1.1.1.1:53")),
+            entry(4, Some("BLOCKED"), None),
+            entry(
+                5,
+                Some("SERVFAIL: timed out"),
+                Some("udp://[2606:4700:4700::1111]:53"),
+            ),
+            entry(6, None, None),
+        ];
+        {
+            let db = RedbDatabase::open_volatile(&path).unwrap();
+            let (first, rest) = logged.split_at(2);
+            db.record_dns_queries_batch(&first.iter().cloned().map(Arc::new).collect::<Vec<_>>())
+                .unwrap();
+            db.record_dns_queries_batch(&rest.iter().cloned().map(Arc::new).collect::<Vec<_>>())
+                .unwrap();
+        }
+
+        let db = RedbDatabase::open_volatile(&path).unwrap();
+        // A name first seen after the reopen takes the next index, not one already in use.
+        let late = entry(7, None, Some("https://dns.quad9.net/dns-query"));
+        db.record_dns_queries_batch(&[Arc::new(late.clone())])
+            .unwrap();
+        let (mut rows, total) = db
+            .get_dns_query_history(10, None, None, None, None, None)
+            .unwrap();
+        assert_eq!(total, 7);
+        rows.reverse();
+        let expected: Vec<String> = logged
+            .iter()
+            .chain([&late])
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let read: Vec<String> = rows.iter().map(|e| format!("{e:?}")).collect();
+        assert_eq!(read, expected);
+    }
+
+    /// An hourly record from before `client_domains` became indexes (`"ip|domain"` text keys)
+    /// is rewritten at open, and every analytics reader returns what it held.
+    #[test]
+    fn hourly_stats_with_text_pairs_are_rewritten_at_open() {
+        use lanforge_db_core::LogStore;
+        use std::collections::BTreeMap;
+
+        #[derive(serde::Serialize)]
+        struct HourlyV1 {
+            total: u64,
+            blocked: u64,
+            domains: BTreeMap<String, u64>,
+            clients: BTreeMap<String, u64>,
+            qtypes: BTreeMap<u16, u64>,
+            protocols: BTreeMap<String, u64>,
+            blocked_domains: BTreeMap<String, u64>,
+            blocked_clients: BTreeMap<String, u64>,
+            others: [u64; 6],
+            client_domains: BTreeMap<String, u64>,
+            other_client_domains: u64,
+        }
+        let map = |rows: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            rows.iter().map(|&(k, n)| (k.to_owned(), n)).collect()
+        };
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let hour = now / 3600 * 3600;
+        let v1 = HourlyV1 {
+            total: 9,
+            blocked: 2,
+            domains: map(&[("a.example", 4), ("b.example", 3)]),
+            clients: map(&[("192.168.1.5", 5), ("2001:db8::7", 4)]),
+            qtypes: [(1, 6), (28, 3)].into_iter().collect(),
+            protocols: map(&[("udp", 9)]),
+            blocked_domains: map(&[("ads.example", 2)]),
+            blocked_clients: map(&[("2001:db8::7", 2)]),
+            others: [0; 6],
+            client_domains: map(&[
+                ("192.168.1.5|a.example", 4),
+                ("192.168.1.5|b.example", 1),
+                ("2001:db8::7|b.example", 2),
+            ]),
+            other_client_domains: 0,
+        };
+        let db = RedbDatabase::open_in_memory();
+        let txn = db.db.begin_write().unwrap();
+        txn.open_table(TABLE_DNS_STATS_HOURLY)
+            .unwrap()
+            .insert(hour, encode(&v1).unwrap().as_slice())
+            .unwrap();
+        txn.commit().unwrap();
+        db.migrate_hourly_stats().unwrap();
+
+        let analytics = db.get_dns_analytics(10, None).unwrap();
+        assert_eq!(
+            analytics.top_domains,
+            vec![("a.example".into(), 4), ("b.example".into(), 3)]
+        );
+        assert_eq!(
+            analytics.top_clients,
+            vec![("192.168.1.5".into(), 5, 0), ("2001:db8::7".into(), 4, 2)]
+        );
+        assert_eq!(
+            analytics.top_blocked_domains,
+            vec![("ads.example".into(), 2)]
+        );
+        assert_eq!(analytics.query_types, vec![(1, 6), (28, 3)]);
+        assert_eq!(analytics.protocol_stats, vec![("udp".into(), 9)]);
+        assert_eq!(
+            db.get_dns_top_domains_for_client("192.168.1.5", 10)
+                .unwrap(),
+            vec![("a.example".into(), 4), ("b.example".into(), 1)]
+        );
+        assert_eq!(
+            db.get_dns_top_domains_for_client("2001:db8::7", 10)
+                .unwrap(),
+            vec![("b.example".into(), 2)]
+        );
+        assert_eq!(
+            db.get_dns_blocked_query_rate(hour, now).unwrap(),
+            vec![(hour, 2)]
+        );
+    }
+
+    /// Clients seen only blocked fill `clients` up to the cardinality cap without adding pairs;
+    /// a new client's answered query then makes a (client, domain) pair with nothing to point at.
+    /// It is counted as other, never pinned to another client, and pairs of listed clients keep
+    /// pointing at their own client.
+    #[test]
+    fn hourly_pairs_past_the_client_cap_fold_into_other() {
         use lanforge_db_core::LogStore;
         use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
         use lanforge_types::network::{QueryLogEntry, QueryResult};
-        use std::time::{SystemTime, UNIX_EPOCH};
+        use std::net::IpAddr;
 
-        let db = RedbDatabase::open_in_memory();
         let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+            .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let entry = QueryLogEntry {
-            timestamp: now,
-            src_ip: "192.168.1.60".parse().unwrap(),
-            domain: Arc::from("old.example"),
+        let hour = now / 3600 * 3600;
+        let query = |i: u32, domain: &str, result: QueryResult| QueryLogEntry {
+            timestamp: hour + 1,
+            src_ip: IpAddr::from((0x0a00_0000_u32 + i).to_be_bytes()),
+            domain: Arc::from(domain),
             upstream_us: 0,
             qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
+            result,
             cached: false,
-            src_mac: Some("aa:bb:cc:dd:ee:01".parse().unwrap()),
+            src_mac: None,
             answer: None,
             protocol: TransportProtocol::Udp,
             filter: None,
@@ -950,96 +1156,33 @@ mod tests {
             repeats: 1,
             upstream: None,
         };
-        let mut old_row = encode(&entry).unwrap();
-        assert_eq!(
-            old_row.pop(),
-            Some(0),
-            "upstream = None is the trailing byte"
-        );
-        assert_eq!(
-            old_row.pop(),
-            Some(1),
-            "repeats = 1 is the varint before it"
-        );
-        let txn = db.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(TABLE_DNS_QUERIES).unwrap();
-            table.insert((now, 0), old_row.as_slice()).unwrap();
-        }
-        txn.commit().unwrap();
-
-        let (rows, total) = db
-            .get_dns_query_history(10, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(total, 1);
-        assert_eq!(rows[0].domain.as_ref(), "old.example");
-        assert_eq!(rows[0].repeats, 1);
-        assert_eq!(
-            // A MAC client is counted from the table itself (an IP one from the hourly stats).
-            db.get_dns_top_domains_for_client("aa:bb:cc:dd:ee:01", 5)
-                .unwrap(),
-            vec![("old.example".to_string(), 1)]
-        );
-        let detailed = db.get_dns_query_rate_detailed(now - 60, now, 30).unwrap();
-        assert_eq!(detailed.iter().map(|b| b.total).sum::<u64>(), 1);
-    }
-
-    /// Rows written before `upstream` existed (they lack the last field) still read, with their
-    /// `repeats`; rows written now keep the upstream.
-    #[test]
-    fn query_rows_from_before_upstream_still_read() {
-        use lanforge_db_core::LogStore;
-        use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
         let db = RedbDatabase::open_in_memory();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let entry = |domain: &str, upstream: Option<&str>| QueryLogEntry {
-            timestamp: now,
-            src_ip: "192.168.1.60".parse().unwrap(),
-            domain: Arc::from(domain),
-            upstream_us: 900,
-            qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
-            cached: false,
-            src_mac: None,
-            answer: None,
-            protocol: TransportProtocol::Udp,
-            filter: None,
-            coalesce_id: None,
-            repeats: 3,
-            upstream: upstream.map(Arc::from),
-        };
-        let mut old_row = encode(&entry("old.example", None)).unwrap();
-        assert_eq!(
-            old_row.pop(),
-            Some(0),
-            "upstream = None is the trailing byte"
-        );
-        let new_row = encode(&entry("new.example", Some("tls://dns.google"))).unwrap();
-        let txn = db.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(TABLE_DNS_QUERIES).unwrap();
-            table.insert((now, 0), old_row.as_slice()).unwrap();
-            table.insert((now, 1), new_row.as_slice()).unwrap();
-        }
-        txn.commit().unwrap();
-
-        let (mut rows, total) = db
-            .get_dns_query_history(10, None, None, None, None, None)
+        let blocked: Vec<_> = (1..=2000)
+            .map(|i| Arc::new(query(i, "ads.example", QueryResult::Blocked)))
+            .collect();
+        db.record_dns_queries_batch(&blocked).unwrap();
+        db.record_dns_queries_batch(&[
+            Arc::new(query(2001, "late.example", QueryResult::Forwarded)),
+            Arc::new(query(1000, "mid.example", QueryResult::Forwarded)),
+        ])
+        .unwrap();
+        // A third write decodes the record and encodes it again.
+        db.record_dns_queries_batch(&[Arc::new(query(1, "first.example", QueryResult::Forwarded))])
             .unwrap();
-        assert_eq!(total, 2);
-        rows.sort_by(|a, b| b.domain.cmp(&a.domain));
-        assert_eq!(rows[0].domain.as_ref(), "old.example");
-        assert_eq!((rows[0].repeats, rows[0].upstream.as_deref()), (3, None));
-        assert_eq!(rows[1].domain.as_ref(), "new.example");
+
+        assert_eq!(db.hourly_pair_counts(hour), (2000, 2, 1));
         assert_eq!(
-            (rows[1].repeats, rows[1].upstream.as_deref()),
-            (3, Some("tls://dns.google"))
+            db.get_dns_top_domains_for_client("10.0.7.209", 5).unwrap(),
+            vec![],
+            "client 2001 (10.0.7.209) fell past the cap"
+        );
+        assert_eq!(
+            db.get_dns_top_domains_for_client("10.0.3.232", 5).unwrap(),
+            vec![("mid.example".into(), 1)]
+        );
+        assert_eq!(
+            db.get_dns_top_domains_for_client("10.0.0.1", 5).unwrap(),
+            vec![("first.example".into(), 1)]
         );
     }
 
@@ -1141,6 +1284,15 @@ mod tests {
         assert_eq!(top_clients.len(), 1);
         // Counts are queries, not lines: the folded line weighs 3.
         assert_eq!(top_clients[0], ("192.168.1.50".to_string(), 4, 1));
+        // The one-read analytics page agrees with the single lists; client lists come back whole.
+        let analytics = db.get_dns_analytics(1, None).unwrap();
+        assert_eq!(analytics.top_domains, db.get_dns_top_domains(1).unwrap());
+        assert_eq!(analytics.top_blocked_domains.len(), 1);
+        assert_eq!(analytics.top_clients, top_clients);
+        assert_eq!(
+            analytics.top_blocked_clients,
+            db.get_dns_top_blocked_clients(usize::MAX).unwrap()
+        );
         assert_eq!(
             db.get_dns_top_domains_for_client("192.168.1.50", 5)
                 .unwrap(),
@@ -1155,6 +1307,12 @@ mod tests {
         assert_eq!(detailed_rates[0].total, 4);
         assert_eq!(detailed_rates[0].forwarded, 3);
         assert_eq!(detailed_rates[0].blocked, 1);
+        // Read from the head of the hourly record (`total` first, then `blocked`).
+        assert_eq!(
+            db.get_dns_blocked_query_rate(since_secs, bucket_base + 900)
+                .unwrap(),
+            vec![((bucket_base / 3600) * 3600, 1)]
+        );
 
         // Test Lifetime Stats
         let initial_lifetime = db.load_dns_lifetime_stats().unwrap();

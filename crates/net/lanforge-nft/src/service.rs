@@ -687,8 +687,13 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                         let event = match event_res {
                             Ok(event) => event,
                             // Whatever was missed (config change, port open/release), the
-                            // current state is authoritative: reapplying is idempotent.
+                            // current state is authoritative: reapplying is idempotent. Resubscribe
+                            // first: the reapply publishes `RulesetApplied` on this very topic, and
+                            // into a full ring that evicts the oldest unread event again, so the
+                            // next `recv` lags by one, reapplies, lags... for as long as the ring
+                            // stays full.
                             Err(RecvError::Lagged(_)) => {
+                                fw_rx = ctx.bus().subscribe_firewall();
                                 self.reapply(&ctx, "bus_lagged").await;
                                 continue;
                             }

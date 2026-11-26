@@ -51,86 +51,97 @@ async fn propose_errors(client: &ClientContext, cfg: FirewallConfig) -> Vec<Stri
     }
 }
 
+/// Every config the guard must refuse (with the error it names) or accept, through `propose`.
 #[tokio::test]
-async fn default_config_passes_with_wan_and_lan_known() {
+async fn propose_guards_wan_lan_and_interface_names() {
     let client = client_with_wan();
-    let errors = propose_errors(&client, FirewallConfig::default()).await;
-    assert!(errors.is_empty(), "{errors:?}");
-}
 
-#[tokio::test]
-async fn propose_refuses_internal_wildcard_taking_the_wan() {
-    let client = client_with_wan();
     // `ppp*` is a prefix match in nftables: it takes `ppp0`, which the ruleset binds to
     // `external` by itself (not written in the zone, so no plain overlap).
-    let errors = propose_errors(&client, with_interfaces("internal", &["ppp*"])).await;
-    assert!(
-        errors.iter().any(|e| e.contains("WAN interface 'ppp0'")),
-        "{errors:?}"
-    );
-}
-
-#[tokio::test]
-async fn propose_refuses_trusted_zone_naming_the_wan() {
-    let client = client_with_wan();
-    let mut cfg = with_interfaces("trusted", &["ppp0"]);
+    let wildcard_takes_wan = with_interfaces("internal", &["ppp*"]);
     // The WAN not written in `external` either: only the active WAN shows the conflict.
-    cfg.zones
+    let mut trusted_names_wan = with_interfaces("trusted", &["ppp0"]);
+    trusted_names_wan
+        .zones
         .iter_mut()
         .find(|z| z.name == "external")
         .unwrap()
         .interfaces
         .clear();
-    let errors = propose_errors(&client, cfg).await;
-    assert!(
-        errors.iter().any(|e| e.contains("WAN interface 'ppp0'")),
-        "{errors:?}"
-    );
-}
-
-#[tokio::test]
-async fn propose_refuses_external_zone_holding_the_lan() {
-    let client = client_with_wan();
-    let errors = propose_errors(&client, with_interfaces("external", &["lan*"])).await;
-    assert!(
-        errors.iter().any(|e| e.contains("LAN interface 'lan0'")),
-        "{errors:?}"
-    );
-}
-
-#[tokio::test]
-async fn propose_refuses_wildcard_overlapping_another_zone() {
-    let client = client_with_wan();
-    let mut cfg = with_interfaces("internal", &["en*"]);
-    cfg.zones
+    let mut overlap = with_interfaces("internal", &["en*"]);
+    overlap
+        .zones
         .iter_mut()
         .find(|z| z.name == "trusted")
         .unwrap()
         .interfaces
         .push("enp3s0".to_string());
-    let errors = propose_errors(&client, cfg).await;
-    assert!(
-        errors.iter().any(|e| e.contains("Interface overlap")),
-        "{errors:?}"
-    );
-}
 
-#[tokio::test]
-async fn propose_refuses_bare_star_and_empty_names() {
-    let client = client_with_wan();
+    let mut refused = vec![
+        (
+            "wildcard taking the WAN",
+            wildcard_takes_wan,
+            "WAN interface 'ppp0'".to_string(),
+        ),
+        (
+            "trusted naming the WAN",
+            trusted_names_wan,
+            "WAN interface 'ppp0'".to_string(),
+        ),
+        (
+            "external holding the LAN",
+            with_interfaces("external", &["lan*"]),
+            "LAN interface 'lan0'".to_string(),
+        ),
+        (
+            "wildcard overlapping a zone",
+            overlap,
+            "Interface overlap".to_string(),
+        ),
+    ];
     for bad in ["*", "", "eth 0", "a-name-longer-than-15"] {
-        let errors = propose_errors(&client, with_interfaces("internal", &[bad])).await;
+        refused.push((
+            "bad interface name",
+            with_interfaces("internal", &[bad]),
+            format!("interface '{bad}'"),
+        ));
+    }
+    for (case, cfg, expect) in refused {
+        let errors = propose_errors(&client, cfg).await;
         assert!(
-            errors
-                .iter()
-                .any(|e| e.contains(&format!("interface '{bad}'"))),
-            "{bad:?}: {errors:?}"
+            errors.iter().any(|e| e.contains(&expect)),
+            "{case}: {errors:?}"
         );
+    }
+
+    // An uplink zone not called `external` (masquerading) may hold the WAN: the guard refused
+    // it, so such a file could not be changed from the WebUI anymore.
+    let mut uplink = FirewallConfig::default();
+    for zone in &mut uplink.zones {
+        if zone.name == "external" {
+            zone.name = "isp".into();
+            zone.interfaces = vec!["ppp0".into()];
+        }
+    }
+    for fwd in &mut uplink.forwardings {
+        for end in [&mut fwd.from, &mut fwd.to] {
+            if end == "external" {
+                *end = "isp".into();
+            }
+        }
+    }
+    for (case, cfg) in [
+        ("default config", FirewallConfig::default()),
+        ("uplink zone with another name", uplink),
+    ] {
+        let errors = propose_errors(&client, cfg).await;
+        assert!(errors.is_empty(), "{case}: {errors:?}");
     }
 }
 
+/// The update route enforces what propose does, and still applies a valid config.
 #[tokio::test]
-async fn update_route_refuses_what_propose_refuses() {
+async fn update_route_refuses_what_propose_refuses_and_applies_the_rest() {
     let client = client_with_wan();
     let resp = client
         .handle_update_firewall_config(with_interfaces("internal", &["ppp*"]))
@@ -146,11 +157,7 @@ async fn update_route_refuses_what_propose_refuses() {
             .all(|z| !z.interfaces.iter().any(|i| i == "ppp*"))),
         "a refused config must not be applied"
     );
-}
 
-#[tokio::test]
-async fn update_route_still_applies_a_valid_config() {
-    let client = client_with_wan();
     let resp = client
         .handle_update_firewall_config(with_interfaces("internal", &["br0"]))
         .await;
@@ -160,27 +167,4 @@ async fn update_route_still_applies_a_valid_config() {
             .iter()
             .any(|z| z.interfaces.iter().any(|i| i == "br0"))
     }));
-}
-
-/// An uplink zone not called `external` (masquerading) may hold the WAN: the guard refused it,
-/// so such a file could not be changed from the `WebUI` anymore.
-#[tokio::test]
-async fn propose_accepts_an_uplink_zone_with_another_name() {
-    let client = client_with_wan();
-    let mut cfg = FirewallConfig::default();
-    for zone in &mut cfg.zones {
-        if zone.name == "external" {
-            zone.name = "isp".into();
-            zone.interfaces = vec!["ppp0".into()];
-        }
-    }
-    for fwd in &mut cfg.forwardings {
-        for end in [&mut fwd.from, &mut fwd.to] {
-            if end == "external" {
-                *end = "isp".into();
-            }
-        }
-    }
-    let errors = propose_errors(&client, cfg).await;
-    assert!(errors.is_empty(), "{errors:?}");
 }

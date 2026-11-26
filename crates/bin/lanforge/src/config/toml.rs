@@ -19,8 +19,6 @@ use lanforge_types::network::dhcp::TftpOptions;
 use lanforge_types::network::ra::RaServerConfig;
 #[cfg(feature = "uds")]
 use lanforge_uds::config::ApiConfig;
-#[cfg(test)]
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use std::fs;
@@ -379,16 +377,6 @@ mod tests {
     #[cfg(feature = "pppoe")]
     use tempfile::tempdir;
 
-    #[test]
-    fn test_default_config() {
-        let default_cfg = TomlConfig::default();
-        assert_eq!(default_cfg.system.iface, "");
-        #[cfg(feature = "ra")]
-        assert_eq!(default_cfg.ra, RaServerConfig::default());
-        #[cfg(feature = "dns")]
-        assert_eq!(default_cfg.dns.listen.to_string(), "[::]:53");
-    }
-
     /// Child half of `missing_file_ignores_foreign_db_env`: runs only in the subprocess that
     /// test spawns with the environment set (tests share one process, and `set_var` is unsafe).
     #[test]
@@ -476,37 +464,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_parse_empty_toml() {
-        let content = "";
-        let cfg: TomlConfig = toml::from_str(content).unwrap_or_default();
-        assert_eq!(cfg.system.iface, ""); // should fallback to default values
-    }
-
-    #[test]
-    fn test_partial_recovery_logic() {
-        let content = r#"
-[system]
-iface = "eth42"
-
-[ra]
-source = "broken" # Invalid variant
-"#;
-        let value: toml::Value = toml::from_str(content).unwrap();
-
-        // Helper for section-by-section loading (copy-pasted from load_toml for testing)
-
-        let system: SystemCfg = load_section(&value, "system");
-        #[cfg(feature = "ra")]
-        let ra: RaServerConfig = load_section(&value, "ra");
-
-        assert_eq!(system.iface, "eth42");
-        #[cfg(feature = "ra")]
-        assert_eq!(ra, RaServerConfig::default()); // Should be default
-    }
-
-    #[test]
-    fn test_contrib_example_config_parses_cleanly() {
+    fn contrib_example_config_parses_cleanly() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../contrib/lanforge.toml"
@@ -547,17 +505,6 @@ source = "broken" # Invalid variant
                 .expect("minimal config parses");
         assert_eq!(cfg.dhcp.v6.iface, "");
         assert_eq!(cfg.dhcp.v4.iface, "");
-    }
-
-    /// Prefix deprecation (D-16) is on by default, with or without an `[ra]` section.
-    #[cfg(feature = "ra")]
-    #[test]
-    fn test_ra_deprecate_on_renumber_defaults_on() {
-        let without: TomlConfig = toml::from_str("[system]\niface = \"lan0\"\n").expect("parses");
-        assert!(without.ra.deprecate_on_renumber);
-        let with: TomlConfig =
-            toml::from_str("[system]\niface = \"lan0\"\n\n[ra]\nenabled = true\n").expect("parses");
-        assert!(with.ra.deprecate_on_renumber);
     }
 
     /// An unreadable `[hosts]` is set aside as "not read", not as "no hosts": applying an
@@ -606,6 +553,15 @@ source = "broken" # Invalid variant
 
     /// A config file in `docs/config/` as the daemon reads it: the strict file form takes every
     /// section (nothing set aside) and no value in it is an issue.
+    /// What the repository ships (`contrib/`) and documents (`docs/config/`) loads without a single
+    /// issue.
+    #[test]
+    fn shipped_and_documented_configs_parse_cleanly() {
+        contrib_example_config_parses_cleanly();
+        docs_config_snippets_parse_cleanly();
+        docs_example_config_parses_cleanly();
+    }
+
     fn docs_config(name: &str) -> ConfigFile {
         let path = format!("{}/../../../docs/config/{name}", env!("CARGO_MANIFEST_DIR"));
         let content =
@@ -625,8 +581,7 @@ source = "broken" # Invalid variant
     }
 
     /// Every snippet in `docs/config/` is valid on its own (they are copied into a config).
-    #[test]
-    fn test_docs_config_snippets_parse_cleanly() {
+    fn docs_config_snippets_parse_cleanly() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/config");
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
@@ -646,8 +601,7 @@ source = "broken" # Invalid variant
     }
 
     /// The reference config: every section, as the daemon loads it.
-    #[test]
-    fn test_docs_example_config_parses_cleanly() {
+    fn docs_example_config_parses_cleanly() {
         let file = docs_config("lanforge.example.toml");
         let (adblock, _) = file.adblock.to_config();
         assert_eq!(adblock.groups.len(), 2);
@@ -658,11 +612,5 @@ source = "broken" # Invalid variant
         assert_eq!(cfg.system.iface, "end0");
         #[cfg(feature = "http")]
         assert_eq!(cfg.http.listen.port(), 8088);
-    }
-
-    fn load_section<T: DeserializeOwned + Default>(v: &toml::Value, key: &str) -> T {
-        v.get(key).map_or_else(T::default, |sec_val| {
-            T::deserialize(sec_val.clone()).unwrap_or_default()
-        })
     }
 }

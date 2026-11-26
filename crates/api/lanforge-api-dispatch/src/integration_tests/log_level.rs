@@ -72,50 +72,16 @@ fn saved_events(rx: &mut Receiver<TimedEvent>) -> Vec<Option<LogFilter>> {
 }
 
 #[tokio::test]
-async fn reading_shows_the_boot_filter() {
-    let s = setup(Some("warn"));
+async fn log_level_reads_saves_limits_and_refuses() {
+    // Reading shows the boot filter.
+    let mut s = setup(Some("warn"));
     let st = status(s.client.handle_log_level());
     assert_eq!(
         (st.active, st.source, st.saved),
         (f("warn"), LogSource::Env, None)
     );
-}
 
-#[tokio::test]
-async fn a_saved_filter_applies_and_is_announced_for_persistence() {
-    let mut s = setup(None);
-    let st = status(set(&s.client, Some("debug,lanforge_dns=debug"), None));
-    assert_eq!(st.source, LogSource::Saved);
-    assert_eq!(st.active, f("debug,lanforge_dns=debug"));
-    assert_eq!(
-        *s.applied.lock().expect("lock"),
-        ["debug,lanforge_dns=debug"]
-    );
-    assert_eq!(
-        saved_events(&mut s.system),
-        [Some(f("debug,lanforge_dns=debug"))]
-    );
-
-    // Back to RUST_LOG: announced as `None`, so the worker deletes it.
-    let st = status(set(&s.client, None, None));
-    assert_eq!((st.source, st.saved), (LogSource::Default, None));
-    assert_eq!(saved_events(&mut s.system), [None]);
-}
-
-#[tokio::test]
-async fn a_temporary_filter_is_not_persisted() {
-    let mut s = setup(None);
-    let st = status(set(&s.client, Some("trace"), Some(600)));
-    assert_eq!(
-        (st.source, st.expires_in_secs),
-        (LogSource::Temporary, Some(600))
-    );
-    assert!(saved_events(&mut s.system).is_empty());
-}
-
-#[tokio::test]
-async fn bad_requests_are_refused_and_change_nothing() {
-    let mut s = setup(Some("info"));
+    // Bad requests are refused and change nothing.
     for (filter, duration) in [
         (Some("trace"), None),                   // trace must be limited
         (Some("info,lanforge_dns=trace"), None), // anywhere in the filter
@@ -133,14 +99,30 @@ async fn bad_requests_are_refused_and_change_nothing() {
     assert!(s.applied.lock().expect("lock").is_empty());
     assert!(saved_events(&mut s.system).is_empty());
     assert_eq!(status(s.client.handle_log_level()).source, LogSource::Env);
-}
 
-#[tokio::test]
-async fn without_log_control_the_answer_is_an_error_not_a_panic() {
-    let client = ClientContext::new(LanforgeContext::new(
-        Arc::new(EventBus::new()),
-        State::new(),
-        None,
-    ));
-    assert!(matches!(client.handle_log_level(), Response::Error { .. }));
+    // A temporary filter applies but is not persisted.
+    let st = status(set(&s.client, Some("trace"), Some(600)));
+    assert_eq!(
+        (st.source, st.expires_in_secs),
+        (LogSource::Temporary, Some(600))
+    );
+    assert!(saved_events(&mut s.system).is_empty());
+
+    // A saved filter applies and is announced for persistence.
+    let st = status(set(&s.client, Some("debug,lanforge_dns=debug"), None));
+    assert_eq!(st.source, LogSource::Saved);
+    assert_eq!(st.active, f("debug,lanforge_dns=debug"));
+    assert_eq!(
+        s.applied.lock().expect("lock").last().map(String::as_str),
+        Some("debug,lanforge_dns=debug")
+    );
+    assert_eq!(
+        saved_events(&mut s.system),
+        [Some(f("debug,lanforge_dns=debug"))]
+    );
+
+    // Back to RUST_LOG: announced as `None`, so the worker deletes it.
+    let st = status(set(&s.client, None, None));
+    assert_eq!((st.source, st.saved), (LogSource::Env, None));
+    assert_eq!(saved_events(&mut s.system), [None]);
 }

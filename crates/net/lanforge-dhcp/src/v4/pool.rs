@@ -384,10 +384,10 @@ mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
 
-    use crate::test_utils::init_test_context;
+    use crate::integration_tests::common::init_test_context;
 
     fn pool() -> (IpPool, LanforgeContext) {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         (
             IpPool::new(vec![Dhcpv4Pool {
                 range_start: Ipv4Addr::new(192, 168, 0, 100),
@@ -402,92 +402,75 @@ mod tests {
         MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, last])
     }
 
-    #[test]
-    fn allocates_within_range() {
-        let (mut p, ctx) = pool();
-        let ip = p.allocate(&ctx, mac(1), None).unwrap();
-        assert!(
-            p.is_in_range(ip),
-            "The randomly allocated IP must respect the range"
-        );
-    }
-
-    #[test]
-    fn sticky_returns_same_ip() {
-        let (mut p, ctx) = pool();
-
-        let ip1 = p.allocate(&ctx, mac(1), None).unwrap();
-        // Simulate allocation in LanforgeContext
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac(1),
-            ip: ip1,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
-        let ip2 = p.allocate(&ctx, mac(1), None).unwrap();
-        assert_eq!(ip1, ip2, "Same MAC must receive the same IP (Sticky)");
-    }
-
-    #[test]
-    fn respects_requested_ip() {
-        let (mut p, ctx) = pool();
-        let requested = Ipv4Addr::new(192, 168, 0, 103);
-        let ip = p.allocate(&ctx, mac(1), Some(requested)).unwrap();
-        assert_eq!(ip, requested, "Must respect Requested IP if it is free");
-    }
-
-    #[test]
-    fn skips_reserved_and_declined_ips() {
-        let (mut p, ctx) = pool(); // Range of 6 IPs (.100 to .105)
-
-        let reserved_ip = Ipv4Addr::new(192, 168, 0, 100);
-        let declined_ip = Ipv4Addr::new(192, 168, 0, 101);
-
-        // Simulate reserved IP in global context
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(99),
+    fn static_host(mac: MacAddr, name: &str, ip: Ipv4Addr) -> DeviceUpdate {
+        DeviceUpdate::CliHostUpdated {
+            mac,
             update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("test".to_string()),
+                hostname: FieldUpdate::Set(name.to_string()),
                 duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::Set(reserved_ip),
+                v4_static: FieldUpdate::Set(ip),
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
                 dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
-        });
-
-        p.decline(declined_ip);
-
-        // Request IPs
-        let expiry = SystemTime::now() + Duration::from_hours(1);
-        for i in 0..4 {
-            if let Some(ip) = p.allocate(&ctx, mac(i), None) {
-                // Register each one so it's not picked again
-                let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-                    mac: mac(i),
-                    ip,
-                    expires: expiry,
-                });
-                assert_ne!(ip, reserved_ip, "Must not allocate reserved IP");
-                assert_ne!(
-                    ip, declined_ip,
-                    "Must not allocate quarantined IP (DECLINE)"
-                );
-            }
         }
     }
 
-    #[test]
-    fn clears_quarantine_if_pool_exhausted() {
-        let (mut p, ctx) = pool(); // Range of 6 IPs (.100 to .105)
+    fn grant(mac: MacAddr, ip: Ipv4Addr, expires: SystemTime) -> DeviceUpdate {
+        DeviceUpdate::V4LeaseGranted { mac, ip, expires }
+    }
 
-        // Put all 6 IPs in quarantine simulating a problematic network
+    /// A new client gets an address inside the range, a free requested address is honoured,
+    /// and a client with a lease keeps its address (sticky).
+    #[test]
+    fn allocation_stays_in_range_and_is_sticky() {
+        let (mut p, ctx) = pool();
+        let requested = Ipv4Addr::new(192, 168, 0, 103);
+        assert_eq!(p.allocate(&ctx, mac(9), Some(requested)), Some(requested));
+
+        let ip1 = p.allocate(&ctx, mac(1), None).unwrap();
+        assert!(p.is_in_range(ip1));
+        let _ = ctx.apply(grant(
+            mac(1),
+            ip1,
+            SystemTime::now() + Duration::from_hours(1),
+        ));
+        assert_eq!(p.allocate(&ctx, mac(1), None), Some(ip1));
+    }
+
+    /// Reserved (static) and declined addresses are never handed out; when every address is
+    /// quarantined the quarantine is emptied as an emergency instead of refusing service.
+    #[test]
+    fn reserved_and_declined_ips_are_skipped_and_quarantine_yields_when_exhausted() {
+        let (mut p, ctx) = pool(); // 6 IPs (.100 to .105)
+        let reserved_ip = Ipv4Addr::new(192, 168, 0, 100);
+        let declined_ip = Ipv4Addr::new(192, 168, 0, 101);
+        let _ = ctx.apply(static_host(mac(99), "test", reserved_ip));
+        p.decline(declined_ip);
+
+        // Exactly the four remaining addresses: every client must get one of them.
+        let expiry = SystemTime::now() + Duration::from_hours(1);
+        let mut seen = Vec::new();
+        for i in 0..4 {
+            let ip = p
+                .allocate(&ctx, mac(i), None)
+                .expect("a free address remains");
+            let _ = ctx.apply(grant(mac(i), ip, expiry));
+            assert_ne!(ip, reserved_ip, "Must not allocate reserved IP");
+            assert_ne!(
+                ip, declined_ip,
+                "Must not allocate quarantined IP (DECLINE)"
+            );
+            assert!(!seen.contains(&ip), "{ip} handed out twice");
+            seen.push(ip);
+        }
+
+        let (mut p, ctx) = pool();
         for i in 100..=105 {
             p.decline(Ipv4Addr::new(192, 168, 0, i));
         }
-
         let rescued_ip = p.allocate(&ctx, mac(1), None).unwrap();
         assert!(p.is_in_range(rescued_ip));
         assert!(
@@ -496,9 +479,9 @@ mod tests {
         );
     }
 
+    /// A declined address returns to the pool only after the 2h quarantine.
     #[test]
-    fn test_cleanup_declined_quarantine() {
-        let _ctx = init_test_context();
+    fn declined_ip_is_released_after_the_quarantine() {
         let mut p = IpPool::new(vec![Dhcpv4Pool {
             range_start: Ipv4Addr::new(192, 168, 1, 100),
             range_end: Ipv4Addr::new(192, 168, 1, 100),
@@ -506,121 +489,65 @@ mod tests {
         }]);
         let ip = Ipv4Addr::new(192, 168, 1, 100);
 
-        // 1. Mark as declined
         p.decline(ip);
         assert!(p.available.is_empty());
         assert_eq!(p.declined.len(), 1);
 
-        // 2. Try to clean now (should not recover as timeout is 2h)
         p.cleanup_quarantine(Instant::now());
-        assert!(p.available.is_empty());
+        assert!(p.available.is_empty(), "still quarantined");
 
-        // 3. Simulate 3 hours in the future
-        let three_hours_later = Instant::now() + Duration::from_hours(3);
-        p.cleanup_quarantine(three_hours_later);
-
-        // 4. Should have recovered the IP
+        p.cleanup_quarantine(Instant::now() + Duration::from_hours(3));
         assert_eq!(p.available.len(), 1);
         assert_eq!(Ipv4Addr::from(p.available.select(0).unwrap()), ip);
         assert!(p.declined.is_empty());
     }
 
     #[test]
-    fn test_pool_stats() {
-        let (mut p, ctx) = pool(); // Range of 6 IPs (.100 to .105)
-        let (total, used, available, util) = p.stats();
-        assert_eq!(total, 6);
-        assert_eq!(used, 0);
-        assert_eq!(available, 6);
-        assert_eq!(util, 0.0);
-
-        // Allocate one
+    fn stats_count_unique_addresses_and_leases() {
+        let (mut p, ctx) = pool(); // 6 IPs
+        assert_eq!(p.stats(), (6, 0, 6, 0.0));
         let ip = p.allocate(&ctx, mac(1), None).unwrap();
-        // Register it in context so it's not picked again
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac(1),
+        let _ = ctx.apply(grant(
+            mac(1),
             ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
+            SystemTime::now() + Duration::from_hours(1),
+        ));
         let (total, used, available, util) = p.stats();
-        assert_eq!(total, 6);
-        assert_eq!(used, 1);
-        assert_eq!(available, 5);
+        assert_eq!((total, used, available), (6, 1, 5));
         assert_eq!(util, (1.0 / 6.0) * 100.0);
+
+        // Overlapping ranges (legacy range + pool configuration) count each address once.
+        let dup = |_| Dhcpv4Pool {
+            range_start: Ipv4Addr::new(192, 168, 1, 100),
+            range_end: Ipv4Addr::new(192, 168, 1, 150),
+            ..Default::default()
+        };
+        let p = IpPool::new((0..2).map(dup).collect());
+        assert_eq!(p.stats(), (51, 0, 51, 0.0));
     }
 
+    /// A stale dynamic lease outside the pool (old subnet) is ignored, while a static
+    /// reservation outside the pool is always honoured.
     #[test]
-    fn test_pool_stats_with_duplicate_ranges() {
-        // Two identical ranges (simulating legacy range + pool configuration)
-        let p = IpPool::new(vec![
-            Dhcpv4Pool {
-                range_start: Ipv4Addr::new(192, 168, 1, 100),
-                range_end: Ipv4Addr::new(192, 168, 1, 150),
-                ..Default::default()
-            },
-            Dhcpv4Pool {
-                range_start: Ipv4Addr::new(192, 168, 1, 100),
-                range_end: Ipv4Addr::new(192, 168, 1, 150),
-                ..Default::default()
-            },
-        ]);
+    fn leases_outside_the_pool_are_ignored_unless_static() {
+        let (mut p, ctx) = pool(); // 192.168.0.100..=192.168.0.105
 
-        let (total, used, available, util) = p.stats();
-        // 100..=150 is 51 unique addresses
-        assert_eq!(total, 51);
-        assert_eq!(used, 0);
-        assert_eq!(available, 51);
-        assert_eq!(util, 0.0);
-    }
-
-    #[test]
-    fn test_sticky_dynamic_lease_outside_pool_is_ignored() {
-        let (mut p, ctx) = pool(); // Pool is 192.168.0.100..=192.168.0.105
-
-        // Simulate an obsolete dynamic lease from old /16 network (10.0.100.50)
         let stale_ip = Ipv4Addr::new(10, 0, 100, 50);
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac(1),
-            ip: stale_ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
-        // Allocate should ignore the stale dynamic lease and allocate a valid IP inside pool!
+        let _ = ctx.apply(grant(
+            mac(1),
+            stale_ip,
+            SystemTime::now() + Duration::from_hours(1),
+        ));
         let allocated = p.allocate(&ctx, mac(1), None).unwrap();
         assert_ne!(
             allocated, stale_ip,
             "Must not honor stale dynamic lease outside pool"
         );
-        assert!(p.is_in_range(allocated), "Must allocate within active pool");
-    }
+        assert!(p.is_in_range(allocated));
 
-    #[test]
-    fn test_static_lease_outside_pool_is_always_honored() {
-        let (mut p, ctx) = pool(); // Pool is 192.168.0.100..=192.168.0.105
-
-        // Simulate a static host reservation outside the pool
         let static_outside_ip = Ipv4Addr::new(192, 168, 0, 10);
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(2),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("nas".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::Set(static_outside_ip),
-                v6_suffix: FieldUpdate::NoChange,
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
-        });
-
-        // Allocate MUST honor static lease even outside pool
-        let allocated = p.allocate(&ctx, mac(2), None).unwrap();
-        assert_eq!(
-            allocated, static_outside_ip,
-            "Static lease outside pool must always be honored"
-        );
+        let _ = ctx.apply(static_host(mac(2), "nas", static_outside_ip));
+        assert_eq!(p.allocate(&ctx, mac(2), None), Some(static_outside_ip));
     }
 
     #[test]
@@ -645,69 +572,41 @@ mod tests {
         assert!(!p.is_valid_dynamic_ip(Ipv4Addr::new(10, 0, 1, 150), mask_22, Some(mismatched_gw)));
     }
 
+    /// `reconcile_active` reclaims expired dynamic leases and keeps unexpired and static ones.
     #[test]
-    fn test_reconcile_active_reclaims_expired_leases() {
-        let (mut p, ctx) = pool(); // Range 192.168.0.100..=192.168.0.105 (6 IPs)
-        let mac1 = mac(1);
-        let ip1 = Ipv4Addr::new(192, 168, 0, 100);
-
-        // Simulate expired dynamic lease in context (expired 10 seconds ago)
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac1,
-            ip: ip1,
-            expires: SystemTime::now() - Duration::from_secs(10),
-        });
-
-        // Initially remove from available as if it was allocated
-        p.remove_from_available(ip1);
-        assert!(!p.available.contains(u32::from(ip1)));
-
-        // Reconcile should detect the lease is expired and reclaim it back to available
-        p.reconcile_active(&ctx);
-        assert!(p.available.contains(u32::from(ip1)));
-    }
-
-    #[test]
-    fn test_reconcile_active_preserves_unexpired_and_static_leases() {
-        let (mut p, ctx) = pool(); // Range 192.168.0.100..=192.168.0.105
-        let mac1 = mac(1);
+    fn reconcile_reclaims_only_expired_leases() {
+        let (mut p, ctx) = pool(); // 192.168.0.100..=192.168.0.105
+        let expired_ip = Ipv4Addr::new(192, 168, 0, 100);
         let dynamic_ip = Ipv4Addr::new(192, 168, 0, 101);
         let static_ip = Ipv4Addr::new(192, 168, 0, 102);
 
-        // Active dynamic lease (expires in 1 hour)
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac1,
-            ip: dynamic_ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
-        // Static reservation
-        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
-            mac: mac(2),
-            update: Box::new(CliHostUpdate {
-                hostname: FieldUpdate::Set("static-host".to_string()),
-                duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::Set(static_ip),
-                v6_suffix: FieldUpdate::NoChange,
-                origin: Origin::Static,
-                boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
-                class: FieldUpdate::NoChange,
-            }),
-        });
+        let _ = ctx.apply(grant(
+            mac(1),
+            expired_ip,
+            SystemTime::now() - Duration::from_secs(10),
+        ));
+        let _ = ctx.apply(grant(
+            mac(3),
+            dynamic_ip,
+            SystemTime::now() + Duration::from_hours(1),
+        ));
+        let _ = ctx.apply(static_host(mac(2), "static-host", static_ip));
+        for ip in [expired_ip, dynamic_ip, static_ip] {
+            p.remove_from_available(ip);
+        }
 
         p.reconcile_active(&ctx);
         assert!(
+            p.available.contains(u32::from(expired_ip)),
+            "expired lease reclaimed"
+        );
+        assert!(
             !p.available.contains(u32::from(dynamic_ip)),
-            "Active dynamic lease must not be available"
+            "active lease kept"
         );
         assert!(
             !p.available.contains(u32::from(static_ip)),
-            "Static reservation must not be available"
-        );
-        assert!(
-            p.available
-                .contains(u32::from(Ipv4Addr::new(192, 168, 0, 100)))
+            "static reservation kept"
         );
     }
 }

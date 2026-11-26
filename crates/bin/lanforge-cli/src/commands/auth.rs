@@ -367,40 +367,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_scopes_valid() {
+    fn test_parse_scopes() {
         let scopes = parse_scopes("admin, monitoring").unwrap();
-        assert_eq!(scopes.len(), 2);
-        assert_eq!(scopes[0], ApiScope::Admin);
-        assert_eq!(scopes[1], ApiScope::Monitoring);
+        assert_eq!(scopes.as_slice(), [ApiScope::Admin, ApiScope::Monitoring]);
+        assert_eq!(
+            parse_scopes("dns_query").unwrap().as_slice(),
+            [ApiScope::DnsQuery]
+        );
 
-        let single = parse_scopes("dns_query").unwrap();
-        assert_eq!(single.len(), 1);
-        assert_eq!(single[0], ApiScope::DnsQuery);
-    }
-
-    #[test]
-    fn test_parse_scopes_invalid() {
         assert!(parse_scopes("invalid_scope_name").is_err());
         assert!(parse_scopes("").is_err());
     }
 
+    /// `--expires`: "never" spellings mean no expiry; the documented forms ('30d', '24h', '1y') and
+    /// plain seconds land on the second.
     #[test]
     fn test_parse_expires_duration() {
-        assert_eq!(parse_expires_duration("never").unwrap(), None);
-        assert_eq!(parse_expires_duration("infinity").unwrap(), None);
-        assert_eq!(parse_expires_duration("none").unwrap(), None);
-        assert_eq!(parse_expires_duration("0").unwrap(), None);
-
-        let res = parse_expires_duration("30d").unwrap();
-        assert!(res.is_some());
-        let res_secs = parse_expires_duration("3600").unwrap();
-        assert!(res_secs.is_some());
+        for never in ["never", "infinity", "none", "0"] {
+            assert_eq!(parse_expires_duration(never).unwrap(), None, "{never}");
+        }
         assert!(parse_expires_duration("invalid-duration-string").is_err());
-    }
 
-    /// The forms `--expires` documents ('30d', '24h', '1y') and plain seconds, to the second.
-    #[test]
-    fn test_parse_expires_duration_documented_forms() {
         for (input, secs) in [
             ("30d", 30 * 86_400),
             ("24h", 86_400),
@@ -426,11 +413,5 @@ mod tests {
                 "{input}: {at} not {secs} s from now"
             );
         }
-    }
-
-    #[test]
-    fn test_render_empty_tokens() {
-        let printer = Printer::new(false, true, true);
-        render_tokens_table(&[], &printer);
     }
 }

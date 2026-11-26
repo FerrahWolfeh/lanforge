@@ -351,94 +351,79 @@ pub fn icmpv6_checksum(src: &Ipv6Addr, dst: &Ipv6Addr, payload: &[u8]) -> u16 {
 // Unit tests
 // ---------------------------------------------------------------------------
 
+/// Test-only RA option walker shared with the service integration tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// Walks the TLV options of an RA (after the 16-byte `ICMPv6` + RA header) and returns each
+    /// whole option as `(type, bytes)`. Panics on a zero or overrunning length, so a malformed
+    /// option chain fails the test instead of being skipped over.
+    #[must_use]
+    pub fn ra_options(ra: &[u8]) -> Vec<(u8, &[u8])> {
+        let mut out = Vec::new();
+        let mut idx = 16;
+        while idx < ra.len() {
+            let len = usize::from(ra[idx + 1]) * 8;
+            assert!(
+                len >= 8 && idx + len <= ra.len(),
+                "malformed option at {idx}"
+            );
+            out.push((ra[idx], &ra[idx..idx + len]));
+            idx += len;
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lanforge_types::network::ra::RdnssConfig;
 
+    use super::test_support::ra_options;
     use super::*;
     use Duration;
 
     #[test]
-    fn checksum_self_validates() {
-        // Recomputing the checksum over a packet that carries it must give 0
+    fn checksum_verifies_to_zero_for_even_and_odd_lengths() {
+        // RFC 4443 §2.3: recomputing over a packet that carries its checksum gives 0; an odd
+        // byte count is padded with a zero byte on the right.
         let src: Ipv6Addr = "fe80::1".parse().unwrap();
         let dst: Ipv6Addr = "ff02::1".parse().unwrap();
-        let mut pkt = vec![
-            134u8, 0, 0, 0, // type, code, csum=0
-            64, 0, 0x07, 0x08, // hop, flags, lifetime=1800
-            0, 0, 0, 0, // reachable_time
-            0, 0, 0, 0, // retrans_timer
-        ];
-        let csum = icmpv6_checksum(&src, &dst, &pkt);
-        assert_ne!(csum, 0, "checksum cannot be zero on a non-trivial packet");
-        pkt[2] = (csum >> 8) as u8;
-        pkt[3] = (csum & 0xFF) as u8;
-        assert_eq!(
-            icmpv6_checksum(&src, &dst, &pkt),
-            0,
-            "a filled-in checksum must verify to zero"
-        );
+        let even = vec![134u8, 0, 0, 0, 64, 0, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut odd = even.clone();
+        odd.push(0xFF);
+        for mut pkt in [even, odd] {
+            let csum = icmpv6_checksum(&src, &dst, &pkt);
+            assert_ne!(csum, 0);
+            pkt[2..4].copy_from_slice(&csum.to_be_bytes());
+            assert_eq!(icmpv6_checksum(&src, &dst, &pkt), 0, "len {}", pkt.len());
+        }
     }
 
     #[test]
-    fn checksum_odd_length_payload() {
-        // Packets with an odd byte count must be padded correctly
-        let src: Ipv6Addr = "fe80::1".parse().unwrap();
-        let dst: Ipv6Addr = "ff02::1".parse().unwrap();
-        let mut pkt = vec![134u8, 0, 0, 0, 64, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF];
-        let csum = icmpv6_checksum(&src, &dst, &pkt);
-        pkt[2] = (csum >> 8) as u8;
-        pkt[3] = (csum & 0xFF) as u8;
-        assert_eq!(icmpv6_checksum(&src, &dst, &pkt), 0);
-    }
-
-    #[test]
-    fn config_validation_passes_defaults() {
+    fn config_validation_bounds() {
         assert!(RaConfig::default().validate().is_ok());
-    }
 
-    #[test]
-    fn config_validation_max_interval_bounds() {
         let mut cfg = RaConfig {
-            max_interval: Duration::from_secs(3), // abaixo de 4s
+            max_interval: Duration::from_secs(3), // below 4 s
             ..Default::default()
         };
         assert!(cfg.validate().is_err());
-        cfg.max_interval = Duration::from_secs(1801); // acima de 1800s
+        cfg.max_interval = Duration::from_secs(1801); // above 1800 s
         assert!(cfg.validate().is_err());
         cfg.max_interval = Duration::from_secs(200);
         assert!(cfg.validate().is_ok());
-    }
 
-    #[test]
-    fn config_validation_router_lifetime() {
         let mut cfg = RaConfig {
             lifetime: Some(Duration::from_secs(50)),
             ..Default::default()
         };
-        assert!(cfg.validate().is_err()); // too low
-
+        assert!(cfg.validate().is_err(), "router lifetime too low");
         cfg.lifetime = Some(Duration::from_secs(0));
-        assert!(cfg.validate().is_ok()); // zero is valid (not a default router)
-
+        assert!(cfg.validate().is_ok(), "zero means not a default router");
         cfg.lifetime = Some(Duration::from_secs(9001));
-        assert!(cfg.validate().is_err()); // too high
-
+        assert!(cfg.validate().is_err(), "router lifetime too high");
         cfg.lifetime = None;
         assert!(cfg.validate().is_ok());
-    }
-
-    #[test]
-    fn prefix_masking_zeros_host_bits() {
-        let addr: Ipv6Addr = "2001:db8:cafe:1::abcd:ef01".parse().unwrap();
-        let expected: Ipv6Addr = "2001:db8:cafe:1::".parse().unwrap();
-        assert_eq!(mask_ipv6_address(&addr, 64), expected);
-
-        let mut p = Vec::new();
-        push_prefix_option(&mut p, &addr, &RAPrefix::gua_dynamic());
-        // bytes 16..32 = masked prefix in the option (offset 4 = type+len+plen+flags)
-        let prefix_bytes: [u8; 16] = p[16..32].try_into().unwrap();
-        assert_eq!(Ipv6Addr::from(prefix_bytes), expected);
     }
 
     #[test]
@@ -453,73 +438,50 @@ mod tests {
         );
     }
 
+    /// The RA's fixed fields and option chain (RFC 4861 §4.2, §4.6): flags, the mandatory
+    /// SLLA first, the MTU option only when configured, one PIO per prefix with host bits
+    /// zeroed, and no RDNSS/DNSSL option when their lists are empty.
     #[test]
-    fn build_packet_structure() {
-        let cfg = RaConfig {
+    fn build_packet_structure_and_options() {
+        let mac = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let gua: Ipv6Addr = "2001:db8:cafe:1::abcd:ef01".parse().unwrap();
+        let masked: Ipv6Addr = "2001:db8:cafe:1::".parse().unwrap();
+        assert_eq!(mask_ipv6_address(&gua, 64), masked);
+
+        let base = RaConfig {
             managed: true,
             other_config: true,
-            max_interval: Duration::from_secs(100),
-            prefixes: vec![RAPrefix::ula("fd97:f00d:cafe:3731::")],
-            rdnss: vec![RdnssConfig::new(vec![
-                "fd97:f00d:cafe:3731::1".parse().unwrap(),
-            ])],
+            prefixes: vec![RAPrefix::ula("fd00::"), RAPrefix::gua_dynamic()],
             ..Default::default()
         };
-        let mac = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66];
-        let pkt = build_ra_packet(&cfg, mac, None, None, &[], &[]);
+        let pkt = build_ra_packet(&base, mac, Some((&gua, 1800, 3600)), None, &[], &[]);
+        assert_eq!((pkt[0], pkt[1]), (ICMPV6_TYPE_RA, 0));
+        assert_eq!(pkt[5] & 0xC0, 0xC0, "M and O set");
 
-        assert_eq!(pkt[0], ICMPV6_TYPE_RA, "ICMPv6 type must be 134");
-        assert_eq!(pkt[1], 0, "code must be 0");
-        assert_eq!(pkt[5], 0b_1100_0000, "flags M=1, O=1");
-        // Minimum size: 4+12 (header+fixed) + 8 (SLLA) + 32 (prefix) + 24 (RDNSS, 1 server) = 80
-        assert!(
-            pkt.len() >= 80,
-            "pacote menor que esperado: {} bytes",
-            pkt.len()
+        let opts = ra_options(&pkt);
+        let kinds: Vec<u8> = opts.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            [1, 3, 3],
+            "SLLA, then one PIO per prefix, nothing else"
         );
-    }
+        assert_eq!(&opts[0].1[2..8], &mac);
+        let gua_pio = opts[2].1;
+        assert_eq!(gua_pio[2], 64);
+        assert_eq!(
+            Ipv6Addr::from(<[u8; 16]>::try_from(&gua_pio[16..32]).unwrap()),
+            masked
+        );
 
-    #[test]
-    fn mtu_option_included_when_configured() {
-        let mac = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-
-        // No MTU configured
-        let cfg_no_mtu = RaConfig::default();
-        let pkt_no_mtu = build_ra_packet(&cfg_no_mtu, mac, None, None, &[], &[]);
-        // Must not carry type 5 (MTU option) after the Source Link-Layer option (type 1)
-        assert!(!pkt_no_mtu.windows(2).any(|w| w[0] == 5 && w[1] == 1));
-
-        // With an MTU (e.g. 1492 for PPPoE)
-        let cfg_with_mtu = RaConfig {
+        // MTU option (e.g. 1492 for PPPoE): reserved(2) + MTU(4), right after the SLLA.
+        let with_mtu = RaConfig {
             mtu: Some(1492),
-            ..Default::default()
+            ..base
         };
-        let pkt_with_mtu = build_ra_packet(&cfg_with_mtu, mac, None, None, &[], &[]);
-
-        // Must carry type 5, length 1, reserved (2 bytes), MTU 1492 (0x05D4)
-        let expected_mtu_block = [5u8, 1, 0, 0, 0, 0, 0x05, 0xD4];
-        assert!(
-            pkt_with_mtu.windows(8).any(|w| w == expected_mtu_block),
-            "MTU option not encoded correctly"
-        );
-    }
-
-    #[test]
-    fn empty_dns_lists_omit_options() {
-        // Empty RDNSS/DNSSL lists must not add option type 25 or 31
-        let cfg = RaConfig {
-            rdnss: vec![],
-            dnssl: vec![],
-            ..Default::default()
-        };
-        let mac = [0x11; 6];
-        let pkt = build_ra_packet(&cfg, mac, None, None, &[], &[]);
-
-        assert!(
-            !pkt.contains(&25u8),
-            "packet must not carry an RDNSS option"
-        );
-        assert!(!pkt.contains(&31u8), "packet must not carry a DNSSL option");
+        let pkt = build_ra_packet(&with_mtu, mac, Some((&gua, 1800, 3600)), None, &[], &[]);
+        let opts = ra_options(&pkt);
+        assert_eq!(opts[1].0, 5);
+        assert_eq!(opts[1].1, [5u8, 1, 0, 0, 0, 0, 0x05, 0xD4]);
     }
 
     /// Without configured RDNSS servers the router's own address is advertised (while DNS
@@ -528,18 +490,12 @@ mod tests {
     fn router_dns_fills_in_only_when_no_rdnss_is_configured() {
         let router: Ipv6Addr = "fd97:f00d:cafe:3731::1".parse().unwrap();
         let rdnss_servers = |pkt: &[u8]| -> Vec<Ipv6Addr> {
-            let mut out = Vec::new();
-            let mut idx = 16; // RA header
-            while idx + 8 <= pkt.len() {
-                let (kind, len) = (pkt[idx], usize::from(pkt[idx + 1]) * 8);
-                if kind == 25 {
-                    for chunk in pkt[idx + 8..idx + len].chunks(16) {
-                        out.push(Ipv6Addr::from(<[u8; 16]>::try_from(chunk).unwrap()));
-                    }
-                }
-                idx += len.max(8);
-            }
-            out
+            ra_options(pkt)
+                .into_iter()
+                .filter(|(kind, _)| *kind == 25)
+                .flat_map(|(_, opt)| opt[8..].chunks(16))
+                .map(|c| Ipv6Addr::from(<[u8; 16]>::try_from(c).unwrap()))
+                .collect()
         };
         let mac = [0x11; 6];
 
@@ -561,29 +517,6 @@ mod tests {
         assert_eq!(
             rdnss_servers(&build_ra_packet(&cfg, mac, None, None, &[], &[router])),
             [configured]
-        );
-    }
-
-    #[test]
-    fn multiple_prefixes_appended_correctly() {
-        let cfg = RaConfig {
-            prefixes: vec![
-                RAPrefix::ula("fd00::"),
-                RAPrefix::gua_dynamic(), // AutoGua
-            ],
-            ..Default::default()
-        };
-
-        let mac = [0x11; 6];
-        let gua: Ipv6Addr = "2001:db8::".parse().unwrap();
-
-        let pkt = build_ra_packet(&cfg, mac, Some((&gua, 1800, 3600)), None, &[], &[]);
-
-        // The prefix option (type 3) must appear exactly twice
-        let prefix_count = pkt.windows(2).filter(|w| w[0] == 3 && w[1] == 4).count();
-        assert_eq!(
-            prefix_count, 2,
-            "Deveriam existir 2 blocos de Prefix Information"
         );
     }
 }

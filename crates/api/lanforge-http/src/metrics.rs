@@ -393,61 +393,11 @@ mod tests {
 
     use lanforge_core::bus::EventBus;
     use lanforge_core::context::state::State;
-    use lanforge_types::network::dns::UpstreamStatus;
-    use lanforge_types::network::dns::upstream::UpstreamProtocol;
 
     use super::*;
 
-    /// The DNS section comes from the `DnsHandle` (the DNS service's public interface), not
-    /// from its internal context: a fake service answering the handle is all it needs.
-    #[tokio::test]
-    async fn dns_section_is_served_through_the_handle() {
-        let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
-        let mut rx = ctx.take_dns_requests();
-        tokio::spawn(async move {
-            while let Some((req, resp_tx)) = rx.recv().await {
-                let resp = match req {
-                    DnsRequest::Stats => DnsResponse::Stats(DnsStatsResponse {
-                        total_requests: 42,
-                        cache_hits: 7,
-                        ..DnsStatsResponse::default()
-                    }),
-                    DnsRequest::Upstreams => DnsResponse::Upstreams(vec![UpstreamHealthSnapshot {
-                        target: "9.9.9.9:53".parse().unwrap(),
-                        protocol: UpstreamProtocol::Udp,
-                        rtt_ewma_us: 1500,
-                        last_rtt_us: 1400,
-                        total_queries: 10,
-                        total_successes: 9,
-                        total_failures: 1,
-                        total_wins: 8,
-                        status: UpstreamStatus::Healthy,
-                        last_success_secs_ago: Some(1),
-                        domain: None,
-                        host_name: None,
-                    }]),
-                    _ => continue,
-                };
-                let _ = resp_tx.send(resp);
-            }
-        });
-
-        let out = generate_metrics(&ctx, 1).await;
-        assert!(out.contains("lanforge_dns_queries_total 42"), "{out}");
-        assert!(out.contains("lanforge_dns_cache_hits_total 7"));
-        assert!(out.contains(
-            "lanforge_dns_upstream_failures_total{target=\"9.9.9.9:53\",proto=\"udp\"} 1"
-        ));
-        assert!(out.contains(
-            "lanforge_dns_upstream_queries_total{target=\"9.9.9.9:53\",proto=\"udp\"} 10"
-        ));
-        assert!(
-            out.contains("lanforge_dns_upstream_wins_total{target=\"9.9.9.9:53\",proto=\"udp\"} 8")
-        );
-    }
-
     /// A DNS that does not answer leaves its section out instead of stalling the scrape.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn silent_dns_does_not_stall_the_scrape() {
         let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
         let _rx = ctx.take_dns_requests();

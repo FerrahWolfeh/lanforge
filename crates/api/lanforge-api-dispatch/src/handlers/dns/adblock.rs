@@ -137,7 +137,7 @@ impl ClientContext {
             }));
         }
 
-        Response::Error {
+        Response::Unavailable {
             error: "DNS service or adblock not available".into(),
         }
     }

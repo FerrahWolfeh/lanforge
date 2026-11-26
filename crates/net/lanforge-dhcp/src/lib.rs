@@ -16,9 +16,6 @@ pub use v4::{Dhcpv4Config, Dhcpv4InertHandle, Dhcpv4InertReply, Dhcpv4Service, D
 pub use v6::{Dhcpv6Config, Dhcpv6Service, Dhcpv6Transport};
 
 #[cfg(test)]
-pub mod test_utils;
-
-#[cfg(test)]
 #[allow(
     clippy::pedantic,
     clippy::nursery,

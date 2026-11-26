@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::time::{Duration, Instant, timeout};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_event_loop_pre_seeded_readiness_reconciliation() {
     let bus = Arc::new(EventBus::new());
     let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
@@ -48,7 +48,7 @@ async fn test_event_loop_pre_seeded_readiness_reconciliation() {
     assert!(sys_listener.try_recv().is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_event_loop_concurrent_broadcast_readiness() {
     let bus = Arc::new(EventBus::new());
     let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
@@ -95,7 +95,7 @@ async fn test_event_loop_concurrent_broadcast_readiness() {
 /// A `ServiceReady` lost to a lagged bus (15 services starting at once) was never recovered: the
 /// periodic check only re-logged "still waiting", READY=1 never reached systemd and its start
 /// timeout killed the whole daemon. The periodic check must re-read the services' real state.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_periodic_check_recovers_a_lost_service_ready() {
     let bus = Arc::new(EventBus::new());
     let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
@@ -121,7 +121,7 @@ async fn test_periodic_check_recovers_a_lost_service_ready() {
 
 /// One service stuck starting must not get the daemon killed by systemd's start timeout: past the
 /// deadline READY=1 goes out, while `SystemReady` still waits for every service.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_systemd_ready_is_not_held_hostage_by_one_service() {
     let bus = Arc::new(EventBus::new());
     let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
@@ -164,7 +164,7 @@ async fn test_systemd_ready_is_not_held_hostage_by_one_service() {
 /// (12 s here) leaves only 3 s before READY=1, it does not push the deadline 12 s further
 /// (that, plus the 10 s status tick, could reach the unit's 30 s `TimeoutStartSec` and get the
 /// daemon — and the LAN — killed while `PPPoE` waits on a slow ISP).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_readiness_deadline_counts_from_process_start() {
     let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
     ctx.set_service_state(ServiceId::Pppoe, ServiceState::Starting);
@@ -183,74 +183,59 @@ async fn test_readiness_deadline_counts_from_process_start() {
     assert!(tracker.systemd_ready_sent(), "15 s since exec: READY=1");
 }
 
-/// Waiting for the WAN link keeps READY=1 (the host is not online yet, deadline-bound); waiting
-/// for a LAN link does not.
-#[tokio::test]
-async fn test_only_the_wan_link_wait_holds_readiness() {
-    use lanforge_types::system::{DormantReason, StateDetail};
+/// Waiting for the WAN link, or a DNS without upstreams (WAN down), holds `SystemReady` until the
+/// WAN comes up (the host is not online yet, deadline-bound); a LAN link wait or any other
+/// degraded reason is settled.
+#[tokio::test(start_paused = true)]
+async fn test_wan_dependent_waits_hold_readiness() {
+    use lanforge_types::system::{DegradedReason, DormantReason, StateDetail};
 
-    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
-    for (id, reason) in [
+    // (held service, its waiting state, a settled neighbour and its state)
+    let cases = [
         (
-            ServiceId::Pppoe,
-            DormantReason::WaitingForWan("wan0".to_string()),
+            (
+                ServiceId::Pppoe,
+                ServiceState::Inactive,
+                StateDetail::Dormant(DormantReason::WaitingForWan("wan0".to_string())),
+            ),
+            (
+                ServiceId::Dhcp4,
+                ServiceState::Inactive,
+                StateDetail::Dormant(DormantReason::WaitingForLink("lan0".to_string())),
+            ),
         ),
         (
-            ServiceId::Dhcp4,
-            DormantReason::WaitingForLink("lan0".to_string()),
+            (
+                ServiceId::Dns,
+                ServiceState::Degraded,
+                StateDetail::Degraded(DegradedReason::UpstreamUnreachable),
+            ),
+            (
+                ServiceId::Dhcp4,
+                ServiceState::Degraded,
+                StateDetail::Degraded(DegradedReason::TransportErrors),
+            ),
         ),
-    ] {
-        ctx.set_service_state(id, ServiceState::Inactive);
-        ctx.set_service_detail(id, Some(StateDetail::Dormant(reason)));
+    ];
+
+    for ((held, held_state, held_detail), (settled, settled_state, settled_detail)) in cases {
+        let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
+        ctx.set_service_state(held, held_state);
+        ctx.set_service_detail(held, Some(held_detail));
+        ctx.set_service_state(settled, settled_state);
+        ctx.set_service_detail(settled, Some(settled_detail));
+        let mut sys_listener = ctx.bus().subscribe_system();
+        let start = Instant::now();
+        let mut tracker = ReadinessTracker::new(&ctx, HashSet::from([held, settled]), start);
+        tracker.check_pending_at(start + Duration::from_secs(1));
+        assert!(sys_listener.try_recv().is_err(), "{held} waits for the WAN");
+
+        ctx.set_service_state(held, ServiceState::Online);
+        ctx.set_service_detail(held, None);
+        tracker.check_pending_at(start + Duration::from_secs(2));
+        assert!(matches!(
+            sys_listener.try_recv().map(|e| e.event),
+            Ok(LanforgeEvent::System(SystemEvent::SystemReady))
+        ));
     }
-    let mut sys_listener = ctx.bus().subscribe_system();
-    let start = Instant::now();
-    let mut tracker = ReadinessTracker::new(
-        &ctx,
-        HashSet::from([ServiceId::Pppoe, ServiceId::Dhcp4]),
-        start,
-    );
-    tracker.check_pending_at(start + Duration::from_secs(1));
-    assert!(sys_listener.try_recv().is_err(), "PPPoE waits for wan0");
-
-    ctx.set_service_state(ServiceId::Pppoe, ServiceState::Online);
-    ctx.set_service_detail(ServiceId::Pppoe, None);
-    tracker.check_pending_at(start + Duration::from_secs(2));
-    assert!(matches!(
-        sys_listener.try_recv().map(|e| e.event),
-        Ok(LanforgeEvent::System(SystemEvent::SystemReady))
-    ));
-}
-
-/// A DNS without a WAN (upstreams unreachable) holds `SystemReady` until the WAN comes up, like
-/// the WAN link wait; any other degraded reason is settled.
-#[tokio::test]
-async fn test_unreachable_upstreams_hold_readiness() {
-    use lanforge_types::system::{DegradedReason, StateDetail};
-
-    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
-    for (id, reason) in [
-        (ServiceId::Dns, DegradedReason::UpstreamUnreachable),
-        (ServiceId::Dhcp4, DegradedReason::TransportErrors),
-    ] {
-        ctx.set_service_state(id, ServiceState::Degraded);
-        ctx.set_service_detail(id, Some(StateDetail::Degraded(reason)));
-    }
-    let mut sys_listener = ctx.bus().subscribe_system();
-    let start = Instant::now();
-    let mut tracker = ReadinessTracker::new(
-        &ctx,
-        HashSet::from([ServiceId::Dns, ServiceId::Dhcp4]),
-        start,
-    );
-    tracker.check_pending_at(start + Duration::from_secs(1));
-    assert!(sys_listener.try_recv().is_err(), "DNS waits for the WAN");
-
-    ctx.set_service_state(ServiceId::Dns, ServiceState::Online);
-    ctx.set_service_detail(ServiceId::Dns, None);
-    tracker.check_pending_at(start + Duration::from_secs(2));
-    assert!(matches!(
-        sys_listener.try_recv().map(|e| e.event),
-        Ok(LanforgeEvent::System(SystemEvent::SystemReady))
-    ));
 }

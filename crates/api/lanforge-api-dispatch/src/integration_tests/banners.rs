@@ -53,7 +53,8 @@ async fn summaries_show_live_data_and_nothing_else() {
         ..Default::default()
     });
 
-    let banners = ClientContext::new(ctx).service_banners().await;
+    let client = ClientContext::new(ctx.clone());
+    let banners = client.service_banners().await;
     let summary = |id: ServiceId| {
         banners
             .iter()
@@ -74,6 +75,19 @@ async fn summaries_show_live_data_and_nothing_else() {
         "not serving: the reason, not stale numbers"
     );
     assert_eq!(banners.len(), 4, "only registered services have a banner");
+
+    // A PPPoE session that is not up reads in words ("WaitingForCarrier" was the Debug output).
+    ctx.set_pppoe_status(Some(PppoeStatusResponse {
+        state: PppoeSessionState::WaitingForCarrier,
+        reconnect_attempts: 3,
+        ..Default::default()
+    }));
+    let banners = client.service_banners().await;
+    let pppoe = banners.iter().find(|b| b.id == ServiceId::Pppoe).unwrap();
+    assert_eq!(
+        pppoe.summary.as_deref(),
+        Some("waiting for carrier · 3 retries so far")
+    );
 }
 
 /// The `PPPoE` uptime is the session's: the service stays up (degraded) across reconnects, so its
@@ -93,26 +107,11 @@ async fn pppoe_uptime_is_the_session_age() {
     let Response::PppoeStatus(status) = ClientContext::new(ctx).handle_pppoe_status().await else {
         panic!("pppoe status");
     };
-    assert_eq!(status.uptime_secs, Some(5));
-}
-
-/// A `PPPoE` session that is not up reads in words ("`WaitingForCarrier`" was the Debug output).
-#[tokio::test]
-async fn pppoe_summary_names_the_state_in_words() {
-    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
-    ctx.register_service(ServiceId::Pppoe, "PPPoE Client", &[], None);
-    ctx.set_service_state(ServiceId::Pppoe, ServiceState::Online);
-    ctx.set_pppoe_status(Some(PppoeStatusResponse {
-        state: PppoeSessionState::WaitingForCarrier,
-        reconnect_attempts: 3,
-        ..Default::default()
-    }));
-
-    let banners = ClientContext::new(ctx).service_banners().await;
-    assert_eq!(
-        banners[0].summary.as_deref(),
-        Some("waiting for carrier · 3 retries so far")
-    );
+    // `connected_at` is a wall-clock `Instant`: allow a slow runner to cross a second boundary.
+    let uptime = status
+        .uptime_secs
+        .expect("a connected session has an uptime");
+    assert!((5..=8).contains(&uptime), "uptime {uptime}");
 }
 
 /// A stopped firewall says what it left in the kernel: "stopped by admin" alone does not tell

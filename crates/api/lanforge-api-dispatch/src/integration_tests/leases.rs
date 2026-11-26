@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ClientContext;
 use lanforge_api::api::{LeaseEntry, LeaseKind, Response};
-use lanforge_core::bus::EventBus;
+use lanforge_core::bus::{EventBus, LanforgeEvent, NetworkEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_types::identifiers::{Duid, MacAddr};
@@ -90,23 +90,23 @@ async fn v6_leases_list_their_iaid_and_release_by_it() {
     assert!(listing(&c).await.is_empty());
 }
 
+/// Renew/release edges: nothing to act on is `NotFound` with no bus event, a v6 renew is
+/// `Rejected`, and a v4 lease publishes the renew and release requests.
 #[tokio::test]
-async fn renew_and_release_of_an_unknown_mac_are_not_found() {
+async fn renew_and_release_act_only_on_what_exists() {
     let c = client();
-    let mac = MacAddr::parse("00:11:22:33:44:99").unwrap();
     let mut rx = c.ctx.bus().subscribe();
+
+    // Unknown device.
+    let unknown = MacAddr::parse("00:11:22:33:44:99").unwrap();
     for target in [None, Some(LeaseTarget::V4)] {
-        let res = c.handle_lease_renew(mac, target.clone()).await;
+        let res = c.handle_lease_renew(unknown, target.clone()).await;
         assert!(matches!(res, Response::NotFound { .. }), "renew: {res:?}");
-        let res = c.handle_lease_release(mac, target).await;
+        let res = c.handle_lease_release(unknown, target).await;
         assert!(matches!(res, Response::NotFound { .. }), "release: {res:?}");
     }
-    assert!(rx.try_recv().is_err(), "nothing to act on: no bus event");
-}
 
-#[tokio::test]
-async fn renew_and_release_of_a_device_without_a_v4_lease_are_not_found() {
-    let c = client();
+    // A device with only a v6 lease has no v4 lease to renew or release; v6 renewal is refused.
     let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
     let duid = Duid::new(vec![0, 3, 0, 1, 0, 0x11, 0x22, 0x33, 0x44, 0x55]);
     let _ = c
@@ -124,27 +124,6 @@ async fn renew_and_release_of_a_device_without_a_v4_lease_are_not_found() {
     assert!(matches!(res, Response::NotFound { .. }), "renew: {res:?}");
     let res = c.handle_lease_release(mac, Some(LeaseTarget::V4)).await;
     assert!(matches!(res, Response::NotFound { .. }), "release: {res:?}");
-}
-
-#[tokio::test]
-async fn renewing_a_v4_lease_publishes_the_request() {
-    let c = client();
-    let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
-    let _ = c.ctx.apply(DeviceUpdate::V4LeaseGranted {
-        mac,
-        ip: "192.168.1.100".parse().unwrap(),
-        expires: SystemTime::now() + Duration::from_secs(3600),
-    });
-    let mut rx = c.ctx.bus().subscribe();
-    let res = c.handle_lease_renew(mac, None).await;
-    assert!(matches!(res, Response::Success(_)), "got {res:?}");
-    assert!(rx.recv().await.is_ok());
-}
-
-#[tokio::test]
-async fn renewing_a_v6_lease_is_rejected() {
-    let c = client();
-    let mac = MacAddr::parse("00:11:22:33:44:55").unwrap();
     for target in [
         LeaseTarget::V6 { iaid: 7 },
         LeaseTarget::V6Prefix { iaid: 9 },
@@ -152,4 +131,44 @@ async fn renewing_a_v6_lease_is_rejected() {
         let res = c.handle_lease_renew(mac, Some(target)).await;
         assert!(matches!(res, Response::Rejected { .. }), "got {res:?}");
     }
+    while let Ok(ev) = rx.try_recv() {
+        assert!(
+            !matches!(
+                ev.event,
+                LanforgeEvent::Network(
+                    NetworkEvent::LeaseRenewRequested { .. }
+                        | NetworkEvent::LeaseReleaseRequested { .. }
+                )
+            ),
+            "nothing to act on: no request event, got {:?}",
+            ev.event
+        );
+    }
+
+    // A v4 lease: renew and release publish their requests (release without a target = all).
+    let _ = c.ctx.apply(DeviceUpdate::V4LeaseGranted {
+        mac,
+        ip: "192.168.1.100".parse().unwrap(),
+        expires: SystemTime::now() + Duration::from_secs(3600),
+    });
+    let res = c.handle_lease_renew(mac, None).await;
+    assert!(matches!(res, Response::Success(_)), "got {res:?}");
+    let res = c.handle_lease_release(mac, None).await;
+    assert!(matches!(res, Response::Success(_)), "got {res:?}");
+    let (mut renewed, mut released) = (false, false);
+    while let Ok(ev) = rx.try_recv() {
+        match ev.event {
+            LanforgeEvent::Network(NetworkEvent::LeaseRenewRequested { mac: m, .. }) => {
+                assert_eq!(m, mac);
+                renewed = true;
+            }
+            LanforgeEvent::Network(NetworkEvent::LeaseReleaseRequested { mac: m, target }) => {
+                assert_eq!(m, mac);
+                assert!(target.is_none());
+                released = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(renewed && released, "renewed={renewed} released={released}");
 }

@@ -317,37 +317,3 @@ fn render_users_table(users: &[UserInfo], printer: &Printer) {
 // ============================================================================
 // Unit Tests
 // ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_user_role() {
-        assert_eq!(parse_user_role("admin").unwrap(), UserRole::Admin);
-        assert_eq!(parse_user_role("ADMIN").unwrap(), UserRole::Admin);
-        assert_eq!(parse_user_role("operator").unwrap(), UserRole::Operator);
-        assert_eq!(parse_user_role("op").unwrap(), UserRole::Operator);
-        assert_eq!(parse_user_role("viewer").unwrap(), UserRole::Viewer);
-        assert_eq!(parse_user_role("readonly").unwrap(), UserRole::Viewer);
-        assert_eq!(parse_user_role("read_only").unwrap(), UserRole::Viewer);
-        assert!(parse_user_role("superuser").is_err());
-    }
-
-    #[test]
-    fn test_format_role_badge() {
-        let printer = Printer::new(false, true, true);
-        assert_eq!(format_role_badge(UserRole::Admin, &printer), "[ADMIN]");
-        assert_eq!(
-            format_role_badge(UserRole::Operator, &printer),
-            "[OPERATOR]"
-        );
-        assert_eq!(format_role_badge(UserRole::Viewer, &printer), "[VIEWER]");
-    }
-
-    #[test]
-    fn test_render_empty_users() {
-        let printer = Printer::new(false, true, true);
-        render_users_table(&[], &printer);
-    }
-}

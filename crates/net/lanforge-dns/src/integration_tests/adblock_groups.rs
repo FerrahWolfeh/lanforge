@@ -463,8 +463,8 @@ async fn a_list_added_while_down_is_downloaded_at_boot() {
 /// An address linked to a device (its tailnet address) is in the device's `dev:` groups and
 /// bypass: the phone keeps its `bradesco` group when it queries over Tailscale. An address
 /// linked to nobody gets only the global layer.
-#[tokio::test]
-async fn a_linked_address_is_in_its_devices_groups() {
+#[test]
+fn a_linked_address_is_in_its_devices_groups() {
     use lanforge_types::update::DeviceUpdate;
 
     let ctx = init_test_context();

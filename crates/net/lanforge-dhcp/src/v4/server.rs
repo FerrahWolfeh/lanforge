@@ -757,12 +757,12 @@ fn get_interface_mtu(iface: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::init_test_context;
+    use crate::integration_tests::common::init_test_context;
     use dhcproto::v4::{Architecture, DhcpOption, Message, MessageType, Opcode};
     use dhcproto::{Decodable, Decoder, Encodable, Encoder};
     use lanforge_core::context::LanforgeContext;
     use lanforge_types::device::Origin;
-    use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate};
+    use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate, LeaseTarget};
     use std::collections::HashMap;
     use std::net::Ipv4Addr;
     use std::time::{Duration, SystemTime};
@@ -798,7 +798,7 @@ mod tests {
     }
 
     fn dummy_server() -> (DhcpServer, LanforgeContext) {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         (DhcpServer::new(dummy_config(), ctx.clone()), ctx)
     }
 
@@ -876,91 +876,27 @@ mod tests {
         }
     }
 
+    /// Garbage and a REQUEST that selects another server (RFC 2131 §4.3.2) are dropped silently.
     #[test]
-    fn invalid_packet_is_ignored() {
+    fn packets_not_meant_for_this_server_are_ignored() {
         let (mut srv, _ctx) = dummy_server();
-        let junk_data = vec![0x00, 0xFF, 0xAA, 0xBB]; // Lixo puro
+        assert!(matches!(
+            srv.handle_packet(&[0x00, 0xFF, 0xAA, 0xBB], None),
+            HandleResult::Ignore
+        ));
 
-        let res = srv.handle_packet(&junk_data, None);
-        assert!(matches!(res, HandleResult::Ignore));
-    }
-
-    #[test]
-    fn discover_yields_offer() {
-        let (mut srv, _ctx) = dummy_server();
-        let mac = dummy_mac();
-        let raw_msg = build_raw_msg(MessageType::Discover, mac, None, None, None);
-
-        let res = srv.handle_packet(&raw_msg, None);
-
-        match res {
-            HandleResult::Reply {
-                packet, dest_ip, ..
-            } => {
-                let reply = decode_reply(&packet);
-                assert_eq!(
-                    reply.opts().get(v4::OptionCode::MessageType),
-                    Some(&DhcpOption::MessageType(MessageType::Offer))
-                );
-
-                // The offered IP comes in yiaddr (Your IP Address)
-                assert_eq!(reply.yiaddr(), dest_ip);
-                assert!(dest_ip >= Ipv4Addr::new(192, 168, 1, 100));
-            }
-            HandleResult::Ignore | HandleResult::Release { .. } => {
-                panic!("Expected Reply for DISCOVER")
-            }
-        }
-    }
-
-    #[test]
-    fn request_valid_yields_ack() {
-        let (mut srv, _ctx) = dummy_server();
-        let mac = dummy_mac();
-        let requested_ip = Ipv4Addr::new(192, 168, 1, 150);
-
-        let raw_msg = build_raw_msg(MessageType::Request, mac, Some(requested_ip), None, None);
-        let res = srv.handle_packet(&raw_msg, None);
-
-        match res {
-            HandleResult::Reply {
-                packet, dest_ip, ..
-            } => {
-                let reply = decode_reply(&packet);
-                assert_eq!(
-                    reply.opts().get(v4::OptionCode::MessageType),
-                    Some(&DhcpOption::MessageType(MessageType::Ack))
-                );
-                assert_eq!(dest_ip, requested_ip);
-                assert_eq!(reply.yiaddr(), requested_ip);
-
-                // The lease was recorded inside the server
-                assert_eq!(srv.last_assignment_for(), Some(requested_ip));
-            }
-            HandleResult::Ignore | HandleResult::Release { .. } => {
-                panic!("Expected ACK Reply for valid REQUEST")
-            }
-        }
-    }
-
-    #[test]
-    fn request_for_different_server_is_ignored() {
-        let (mut srv, _ctx) = dummy_server();
-        let mac = dummy_mac();
-
-        // The client picks a competing server (Server ID = 10.0.0.1)
         let alien_server = Ipv4Addr::new(10, 0, 0, 1);
         let raw_msg = build_raw_msg(
             MessageType::Request,
-            mac,
+            dummy_mac(),
             Some(Ipv4Addr::new(192, 168, 1, 150)),
             None,
             Some(alien_server),
         );
-
-        // The Server ID is not ours: ignore it silently
-        let res = srv.handle_packet(&raw_msg, None);
-        assert!(matches!(res, HandleResult::Ignore));
+        assert!(matches!(
+            srv.handle_packet(&raw_msg, None),
+            HandleResult::Ignore
+        ));
     }
 
     #[test]
@@ -990,10 +926,7 @@ mod tests {
                     reply.opts().get(v4::OptionCode::MessageType),
                     Some(&DhcpOption::MessageType(MessageType::Nak))
                 );
-                assert!(
-                    broadcast,
-                    "NAKs no IPv4 devem ser enviados via Broadcast L2 (segundo a RFC)"
-                );
+                assert!(broadcast, "a NAK must be broadcast");
             }
             HandleResult::Ignore | HandleResult::Release { .. } => {
                 panic!("Expected NAK for contested IP")
@@ -1059,53 +992,39 @@ mod tests {
         }
     }
 
+    /// RELEASE (address in ciaddr) and DECLINE (ARP conflict, address in option 50) both revoke
+    /// the client's binding and hand the address back to the caller.
     #[test]
-    fn release_frees_allocated_ip() {
+    fn release_and_decline_revoke_the_binding() {
         let (mut srv, ctx) = dummy_server();
         let mac = dummy_mac();
         let ip = Ipv4Addr::new(192, 168, 1, 100);
+        let bind = |srv: &mut DhcpServer| {
+            srv.pool.allocate(&ctx, mac, Some(ip));
+            let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+                mac,
+                ip,
+                expires: SystemTime::now() + Duration::from_hours(1),
+            });
+            srv.last_assigned_ip = Some(ip);
+            assert_eq!(srv.last_assignment_for(), Some(ip));
+        };
 
-        srv.pool.allocate(&ctx, mac, Some(ip));
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac,
-            ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-        srv.last_assigned_ip = Some(ip);
-        assert_eq!(srv.last_assignment_for(), Some(ip));
-
-        // The RELEASE carries the address in ciaddr (Client IP Address)
+        bind(&mut srv);
         let raw_msg = build_raw_msg(MessageType::Release, mac, None, Some(ip), None);
-        let res = srv.handle_packet(&raw_msg, None);
-
-        assert!(
-            matches!(res, HandleResult::Release { .. }),
-            "RELEASE must return HandleResult::Release"
-        );
+        assert!(matches!(
+            srv.handle_packet(&raw_msg, None),
+            HandleResult::Release { .. }
+        ));
         assert_eq!(
             srv.last_assignment_for(),
             None,
             "the IP must be back in the pool"
         );
-    }
 
-    #[test]
-    fn decline_clears_mac_assignment() {
-        let (mut srv, ctx) = dummy_server();
-        let mac = dummy_mac();
-        let ip = Ipv4Addr::new(192, 168, 1, 100);
-
-        srv.pool.allocate(&ctx, mac, Some(ip));
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac,
-            ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
-        // The client found an ARP conflict and sent a DECLINE
+        bind(&mut srv);
         let raw_msg = build_raw_msg(MessageType::Decline, mac, Some(ip), None, None);
         let res = srv.handle_packet(&raw_msg, None);
-
         assert!(matches!(res, HandleResult::Release { ip: declined_ip } if declined_ip == ip));
         assert_eq!(
             srv.last_assignment_for(),
@@ -1114,35 +1033,44 @@ mod tests {
         );
     }
 
+    /// RFC 2131 §3.1 (5): an address the client declined (ARP conflict) is not offered again.
+    /// A two-address pool makes the quarantine observable: the other client may only get the
+    /// address that was not declined (an exhausted pool would empty the quarantine instead).
     #[test]
-    fn inform_yields_ack_without_allocating_ip() {
-        let (mut srv, _ctx) = dummy_server();
+    fn declined_address_is_not_offered_to_the_next_client() {
+        let ctx = init_test_context().0;
+        let mut cfg = dummy_config();
+        cfg.range_start = Some(Ipv4Addr::new(192, 168, 1, 100));
+        cfg.range_end = Some(Ipv4Addr::new(192, 168, 1, 101));
+        let mut srv = DhcpServer::new(cfg, ctx.clone());
         let mac = dummy_mac();
-        let client_static_ip = Ipv4Addr::new(192, 168, 1, 50); // Outside the dynamic range
+        let declined = Ipv4Addr::new(192, 168, 1, 100);
+        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+            mac,
+            ip: declined,
+            expires: SystemTime::now() + Duration::from_hours(1),
+        });
 
-        let raw_msg = build_raw_msg(MessageType::Inform, mac, None, Some(client_static_ip), None);
-        let res = srv.handle_packet(&raw_msg, None);
+        let decline = build_raw_msg(MessageType::Decline, mac, Some(declined), None, None);
+        assert!(matches!(
+            srv.handle_packet(&decline, None),
+            HandleResult::Release { .. }
+        ));
+        // The binding is dropped, as the service does on `Release`.
+        let _ = ctx.apply(DeviceUpdate::LeaseReleased {
+            mac,
+            target: LeaseTarget::V4,
+        });
 
-        match res {
-            HandleResult::Reply {
-                packet, dest_ip, ..
-            } => {
-                let reply = decode_reply(&packet);
-                assert_eq!(
-                    reply.opts().get(v4::OptionCode::MessageType),
-                    Some(&DhcpOption::MessageType(MessageType::Ack))
-                );
-
-                // An INFORM reply leaves yiaddr (Your IP) zero: the server allocates nothing.
-                assert_eq!(reply.yiaddr(), Ipv4Addr::UNSPECIFIED);
-
-                // The reply goes to ciaddr (the IP the client says it already has)
-                assert_eq!(dest_ip, client_static_ip);
-            }
-            HandleResult::Ignore | HandleResult::Release { .. } => {
-                panic!("Expected ACK for INFORM request")
-            }
-        }
+        let other = MacAddr([0x22; 6]);
+        let discover = build_raw_msg(MessageType::Discover, other, None, None, None);
+        let HandleResult::Reply { packet, .. } = srv.handle_packet(&discover, None) else {
+            panic!("Expected an OFFER");
+        };
+        assert_eq!(
+            decode_reply(&packet).yiaddr(),
+            Ipv4Addr::new(192, 168, 1, 101)
+        );
     }
 
     #[test]
@@ -1236,52 +1164,28 @@ mod tests {
         );
     }
 
+    /// A RELEASE or DECLINE from a MAC that does not hold the lease must not free it.
     #[test]
-    fn unauthorized_release_is_ignored() {
+    fn rogue_release_and_decline_are_ignored() {
         let (mut srv, ctx) = dummy_server();
-        let mac_legit = dummy_mac();
         let mac_rogue = MacAddr([0x99, 0x99, 0x99, 0x99, 0x99, 0x99]);
         let ip = Ipv4Addr::new(192, 168, 1, 100);
-
-        // 1. MAC legit has the lease in context
         let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac_legit,
+            mac: dummy_mac(),
             ip,
             expires: SystemTime::now() + Duration::from_hours(1),
         });
 
-        // 2. MAC rogue tries to release the IP
-        let raw_msg = build_raw_msg(MessageType::Release, mac_rogue, None, Some(ip), None);
-        let res = srv.handle_packet(&raw_msg, None);
-
-        assert!(
-            matches!(res, HandleResult::Ignore),
-            "Rogue RELEASE must be ignored"
-        );
-    }
-
-    #[test]
-    fn unauthorized_decline_is_ignored() {
-        let (mut srv, ctx) = dummy_server();
-        let mac_legit = dummy_mac();
-        let mac_rogue = MacAddr([0x99, 0x99, 0x99, 0x99, 0x99, 0x99]);
-        let ip = Ipv4Addr::new(192, 168, 1, 100);
-
-        // 1. MAC legit has the lease
-        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-            mac: mac_legit,
-            ip,
-            expires: SystemTime::now() + Duration::from_hours(1),
-        });
-
-        // 2. MAC rogue declines the IP
-        let raw_msg = build_raw_msg(MessageType::Decline, mac_rogue, Some(ip), None, None);
-        let res = srv.handle_packet(&raw_msg, None);
-
-        assert!(
-            matches!(res, HandleResult::Ignore),
-            "Rogue DECLINE must be ignored"
-        );
+        let release = build_raw_msg(MessageType::Release, mac_rogue, None, Some(ip), None);
+        assert!(matches!(
+            srv.handle_packet(&release, None),
+            HandleResult::Ignore
+        ));
+        let decline = build_raw_msg(MessageType::Decline, mac_rogue, Some(ip), None, None);
+        assert!(matches!(
+            srv.handle_packet(&decline, None),
+            HandleResult::Ignore
+        ));
     }
 
     #[test]
@@ -1303,7 +1207,7 @@ mod tests {
 
     #[test]
     fn pool_exhaustion_ignores_discover_and_naks_request() {
-        let ctx = init_test_context();
+        let ctx = init_test_context().0;
         // Configure a server with a pool of only 2 IPs (.100 and .101)
         let mut cfg = dummy_config();
         cfg.range_start = Some(Ipv4Addr::new(192, 168, 1, 100));

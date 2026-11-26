@@ -6,8 +6,12 @@
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import { Separator } from "$lib/components/ui/separator";
 	import * as AlertDialog from "$lib/components/ui/alert-dialog";
-	import { status, scan, reload } from "$lib/api/client";
-	import { normalizeServices, type StatusResponse } from "$lib/api/types";
+	import { status, memory as fetchMemory, scan, reload } from "$lib/api/client";
+	import {
+		normalizeServices,
+		type MemoryResponse,
+		type StatusResponse,
+	} from "$lib/api/types";
 	import { degradedReason, getServiceMeta } from "$lib/services";
 	import { formatBytes, formatBuild, formatUptime, formatIpv6Prefix } from "$lib/utils";
 	import InfoPopover from "$lib/components/InfoPopover.svelte";
@@ -33,6 +37,8 @@
 	const isAdmin = $derived(auth.can("admin"));
 
 	let data = $state<StatusResponse | null>(null);
+	/** Where the memory goes; null while loading or from a daemon without `/memory`. */
+	let mem = $state<MemoryResponse | null>(null);
 	const serverCaps = $derived<ServerCapabilities | null>(
 		data?.server_caps ??
 		(data?.capabilities && "compiled" in data.capabilities
@@ -47,7 +53,12 @@
 	async function loadStatus(): Promise<boolean> {
 		loading = true;
 		try {
-			data = await status();
+			const [statusData, memoryData] = await Promise.all([
+				status(),
+				fetchMemory().catch(() => null),
+			]);
+			data = statusData;
+			mem = memoryData;
 			return true;
 		} catch {
 			toast.error("Could not fetch system status");
@@ -84,6 +95,18 @@
 	onMount(loadStatus);
 
 	const serviceList = $derived(normalizeServices(data));
+
+	/** What each runtime database table holds, in the admin's words. */
+	const TABLE_LABELS: Record<string, string> = {
+		dns_query_blocks: "DNS query log",
+		dns_stats_hourly: "DNS analytics (hourly)",
+		dns_telemetry: "DNS query rate",
+		log_events: "Event log",
+		runtime_devices: "Discovered devices",
+		dns_query_upstreams: "Upstream names",
+		config: "Saved counters",
+		meta: "Schema version",
+	};
 
 </script>
 
@@ -307,9 +330,58 @@
 							/>
 						</dt>
 						<dd class="font-mono text-xs font-medium">
-							{formatBytes(data.resources.memory_rss_bytes)}
+							{formatBytes(mem?.rss_bytes ?? data.resources.memory_rss_bytes)}
 						</dd>
 					</div>
+					{#if mem}
+						<div class="flex justify-between items-center py-0.5 pl-3">
+							<dt class="text-muted-foreground flex items-center gap-1">
+								<span>Heap and stacks</span>
+								<InfoPopover
+									title="Anonymous memory"
+									description="Memory the daemon allocated for itself. This is the part that grows if something leaks."
+								/>
+							</dt>
+							<dd class="font-mono text-xs">{formatBytes(mem.anon_bytes)}</dd>
+						</div>
+						<div class="flex justify-between items-center py-0.5 pl-3">
+							<dt class="text-muted-foreground flex items-center gap-1">
+								<span>Program and lists</span>
+								<InfoPopover
+									title="File-backed memory"
+									description="The program and the adblock lists mapped from disk. The kernel drops these pages when it needs the RAM and reads them back later."
+								/>
+							</dt>
+							<dd class="font-mono text-xs">{formatBytes(mem.file_bytes)}</dd>
+						</div>
+						{#if mem.heap}
+							<div class="flex justify-between items-center py-0.5">
+								<dt class="text-muted-foreground flex items-center gap-1">
+									<span>Heap in use</span>
+									<InfoPopover
+										title="Heap"
+										description="Memory in use by the daemon, and free heap space. The daemon returns the pages of free space to the system every minute, so Heap and stacks above shows what is really held in RAM."
+									/>
+								</dt>
+								<dd class="font-mono text-xs font-medium">
+									{formatBytes(mem.heap.in_use_bytes)}
+									<span class="text-muted-foreground font-normal">· {formatBytes(mem.heap.free_bytes)} free</span>
+								</dd>
+							</div>
+						{/if}
+						<div class="flex justify-between items-center py-0.5">
+							<dt class="text-muted-foreground">Threads</dt>
+							<dd class="font-mono text-xs">{mem.threads}</dd>
+						</div>
+						{#each mem.runtimes as rt (rt.name)}
+							<div class="flex justify-between items-center py-0.5">
+								<dt class="text-muted-foreground">{rt.name} tasks</dt>
+								<dd class="font-mono text-xs" title="{rt.workers} worker threads">
+									{rt.alive_tasks}
+								</dd>
+							</div>
+						{/each}
+					{/if}
 					<div class="flex justify-between items-center py-0.5">
 						<dt class="text-muted-foreground flex items-center gap-1">
 							<span>Virtual Memory (VMS)</span>
@@ -326,6 +398,58 @@
 			{/if}
 		</Card.Content>
 	</Card.Root>
+
+	<!-- Runtime database -->
+	{#if mem?.runtime_db}
+		{@const db = mem.runtime_db}
+		<Card.Root>
+			<Card.Header class="pb-2">
+				<Card.Title class="flex items-center gap-2 text-sm font-medium">
+					<HardDriveIcon class="text-muted-foreground size-4" />
+					Logs & Analytics Storage
+					<InfoPopover
+						title="Runtime database"
+						description="Query log, analytics and event log. It lives in RAM (tmpfs) to spare the disk, so its size counts as memory."
+					/>
+				</Card.Title>
+			</Card.Header>
+			<Card.Content>
+				<dl class="text-sm">
+					<div class="flex justify-between py-0.5">
+						<dt class="text-muted-foreground">In RAM</dt>
+						<dd class="font-mono text-xs font-medium">
+							{formatBytes(db.resident_bytes)}
+						</dd>
+					</div>
+					<div class="flex justify-between py-0.5">
+						<dt class="text-muted-foreground">Queries logged</dt>
+						<dd class="font-mono text-xs">
+							{db.query_log_rows.toLocaleString()}
+						</dd>
+					</div>
+					{#each db.tables.filter((t) => t.stored_bytes > 0) as table (table.name)}
+						<div class="flex justify-between py-0.5 pl-3">
+							<dt class="text-muted-foreground truncate" title={table.name}>
+								{TABLE_LABELS[table.name] ?? table.name}
+							</dt>
+							<dd
+								class="font-mono text-xs"
+								title="{formatBytes(table.fragmented_bytes)} of its pages unused"
+							>
+								{formatBytes(table.stored_bytes)}
+							</dd>
+						</div>
+					{/each}
+					<div class="flex flex-col py-0.5 gap-0.5">
+						<dt class="text-muted-foreground">File</dt>
+						<dd class="text-muted-foreground truncate font-mono text-xs" title={db.path}>
+							{db.path}
+						</dd>
+					</div>
+				</dl>
+			</Card.Content>
+		</Card.Root>
+	{/if}
 
 	<LogLevelCard />
 

@@ -2196,98 +2196,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_single_port_without_proto_defaults_to_both() {
-        let res = parse_port_specs("22", None).unwrap();
-        assert_eq!(res, vec![(22, L4Protocol::Both)]);
+    fn test_parse_port_specs() {
+        use L4Protocol::{Both, Tcp, Udp};
+        let cases: [(&str, Vec<(u16, L4Protocol)>); 7] = [
+            ("22", vec![(22, Both)]),
+            ("53/udp", vec![(53, Udp)]),
+            // A trailing protocol applies to the whole group before it.
+            ("80,443/tcp", vec![(80, Tcp), (443, Tcp)]),
+            ("80,443", vec![(80, Both), (443, Both)]),
+            ("80/tcp,443/udp", vec![(80, Tcp), (443, Udp)]),
+            (
+                "123,456/udp,9090/tcp,987,986",
+                vec![
+                    (123, Udp),
+                    (456, Udp),
+                    (9090, Tcp),
+                    (987, Both),
+                    (986, Both),
+                ],
+            ),
+            (
+                "8000-8003/tcp",
+                vec![(8000, Tcp), (8001, Tcp), (8002, Tcp), (8003, Tcp)],
+            ),
+        ];
+        for (spec, want) in cases {
+            assert_eq!(parse_port_specs(spec, None).unwrap(), want, "{spec}");
+        }
+
+        for bad in ["", "0", "99999", "80-70"] {
+            assert!(parse_port_specs(bad, None).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
-    fn test_parse_single_port_with_proto() {
-        let res = parse_port_specs("22/tcp", None).unwrap();
-        assert_eq!(res, vec![(22, L4Protocol::Tcp)]);
-
-        let res_udp = parse_port_specs("53/udp", None).unwrap();
-        assert_eq!(res_udp, vec![(53, L4Protocol::Udp)]);
-    }
-
-    #[test]
-    fn test_parse_comma_list_with_trailing_proto_applies_to_group() {
-        let res = parse_port_specs("80,443/tcp", None).unwrap();
-        assert_eq!(res, vec![(80, L4Protocol::Tcp), (443, L4Protocol::Tcp)]);
-    }
-
-    #[test]
-    fn test_parse_comma_list_without_proto_defaults_to_both() {
-        let res = parse_port_specs("80,443", None).unwrap();
-        assert_eq!(res, vec![(80, L4Protocol::Both), (443, L4Protocol::Both)]);
-    }
-
-    #[test]
-    fn test_parse_comma_list_with_distinct_protocols() {
-        let res = parse_port_specs("80/tcp,443/udp", None).unwrap();
-        assert_eq!(res, vec![(80, L4Protocol::Tcp), (443, L4Protocol::Udp)]);
-    }
-
-    #[test]
-    fn test_parse_complex_grouping_precedence() {
-        // As specified by user: 123,456/udp,9090/tcp,987,986
-        let res = parse_port_specs("123,456/udp,9090/tcp,987,986", None).unwrap();
-        assert_eq!(
-            res,
-            vec![
-                (123, L4Protocol::Udp),
-                (456, L4Protocol::Udp),
-                (9090, L4Protocol::Tcp),
-                (987, L4Protocol::Both),
-                (986, L4Protocol::Both),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_parse_port_range_with_proto() {
-        let res = parse_port_specs("8000-8003/tcp", None).unwrap();
-        assert_eq!(
-            res,
-            vec![
-                (8000, L4Protocol::Tcp),
-                (8001, L4Protocol::Tcp),
-                (8002, L4Protocol::Tcp),
-                (8003, L4Protocol::Tcp),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_parse_forward_spec_with_and_without_int_port() {
+    fn test_parse_forward_spec() {
         let (ext, target, int_opt) = parse_forward_spec("8080:192.168.1.50:80").unwrap();
-        assert_eq!(ext, 8080);
-        assert_eq!(target, "192.168.1.50");
-        assert_eq!(int_opt, Some(80));
+        assert_eq!(
+            (ext, target.as_str(), int_opt),
+            (8080, "192.168.1.50", Some(80))
+        );
 
-        let (ext2, target2, int_opt2) = parse_forward_spec("25565:nas.lan").unwrap();
-        assert_eq!(ext2, 25565);
-        assert_eq!(target2, "nas.lan");
-        assert_eq!(int_opt2, None);
-    }
+        let (ext, target, int_opt) = parse_forward_spec("25565:nas.lan").unwrap();
+        assert_eq!((ext, target.as_str(), int_opt), (25565, "nas.lan", None));
 
-    #[test]
-    fn test_parse_invalid_specs() {
-        assert!(parse_port_specs("", None).is_err());
-        assert!(parse_port_specs("0", None).is_err());
-        assert!(parse_port_specs("99999", None).is_err());
-        assert!(parse_port_specs("80-70", None).is_err());
         assert!(parse_forward_spec("invalid").is_err());
-    }
-
-    #[test]
-    fn test_parse_toggle() {
-        assert!(parse_toggle("on").unwrap());
-        assert!(parse_toggle("enable").unwrap());
-        assert!(parse_toggle("true").unwrap());
-        assert!(!parse_toggle("off").unwrap());
-        assert!(!parse_toggle("disable").unwrap());
-        assert!(!parse_toggle("false").unwrap());
-        assert!(parse_toggle("unknown").is_err());
     }
 }

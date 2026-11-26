@@ -339,6 +339,59 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// Pins glibc's mmap threshold to `bytes`, which turns off its dynamic adjustment.
+///
+/// By default, freeing an mmap-served block raises the threshold to that block's size, so every
+/// later block of that size comes from the heap, where glibc keeps it after `free`. A second
+/// Argon2id login (19 MiB) was enough to leave ~20 MB resident for the life of the daemon. With the
+/// threshold pinned, large blocks always go to mmap and return to the kernel when freed.
+///
+/// Returns `false` when glibc rejects the value (above `HEAP_MAX / 2`).
+#[cfg(target_env = "gnu")]
+#[must_use]
+pub fn pin_malloc_mmap_threshold(bytes: c_int) -> bool {
+    // SAFETY: mallopt(3) only stores the parameter; it takes no pointers and is safe to call from
+    // any thread.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, bytes) == 1 }
+}
+
+/// Returns the free pages of every glibc heap arena to the kernel (`malloc_trim(3)`); `true`
+/// when it released any. Freed small blocks stay in the arena of the thread that freed them,
+/// so a burst of work on many threads leaves megabytes resident that only this gives back. It
+/// locks each arena in turn: call it now and then, not on a hot path.
+#[cfg(target_env = "gnu")]
+pub fn malloc_trim() -> bool {
+    // SAFETY: malloc_trim(3) takes a byte count and touches only the allocator's own state.
+    unsafe { libc::malloc_trim(0) == 1 }
+}
+
+/// glibc's heap accounting, from `mallinfo2(3)`.
+#[cfg(target_env = "gnu")]
+#[derive(Debug, Clone, Copy)]
+pub struct MallocInfo {
+    /// Bytes in allocated chunks of the heap arenas.
+    pub in_use: usize,
+    /// Free bytes in the arenas, resident or not: [`malloc_trim`] returns their pages to the
+    /// kernel but they stay counted here.
+    pub free: usize,
+    /// Bytes of blocks served by their own mmap.
+    pub mmapped: usize,
+}
+
+/// glibc's heap accounting. It walks every arena under its lock: call it on demand, not on a
+/// hot path. Only glibc's own heap is counted (nothing when another allocator is installed).
+#[cfg(target_env = "gnu")]
+#[must_use]
+pub fn malloc_info() -> MallocInfo {
+    // SAFETY: mallinfo2(3) takes no arguments and returns its result by value.
+    let info = unsafe { libc::mallinfo2() };
+    MallocInfo {
+        in_use: info.uordblks,
+        free: info.fordblks,
+        mmapped: info.hblkhd,
+    }
+}
+
 fn socklen_of<T>() -> libc::socklen_t {
     libc::socklen_t::try_from(mem::size_of::<T>()).expect("socket address types are a few bytes")
 }

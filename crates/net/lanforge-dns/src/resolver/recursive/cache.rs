@@ -293,3 +293,79 @@ impl DnsCache {
         self.capacity
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanforge_dns_wire::WireEncoder;
+    use lanforge_types::network::dns::{DnsClass, DnsMessage, DnsQuestion};
+
+    #[test]
+    fn cache_hit_patches_the_id_and_scrubs_the_ttl() {
+        let cache = DnsCache::new(100, 30, None);
+
+        let mut query = DnsMessage::new();
+        query.header.id = 0xAAAA;
+        query.header.qdcount = 1;
+        query.questions.push(DnsQuestion {
+            name: Arc::from("example.com"),
+            qtype: DnsRecordType::A,
+            qclass: DnsClass::IN,
+        });
+        let query_data = WireEncoder::new().encode_message(&query);
+        let question = WireQuestion::parse(&query_data).expect("Should parse query");
+
+        // A fake response with one TTL field at offset 40.
+        let mut resp_data = vec![0u8; 64];
+        resp_data[0..2].copy_from_slice(&0xBBBBu16.to_be_bytes());
+        let ttl_offset = 40;
+        resp_data[ttl_offset..ttl_offset + 4].copy_from_slice(&60u32.to_be_bytes());
+
+        let key = CacheKey::from_question(&question);
+        cache.insert(
+            key.clone(),
+            resp_data,
+            vec![ttl_offset],
+            60,
+            CacheEntryKind::Answer,
+        );
+
+        let (hit, _) = cache.get_wire(&query_data, &question).expect("cache hit");
+        assert_eq!(
+            hit[0..2],
+            0xAAAAu16.to_be_bytes(),
+            "ID is patched to the query's"
+        );
+
+        // Ten seconds later the TTL has been decremented by the time spent in the cache.
+        cache.cache.get_mut(&key).unwrap().created_at -= Duration::from_secs(10);
+        let (hit, _) = cache.get_wire(&query_data, &question).expect("cache hit");
+        let ttl = u32::from_be_bytes(hit[ttl_offset..ttl_offset + 4].try_into().unwrap());
+        assert_eq!(ttl, 50);
+    }
+
+    #[test]
+    fn expired_entries_miss() {
+        let cache = DnsCache::new(10, 30, None);
+        let key = CacheKey::new(b"\x04test\x00", 1, 1);
+        cache.insert(key.clone(), vec![0; 64], vec![], 1, CacheEntryKind::Answer);
+        cache.cache.get_mut(&key).unwrap().expires_at = Instant::now() - Duration::from_secs(1);
+
+        let mut data = vec![0u8; 12];
+        data[5] = 1; // QDCOUNT = 1
+        data.extend_from_slice(b"\x04test\x00\x00\x01\x00\x01");
+        let question = WireQuestion::parse(&data).expect("Should parse");
+        assert!(cache.get_wire(&data, &question).is_none());
+    }
+
+    #[test]
+    fn eviction_is_counted() {
+        let stats = Arc::new(DnsStats::new());
+        let cache = DnsCache::new(2, 30, Some(Arc::clone(&stats)));
+        for i in 1..=3 {
+            let key = CacheKey::new(format!("\x05test{i}\x00").into_bytes(), 1, 1);
+            cache.insert(key, vec![0; 64], vec![], 30, CacheEntryKind::Answer);
+        }
+        assert!(stats.cache_evictions.load(Ordering::Relaxed) > 0);
+    }
+}

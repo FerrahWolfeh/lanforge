@@ -86,6 +86,7 @@ Error strings come directly from the daemon — they are already user-readable.
 | `404 Not Found` | Resource does not exist |
 | `409 Conflict` | Constraint violation (e.g., duplicate CNAME) |
 | `500 Internal Server Error` | Daemon-side failure |
+| `503 Service Unavailable` | The service the request needs is not running (disabled, or not up yet); retry later |
 
 ---
 

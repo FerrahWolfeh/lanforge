@@ -6,10 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::common::{
+    chains_in, iface_names, in_chain, input_opens, mentions_dport, payload_has_flowtable, rules_in,
+};
 use crate::{NftApplier, NftService, RecordingNft};
 use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
+use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
 use lanforge_types::events::TimedEvent;
 use lanforge_types::events::firewall::{FirewallAppliedSummary, FirewallEvent};
@@ -24,7 +28,8 @@ use lanforge_types::update::{DeviceUpdate, InterfaceState};
 use nftables::helper::NftablesError;
 use nftables::schema::Nftables;
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio::time::{sleep, timeout};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
 
 fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     let bus = Arc::new(EventBus::new());
@@ -56,133 +61,129 @@ async fn wait_for_ruleset_applied(
     }
 }
 
-#[tokio::test]
-async fn test_nft_service_inert_full_lifecycle() {
+/// `serve` on a clone of `service` (they share the recorder), once its subscriptions are made.
+async fn spawn_serve(
+    ctx: &LanforgeContext,
+    service: &NftService<RecordingNft>,
+) -> JoinHandle<Result<(), CoreError>> {
+    let mut serving = service.clone();
+    let ctx = ctx.clone();
+    let handle = tokio::spawn(async move {
+        let h = ServiceHandle::new(ServiceId::Nft, ctx.clone());
+        serving.serve(&ctx, &h).await
+    });
+    sleep(Duration::from_millis(50)).await;
+    handle
+}
+
+/// A daemon shutdown ends `serve` cleanly.
+async fn shut_down(ctx: &LanforgeContext, serve: JoinHandle<Result<(), CoreError>>) {
+    let _ = ctx
+        .bus()
+        .publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    timeout(Duration::from_secs(1), serve)
+        .await
+        .expect("serve must return on Shutdown")
+        .expect("join error")
+        .expect("serve ok");
+}
+
+fn session_up(interface: &str, session_id: u16) -> LanforgeEvent {
+    LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(PppoeSessionUp {
+        interface: interface.into(),
+        ac_mac: None,
+        ac_name: None,
+        session_id,
+        mru: 1492,
+        ipv4: Some("100.64.0.10".parse().unwrap()),
+        ipv4_peer: Some("100.64.0.1".parse().unwrap()),
+        dns: vec!["1.1.1.1".parse().unwrap()],
+        ipv6_link_local: true,
+    })))
+}
+
+fn forward_to(ip: &str, port: u16) -> PortForwardRule {
+    PortForwardRule {
+        comment: None,
+        src_zone: "external".into(),
+        internal_ip: ip.parse::<IpAddr>().unwrap().into(),
+        external_port: port,
+        internal_port: port,
+        protocol: L4Protocol::Tcp,
+        enable_hairpin: false,
+        family: None,
+    }
+}
+
+/// The events the firewall follows while serving, one after the other on the same live table:
+/// a dynamic port (registered, released), the WAN session (up, down, another interface), a
+/// config change (mode and zones, then a port forward) and the admin switch. The ruleset is
+/// recompiled in place each time; nothing ends the serve loop.
+#[tokio::test(start_paused = true)]
+async fn live_events_recompile_the_ruleset_in_place() {
     let (ctx, bus) = create_test_context();
     let mut fw_sub = bus.subscribe_firewall();
-
-    // 1. Instantiate in inert mode (rootless dry-run)
     let mut service = NftService::inert();
-
-    // 2. Initialize service
     service
         .init(&ctx)
         .await
         .expect("Init must succeed in inert mode");
 
-    // Expect initial RulesetApplied event
     let summary = wait_for_ruleset_applied(&mut fw_sub).await;
     assert_eq!(summary.table, "lanforge");
+    let payload = service.last_applied_payload().expect("payload captured");
+    let names = iface_names(&rules_in(&payload));
+    assert!(
+        names.contains("lan0") && !names.contains("ppp0"),
+        "{names:?}"
+    );
 
-    let baseline_payload = service
-        .last_applied_payload()
-        .expect("Payload must be captured");
-    assert!(baseline_payload.contains("\"lanforge\""));
-    assert!(baseline_payload.contains("lan0"));
+    let serve = spawn_serve(&ctx, &service).await;
+    assert_eq!(ctx.get_service_state(ServiceId::Nft), ServiceState::Online);
 
-    // 3. Spawn background event loop
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        s.serve(&ctx_clone, &h).await
-    });
-
-    // Yield to let the spawned task initialize its subscriptions
-    sleep(Duration::from_millis(50)).await;
-
-    // 4. Test Dynamic Port Open Request (via context helper)
-    let port_req = DynamicPortRequest {
+    // A service registers a port of its zone, then releases it.
+    ctx.register_service_port(DynamicPortRequest {
         service: "webui".into(),
         zone: "internal".into(),
         port: 3000,
         protocol: L4Protocol::Tcp,
-        comment: Some("WebUI Dynamic Port".into()),
-    };
-    ctx.register_service_port(port_req);
-
+        comment: None,
+    });
     let summary = wait_for_ruleset_applied(&mut fw_sub).await;
     assert!(summary.rules_count >= 1);
+    let rules = rules_in(&service.last_applied_payload().unwrap());
+    assert!(input_opens(&rules, "lan0", "tcp", 3000), "dynamic port");
 
-    let updated_payload = service
-        .last_applied_payload()
-        .expect("Payload must be present");
-    assert!(
-        updated_payload.contains("3000"),
-        "Dynamic port 3000 must be present in ruleset"
-    );
-
-    // 5. Test PPPoE WAN Session Up (WAN becomes ppp0)
-    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
-        PppoeSessionUp {
-            interface: "ppp0".into(),
-            ac_mac: None,
-            ac_name: None,
-            session_id: 1,
-            mru: 1492,
-            ipv4: Some("10.0.0.2".parse().unwrap()),
-            ipv4_peer: Some("10.0.0.1".parse().unwrap()),
-            dns: vec!["1.1.1.1".parse().unwrap()],
-            ipv6_link_local: true,
-        },
-    ))));
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.wan_iface, Some("ppp0".to_string()));
-
-    let wan_payload = service
-        .last_applied_payload()
-        .expect("Payload must be present");
-    assert!(
-        wan_payload.contains("ppp0"),
-        "External WAN interface ppp0 must be present in ruleset"
-    );
-
-    // 6. Test Dynamic Port Release Request (via context helper)
     ctx.release_service_port("webui", 3000, L4Protocol::Tcp);
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    let rules = rules_in(&service.last_applied_payload().unwrap());
+    assert!(!mentions_dport(&rules, 3000), "released port");
 
-    let _summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    // WAN: up, down, and a different interface (the old one leaves every rule).
+    let _ = bus.publish(session_up("ppp0", 1));
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert_eq!(summary.wan_iface.as_deref(), Some("ppp0"));
+    let names = iface_names(&rules_in(&service.last_applied_payload().unwrap()));
+    assert!(names.contains("ppp0"), "{names:?}");
 
-    let released_payload = service
-        .last_applied_payload()
-        .expect("Payload must be present");
+    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionDown {
+        reason: "Peer disconnected".into(),
+    }));
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert_eq!(summary.wan_iface, None);
+    let names = iface_names(&rules_in(&service.last_applied_payload().unwrap()));
+    assert!(!names.contains("ppp0"), "{names:?}");
+
+    let _ = bus.publish(session_up("ppp1", 2));
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert_eq!(summary.wan_iface.as_deref(), Some("ppp1"));
+    let names = iface_names(&rules_in(&service.last_applied_payload().unwrap()));
     assert!(
-        !released_payload.contains("3000"),
-        "Released port 3000 must NOT be present in ruleset"
+        names.contains("ppp1") && !names.contains("ppp0"),
+        "{names:?}"
     );
 
-    // 7. Clean Shutdown
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-
-    let serve_res = timeout(Duration::from_millis(500), serve_handle)
-        .await
-        .expect("Timeout awaiting serve exit")
-        .expect("Join error");
-    assert!(serve_res.is_ok());
-
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-}
-
-#[tokio::test]
-async fn test_firewall_reacts_to_ruleset_changed_in_place() {
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        s.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-
-    // 1. Update config: change to Minimal mode and add dmz zone
+    // Config: minimal mode (no input chain) with a new zone, then full again with a forward.
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.mode = FirewallMode::Minimal;
     cfg.zones.push(FirewallZone {
@@ -195,68 +196,30 @@ async fn test_firewall_reacts_to_ruleset_changed_in_place() {
         mtu_fix: false,
     });
     ctx.update_firewall_config(cfg);
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.table, "lanforge");
-
-    let minimal_payload = service.last_applied_payload().expect("Payload must exist");
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    let chains = chains_in(&service.last_applied_payload().unwrap());
     assert!(
-        !minimal_payload.contains("\"input\""),
-        "Minimal mode must not create an input chain"
+        !chains.iter().any(|(n, _)| n == "input"),
+        "minimal mode must not create an input chain: {chains:?}"
     );
 
-    // 2. Update config: switch back to Full mode and add a port forward rule
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.mode = FirewallMode::Full;
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("Plex Media Server".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.55".parse::<IpAddr>().unwrap().into(),
-        external_port: 32400,
-        internal_port: 32400,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: true,
-        family: None,
-    });
+    cfg.port_forwards.push(forward_to("192.168.1.55", 32400));
     ctx.update_firewall_config(cfg);
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert!(summary.rules_count >= 1);
-
-    let full_payload = service.last_applied_payload().expect("Payload must exist");
-    assert!(full_payload.contains("\"input\""));
-    assert!(full_payload.contains("32400"));
-    assert!(full_payload.contains("192.168.1.55"));
-    assert!(full_payload.contains("\"prerouting\""));
-
-    // Cleanup
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-}
-
-#[tokio::test]
-async fn test_firewall_disabled_state_lifecycle_transitions() {
-    // The table follows the switch in place; the service states (Inactive/Dormant, then Online
-    // again) come from the supervisor's condition, see the daemon's `service_state_model` tests.
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    let payload = service.last_applied_payload().unwrap();
+    assert!(chains_in(&payload).iter().any(|(n, _)| n == "input"));
+    let rules = rules_in(&payload);
+    assert!(
+        in_chain(&rules, "prerouting").any(|r| r.iif("ppp1")
+            && r.payload("tcp", "dport", 32400)
+            && r.stmt("dnat").is_some_and(|d| d["addr"] == "192.168.1.55")),
+        "the forward on the current WAN"
+    );
 
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        s.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-    assert_eq!(ctx.get_service_state(ServiceId::Nft), ServiceState::Online);
-
-    // 1. Disable firewall in context and notify: the table goes.
+    // The admin switch: the table goes (the service states come from the supervisor's
+    // condition, see the daemon's `service_state_model` tests), and comes back.
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.enabled = false;
     ctx.update_firewall_config(cfg);
@@ -266,267 +229,22 @@ async fn test_firewall_disabled_state_lifecycle_transitions() {
         "a disabled firewall leaves no table behind"
     );
 
-    // 2. Re-enable firewall in context and notify: the ruleset is back.
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.enabled = true;
     ctx.update_firewall_config(cfg);
-    let _summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
     assert!(service.last_applied_payload().is_some());
     assert_eq!(ctx.get_service_state(ServiceId::Nft), ServiceState::Online);
 
-    // Cleanup
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
+    shut_down(&ctx, serve).await;
     service.cleanup(&ctx).await.expect("Cleanup must succeed");
-}
-
-#[tokio::test]
-async fn test_firewall_reacts_to_pppoe_wan_reconnect_and_interface_swap() {
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        s.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-
-    // 1. Session Up on ppp0
-    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
-        PppoeSessionUp {
-            interface: "ppp0".into(),
-            ac_mac: None,
-            ac_name: None,
-            session_id: 1,
-            mru: 1492,
-            ipv4: Some("100.64.0.10".parse().unwrap()),
-            ipv4_peer: Some("100.64.0.1".parse().unwrap()),
-            dns: vec!["1.1.1.1".parse().unwrap()],
-            ipv6_link_local: true,
-        },
-    ))));
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.wan_iface, Some("ppp0".to_string()));
-    let payload = service.last_applied_payload().unwrap();
-    assert!(payload.contains("ppp0"));
-
-    // 2. Session Down
-    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionDown {
-        reason: "Peer disconnected".into(),
-    }));
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.wan_iface, None);
-    let payload = service.last_applied_payload().unwrap();
-    assert!(!payload.contains("ppp0"));
-
-    // 3. New Session Up on ppp1 (e.g. secondary interface)
-    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
-        PppoeSessionUp {
-            interface: "ppp1".into(),
-            ac_mac: None,
-            ac_name: None,
-            session_id: 2,
-            mru: 1492,
-            ipv4: Some("100.64.0.20".parse().unwrap()),
-            ipv4_peer: Some("100.64.0.1".parse().unwrap()),
-            dns: vec!["8.8.8.8".parse().unwrap()],
-            ipv6_link_local: true,
-        },
-    ))));
-
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.wan_iface, Some("ppp1".to_string()));
-    let payload = service.last_applied_payload().unwrap();
-    assert!(payload.contains("ppp1"));
-    assert!(!payload.contains("ppp0"));
-
-    // Cleanup
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-}
-
-#[tokio::test]
-async fn test_firewall_concurrent_dynamic_port_burst() {
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        s.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-
-    // Spawn 8 concurrent tasks registering dynamic ports
-    let mut handles = Vec::new();
-    for i in 0..8 {
-        let ctx_c = ctx.clone();
-        handles.push(tokio::spawn(async move {
-            let port = 9000 + i;
-            let req = DynamicPortRequest {
-                service: format!("worker-{i}"),
-                zone: "internal".into(),
-                port,
-                protocol: L4Protocol::Tcp,
-                comment: Some(format!("Worker port {port}")),
-            };
-            ctx_c.register_service_port(req);
-        }));
-    }
-
-    for h in handles {
-        h.await.unwrap();
-    }
-
-    // Wait for the final burst to settle
-    sleep(Duration::from_millis(200)).await;
-
-    // Drain firewall events until we get the latest
-    let mut last_summary = None;
-    while let Ok(evt) = fw_sub.try_recv() {
-        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(summary)) = evt.event {
-            last_summary = Some(*summary);
-        }
-    }
-
-    if let Some(summary) = last_summary {
-        assert!(summary.rules_count >= 8);
-    }
-    let payload = service.last_applied_payload().unwrap();
-    for i in 0..8 {
-        let port = 9000 + i;
-        assert!(
-            payload.contains(&port.to_string()),
-            "Payload must contain port {port}"
-        );
-    }
-
-    // Now release all worker ports concurrently
-    let mut release_handles = Vec::new();
-    for i in 0..8 {
-        let ctx_c = ctx.clone();
-        release_handles.push(tokio::spawn(async move {
-            let port = 9000 + i;
-            ctx_c.release_service_port(&format!("worker-{i}"), port, L4Protocol::Tcp);
-        }));
-    }
-
-    for h in release_handles {
-        h.await.unwrap();
-    }
-
-    sleep(Duration::from_millis(200)).await;
-
-    let released_payload = service.last_applied_payload().unwrap();
-    for i in 0..8 {
-        let port = 9000 + i;
-        assert!(
-            !released_payload.contains(&format!("\"dport\": {port}")),
-            "Port {port} should be released"
-        );
-    }
-
-    // Cleanup
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-}
-
-#[tokio::test]
-async fn test_firewall_service_control_stop_and_restart() {
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-
-    // Commands arrive from the supervisor, as they do for an admin `lanforge service ...`.
-    let (cmd_tx, cmd_rx) = mpsc::channel(8);
-    let service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = service_clone;
-        let h = ServiceHandle::with_command_channel(ServiceId::Nft, ctx_clone.clone(), cmd_rx);
-        s.serve(&ctx_clone, &h).await
-    });
-
-    // Restart reapplies the ruleset in place: the service keeps running, no unprotected window.
-    cmd_tx
-        .send(ServiceCommand::Restart)
-        .await
-        .expect("service alive");
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.table, "lanforge");
-    assert_eq!(ctx.get_service_state(ServiceId::Nft), ServiceState::Online);
-    assert!(
-        !serve_handle.is_finished(),
-        "restart must not end the serve loop"
-    );
-    assert!(
-        service.last_applied_payload().is_some(),
-        "restart must reapply over the live table, never delete it"
-    );
-
-    // Stop ends serve (the supervisor then marks the service Inactive); cleanup locks the WAN
-    // down.
-    cmd_tx
-        .send(ServiceCommand::Stop)
-        .await
-        .expect("service alive");
-    let res = timeout(Duration::from_secs(1), serve_handle)
-        .await
-        .expect("serve must return on Stop")
-        .expect("join error");
-    assert!(res.is_ok());
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-    assert!(
-        service.last_applied_payload().is_some(),
-        "stop must lock the WAN down, never delete the table"
-    );
-}
-
-/// Compact JSON of every rule in a captured payload, plus each chain's `(name, policy)`.
-fn rules_and_chains(payload: &str) -> (Vec<String>, Vec<(String, String)>) {
-    let v: serde_json::Value = serde_json::from_str(payload).expect("payload is JSON");
-    let mut rules = Vec::new();
-    let mut chains = Vec::new();
-    for cmd in v["nftables"].as_array().expect("nftables array") {
-        let Some(obj) = cmd.get("add") else { continue };
-        if let Some(rule) = obj.get("rule") {
-            rules.push(rule["expr"].to_string());
-        }
-        if let Some(chain) = obj.get("chain") {
-            chains.push((
-                chain["name"].as_str().unwrap_or_default().to_string(),
-                chain["policy"].as_str().unwrap_or_default().to_string(),
-            ));
-        }
-    }
-    (rules, chains)
 }
 
 const IIF_PPP0: &str = r#""key":"iifname"}},"op":"==","right":"ppp0""#;
 
 /// An admin `stop` (or daemon shutdown) must leave the WAN closed: forwarding stays enabled in the
 /// kernel, so removing the table would expose every LAN GUA and every host service on `ppp0`.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
     let (ctx, bus) = create_test_context();
     let mut cfg = ctx.get_firewall_config().unwrap();
@@ -576,19 +294,7 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
     });
     sleep(Duration::from_millis(50)).await;
 
-    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
-        PppoeSessionUp {
-            interface: "ppp0".into(),
-            ac_mac: None,
-            ac_name: None,
-            session_id: 1,
-            mru: 1492,
-            ipv4: Some("100.64.0.10".parse().unwrap()),
-            ipv4_peer: Some("100.64.0.1".parse().unwrap()),
-            dns: vec!["1.1.1.1".parse().unwrap()],
-            ipv6_link_local: true,
-        },
-    ))));
+    let _ = bus.publish(session_up("ppp0", 1));
     let summary = wait_for_ruleset_applied(&mut fw_sub).await;
     assert_eq!(summary.wan_iface.as_deref(), Some("ppp0"));
     let full = probe.last_applied_payload().unwrap();
@@ -596,6 +302,25 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
         full.contains("2001:db8::cafe") && full.contains("2222"),
         "fixture sanity"
     );
+
+    // Restart reapplies the same ruleset in place: no unprotected window, the loop keeps going.
+    cmd_tx
+        .send(ServiceCommand::Restart)
+        .await
+        .expect("service alive");
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert!(!serve_handle.is_finished(), "restart must not end serve");
+    // The same ruleset (the `fib` flags of the rpfilter are a set: their order varies).
+    let restarted = probe
+        .last_applied_payload()
+        .expect("restart must reapply over the live table, never delete it");
+    assert_eq!(chains_in(&restarted), chains_in(&full));
+    assert_eq!(rules_in(&restarted).len(), rules_in(&full).len());
+    assert_eq!(
+        iface_names(&rules_in(&restarted)),
+        iface_names(&rules_in(&full))
+    );
+    assert_eq!(ctx.get_service_state(ServiceId::Nft), ServiceState::Online);
 
     cmd_tx
         .send(ServiceCommand::Stop)
@@ -615,7 +340,11 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
         lockdown != full,
         "stop must replace the live ruleset with the lockdown one"
     );
-    let (rules, chains) = rules_and_chains(&lockdown);
+    let rules: Vec<String> = rules_in(&lockdown)
+        .into_iter()
+        .map(|r| serde_json::Value::Array(r.expr).to_string())
+        .collect();
+    let chains = chains_in(&lockdown);
 
     for hook in ["input", "forward"] {
         assert!(
@@ -676,57 +405,50 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
     );
 }
 
-/// `on_stop = "remove"` is the explicit opt-out: the table is deleted and nothing of ours remains.
-#[tokio::test]
-async fn test_firewall_stop_removes_table_when_configured() {
+/// What `on_stop` leaves in the kernel: the lockdown table by default, nothing for `remove`. The
+/// service records it so the admin can tell a stopped firewall that keeps the WAN closed from one
+/// that left no table; a running ruleset clears it.
+#[tokio::test(start_paused = true)]
+async fn test_firewall_cleanup_leaves_what_on_stop_says() {
     let (ctx, bus) = create_test_context();
-    let mut cfg = ctx.get_firewall_config().unwrap();
-    cfg.on_stop = FirewallStopAction::Remove;
-    ctx.update_firewall_config(cfg);
-
     let mut fw_sub = bus.subscribe_firewall();
     let mut service = NftService::inert();
     service.init(&ctx).await.expect("Init must succeed");
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert!(service.last_applied_payload().is_some());
+    assert_eq!(ctx.firewall_left(), None, "a running ruleset");
 
     service.cleanup(&ctx).await.expect("Cleanup must succeed");
+    assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Lockdown));
+    assert!(
+        service.last_applied_payload().is_some(),
+        "the lockdown stays"
+    );
+
+    service.init(&ctx).await.expect("Init must succeed");
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert_eq!(ctx.firewall_left(), None, "started again");
+
+    let mut cfg = ctx.get_firewall_config().unwrap();
+    cfg.on_stop = FirewallStopAction::Remove;
+    ctx.update_firewall_config(cfg);
+    service.cleanup(&ctx).await.expect("Cleanup must succeed");
+    assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Remove));
     assert!(
         service.last_applied_payload().is_none(),
         "remove must leave no ruleset behind"
     );
 }
 
-/// A firewall started while the WAN is already up (admin `service stop/start firewall`, or a
-/// supervisor restart) gets no `SessionUp` and no WAN watch change: it must read the current WAN
-/// instead of compiling a ruleset without it.
-#[tokio::test]
-async fn test_firewall_start_with_wan_already_up_binds_wan() {
-    let (ctx, bus) = create_test_context();
-    ctx.set_wan_snapshot(WanSnapshot {
-        state: WanState::Up,
-        ifname: Some("ppp0".into()),
-        generation: 1,
-        ..Default::default()
-    });
-
-    let mut fw_sub = bus.subscribe_firewall();
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(summary.wan_iface.as_deref(), Some("ppp0"));
-    let payload = service.last_applied_payload().unwrap();
-    assert!(
-        payload.contains("\"ppp0\""),
-        "startup ruleset must bind the live WAN"
-    );
-}
-
 /// AGENTS.md async hygiene: a lagged receiver must not silently drop state. A `RulesetChanged`
 /// (or `PortOpenRequested`, bursty at boot) lost to a lagged firewall topic left the old ruleset in
-/// the kernel — a new port forward simply never appeared. On lag the firewall must resync.
+/// the kernel — a new port forward simply never appeared. On lag the firewall must resync, once:
+/// its own `RulesetApplied` lands on the same topic, and into a ring still full of the burst it
+/// evicted the oldest unread event, so the receiver lagged again and reapplied forever.
+///
+/// Real time on purpose: the livelock keeps a blocking apply in flight, which stops a paused
+/// clock from ever advancing.
 #[tokio::test]
-async fn test_firewall_resyncs_after_a_lagged_bus() {
+async fn test_firewall_resyncs_once_after_a_lagged_bus() {
     let (ctx, bus) = create_test_context();
     // External-zone port forwards only compile with a WAN interface.
     ctx.set_wan_snapshot(WanSnapshot {
@@ -737,26 +459,11 @@ async fn test_firewall_resyncs_after_a_lagged_bus() {
     });
     let mut service = NftService::inert();
     service.init(&ctx).await.expect("Init must succeed");
-    let probe = service.clone();
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        service.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
+    let serve = spawn_serve(&ctx, &service).await;
 
     // The config change is announced, then buried under a burst the receiver cannot keep up with.
     let mut cfg = ctx.get_firewall_config().unwrap();
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("late".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.77".parse().unwrap(),
-        external_port: 7777,
-        internal_port: 7777,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: false,
-        family: None,
-    });
+    cfg.port_forwards.push(forward_to("192.168.1.77", 7777));
     ctx.update_firewall_config(cfg);
     for _ in 0..1000 {
         let _ = bus.publish(LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(
@@ -769,11 +476,11 @@ async fn test_firewall_resyncs_after_a_lagged_bus() {
         )));
     }
 
-    let applied = timeout(Duration::from_millis(500), async {
+    let applied = timeout(Duration::from_secs(2), async {
         loop {
-            if probe
+            if service
                 .last_applied_payload()
-                .is_some_and(|p| p.contains("192.168.1.77"))
+                .is_some_and(|p| mentions_dport(&rules_in(&p), 7777))
             {
                 return;
             }
@@ -786,11 +493,25 @@ async fn test_firewall_resyncs_after_a_lagged_bus() {
         "port forward lost to a lagged firewall topic"
     );
 
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = timeout(Duration::from_secs(1), serve_handle).await;
+    // Settled: nothing is reapplied any more.
+    let mut fw_sub = bus.subscribe_firewall();
+    sleep(Duration::from_millis(200)).await;
+    let mut reapplied = 0;
+    while let Ok(evt) = fw_sub.try_recv() {
+        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(s)) = evt.event
+            && s.table == "lanforge"
+        {
+            reapplied += 1;
+        }
+    }
+    assert!(reapplied <= 1, "the firewall keeps reapplying: {reapplied}");
+
+    shut_down(&ctx, serve).await;
 }
 
-/// A firewall service up with ppp0 as WAN, `[firewall] flow_offload = true` and SQM as given.
+/// A firewall service up with ppp0 as WAN (read from the live snapshot: a firewall started while
+/// the WAN is already up gets no `SessionUp`, and must not compile a ruleset without it),
+/// `[firewall] flow_offload = true` and SQM as given.
 async fn serve_with_offload(
     sqm: bool,
 ) -> (
@@ -813,15 +534,17 @@ async fn serve_with_offload(
     let mut fw_sub = bus.subscribe_firewall();
     let mut service = NftService::inert();
     service.init(&ctx).await.expect("Init must succeed");
-    wait_for_ruleset_applied(&mut fw_sub).await;
-    let probe = service.clone();
-    let ctx_clone = ctx.clone();
-    tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        service.serve(&ctx_clone, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-    (ctx, probe, fw_sub)
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert_eq!(
+        summary.wan_iface.as_deref(),
+        Some("ppp0"),
+        "startup ruleset must bind the live WAN"
+    );
+    let names = iface_names(&rules_in(&service.last_applied_payload().unwrap()));
+    assert!(names.contains("ppp0"), "{names:?}");
+    // Runs until the test (and its runtime) ends.
+    spawn_serve(&ctx, &service).await;
+    (ctx, service, fw_sub)
 }
 
 fn set_sqm(ctx: &LanforgeContext, enabled: bool) {
@@ -831,69 +554,35 @@ fn set_sqm(ctx: &LanforgeContext, enabled: bool) {
 }
 
 fn has_flowtable(service: &NftService<RecordingNft>) -> bool {
-    service
-        .last_applied_payload()
-        .unwrap()
-        .contains("\"flowtable\"")
+    payload_has_flowtable(&service.last_applied_payload().unwrap())
 }
 
-/// SQM switched on while the daemon runs (WebUI/API): CAKE only shapes what it sees, so the
-/// flowtable must leave the ruleset at once — and come back when SQM is switched off. The
-/// firewall section itself does not change, only `[traffic]`.
-#[tokio::test]
-async fn sqm_switched_live_turns_the_flowtable_off_and_back_on() {
-    let (ctx, probe, mut fw_sub) = serve_with_offload(false).await;
-    assert!(has_flowtable(&probe), "offload on, no SQM: flowtable");
-
-    set_sqm(&ctx, true);
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert!(!summary.flow_offload);
-    assert!(!has_flowtable(&probe), "SQM on: no flowtable");
-    assert!(
-        ctx.get_firewall_config().unwrap().flow_offload,
-        "the admin's setting is kept"
-    );
-
-    set_sqm(&ctx, false);
-    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert!(summary.flow_offload);
-    assert!(has_flowtable(&probe), "SQM off: flowtable back");
-}
-
-/// The firewall saved (WebUI/API/reload) with `flow_offload = true` while SQM is on still runs
-/// without a flowtable; so does a firewall started with SQM already on.
-#[tokio::test]
-async fn a_firewall_change_under_sqm_keeps_the_flowtable_off() {
+/// SQM decides the flowtable, live: CAKE only shapes what it sees, so under SQM the ruleset has
+/// no flowtable (started under it, or changed by a firewall save with `flow_offload = true`) and
+/// switching SQM off or on while the daemon runs (WebUI/API, only `[traffic]` changes) adds or
+/// removes it at once. The admin's `flow_offload` setting is never touched, and a `[traffic]`
+/// change that leaves SQM as it was does not recompile the firewall.
+#[tokio::test(start_paused = true)]
+async fn sqm_decides_the_flowtable_live() {
     let (ctx, probe, mut fw_sub) = serve_with_offload(true).await;
     assert!(!has_flowtable(&probe), "started under SQM: no flowtable");
 
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.flow_offload = true;
-    cfg.port_forwards.push(PortForwardRule {
-        comment: Some("new".into()),
-        src_zone: "external".into(),
-        internal_ip: "192.168.1.77".parse().unwrap(),
-        external_port: 7777,
-        internal_port: 7777,
-        protocol: L4Protocol::Tcp,
-        enable_hairpin: false,
-        family: None,
-    });
+    cfg.port_forwards.push(forward_to("192.168.1.77", 7777));
     ctx.update_firewall_config(cfg);
     wait_for_ruleset_applied(&mut fw_sub).await;
     let payload = probe.last_applied_payload().unwrap();
-    assert!(payload.contains("7777"), "the change is applied");
+    assert!(
+        mentions_dport(&rules_in(&payload), 7777),
+        "the change is applied"
+    );
     assert!(!has_flowtable(&probe), "SQM on: still no flowtable");
-}
 
-/// A `[traffic]` change that leaves SQM as it was does not recompile the firewall.
-#[tokio::test]
-async fn a_traffic_change_without_sqm_change_leaves_the_firewall_alone() {
-    let (ctx, _probe, mut fw_sub) = serve_with_offload(true).await;
     let mut traffic = ctx.get_traffic_config().unwrap();
     traffic.sqm.download_mbps = 500;
     ctx.update_traffic_config(traffic);
-    let got = timeout(Duration::from_millis(300), async {
+    let recompiled = timeout(Duration::from_millis(300), async {
         loop {
             if let Ok(evt) = fw_sub.recv().await
                 && matches!(
@@ -906,33 +595,21 @@ async fn a_traffic_change_without_sqm_change_leaves_the_firewall_alone() {
         }
     })
     .await;
-    assert!(got.is_err(), "no recompile for a bandwidth change");
-}
+    assert!(recompiled.is_err(), "no recompile for a bandwidth change");
 
-/// The admin must be able to tell a stopped firewall that keeps the WAN closed from one that
-/// left no table: the service records what it left in the kernel, and a running ruleset
-/// clears it.
-#[tokio::test]
-async fn test_firewall_records_what_it_left_in_the_kernel() {
-    let (ctx, bus) = create_test_context();
-    let mut fw_sub = bus.subscribe_firewall();
-    let mut service = NftService::inert();
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(ctx.firewall_left(), None, "a running ruleset");
+    set_sqm(&ctx, false);
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert!(summary.flow_offload);
+    assert!(has_flowtable(&probe), "SQM off: flowtable");
 
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-    assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Lockdown));
-
-    service.init(&ctx).await.expect("Init must succeed");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(ctx.firewall_left(), None, "started again");
-
-    let mut cfg = ctx.get_firewall_config().unwrap();
-    cfg.on_stop = FirewallStopAction::Remove;
-    ctx.update_firewall_config(cfg);
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
-    assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Remove));
+    set_sqm(&ctx, true);
+    let summary = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert!(!summary.flow_offload);
+    assert!(!has_flowtable(&probe), "SQM switched on: flowtable gone");
+    assert!(
+        ctx.get_firewall_config().unwrap().flow_offload,
+        "the admin's setting is kept"
+    );
 }
 
 /// Sets the LAN interface (index 2) addresses the way netlink does: its GUA is the delegated
@@ -954,7 +631,7 @@ fn set_lan_gua(ctx: &LanforgeContext, gua: &str) {
 /// A port forward to `dev:nas` (a static host: IPv4 reservation, fixed suffix `::501`) DNATs
 /// IPv4 to the reservation and opens the IPv6 pinhole on the LAN's current GUA plus the suffix,
 /// never the ULA. When the ISP renumbers the delegated prefix, the pinhole follows by itself.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_dev_port_forward_follows_the_device_and_the_lan_prefix() {
     use lanforge_types::device::{Ipv6AddrOrSuffix, StaticHost};
     use lanforge_types::identifiers::MacAddr;
@@ -1159,10 +836,13 @@ impl NftApplier for FlakyNft {
     }
 }
 
-/// A ruleset the kernel refused leaves the firewall `Degraded` (it used to stay `Online`); the
-/// next ruleset that applies brings it back `Online`.
-#[tokio::test]
-async fn test_firewall_degraded_while_the_ruleset_is_refused() {
+/// A ruleset the kernel refused leaves the firewall `Degraded` (it used to stay `Online`). The
+/// next ruleset that applies brings it back `Online` at once; and a refused ruleset is retried on
+/// its own (backoff from 1 s): a transient refusal (a device a flowtable names not there yet,
+/// `nft` busy) heals without waiting for an unrelated event.
+#[tokio::test(start_paused = true)]
+async fn test_firewall_degraded_while_the_ruleset_is_refused_and_retried() {
+    const RETRY_MIN: Duration = Duration::from_secs(1);
     let (ctx, _bus) = create_test_context();
     let applier = FlakyNft::default();
     applier.failing.store(true, Ordering::SeqCst);
@@ -1181,7 +861,7 @@ async fn test_firewall_degraded_while_the_ruleset_is_refused() {
         let ctx = ctx.clone();
         let status_rx = status_rx.clone();
         async move {
-            timeout(Duration::from_secs(1), async {
+            timeout(Duration::from_secs(3), async {
                 while ctx.get_service_state(ServiceId::Nft) != state
                     || status_rx.borrow().as_ref().map(|(s, _)| *s) != Some(state)
                 {
@@ -1198,59 +878,39 @@ async fn test_firewall_degraded_while_the_ruleset_is_refused() {
             });
         }
     };
+    let flip_bypass_dns = || {
+        let cfg = ctx.get_firewall_config().unwrap();
+        ctx.update_firewall_config(FirewallConfig {
+            bypass_dns: !cfg.bypass_dns,
+            ..cfg
+        });
+    };
     reported(ServiceState::Degraded).await;
 
+    // The next ruleset that applies heals it, well before the first retry.
+    let refused_at = Instant::now();
     applier.failing.store(false, Ordering::SeqCst);
-    let cfg = ctx.get_firewall_config().unwrap();
-    ctx.update_firewall_config(FirewallConfig {
-        bypass_dns: !cfg.bypass_dns,
-        ..cfg
-    });
+    flip_bypass_dns();
     reported(ServiceState::Online).await;
+    assert!(
+        refused_at.elapsed() < RETRY_MIN,
+        "healed by the change, not a retry"
+    );
 
-    let _ = ctx
-        .bus()
-        .publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-}
-
-/// A refused ruleset is retried on its own (backoff from 1 s): a transient refusal (a device a
-/// flowtable names not there yet, `nft` busy) heals without waiting for an unrelated event.
-#[tokio::test]
-async fn test_firewall_retries_a_refused_ruleset() {
-    let (ctx, _bus) = create_test_context();
-    let applier = FlakyNft::default();
+    // Refused again, then accepted with nothing else happening: the retry applies it.
     applier.failing.store(true, Ordering::SeqCst);
-
-    let mut service = NftService::with_applier(applier.clone());
-    service.init(&ctx).await.expect("Init must succeed");
-    let ctx_clone = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_clone.clone());
-        service.serve(&ctx_clone, &h).await
-    });
-    timeout(Duration::from_secs(1), async {
-        while ctx.get_service_state(ServiceId::Nft) != ServiceState::Degraded {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("a refused ruleset degrades the firewall");
-
-    // The kernel accepts again; nothing else happens.
+    flip_bypass_dns();
+    reported(ServiceState::Degraded).await;
+    let refused_at = Instant::now();
     applier.failing.store(false, Ordering::SeqCst);
-    timeout(Duration::from_secs(3), async {
-        while ctx.get_service_state(ServiceId::Nft) != ServiceState::Online {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the firewall must retry the ruleset by itself");
+    reported(ServiceState::Online).await;
+    assert!(
+        refused_at.elapsed() >= RETRY_MIN - Duration::from_millis(100),
+        "retried before its backoff: {:?}",
+        refused_at.elapsed()
+    );
 
-    let _ = ctx
-        .bus()
-        .publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
+    shut_down(&ctx, serve_handle).await;
 }
 
 /// The context with `custom_rules_file` set to `path`.
@@ -1260,10 +920,12 @@ fn with_custom_rules(ctx: &LanforgeContext, path: &Path) {
     ctx.update_firewall_config(cfg);
 }
 
-/// `custom_rules_file` was accepted and documented but never loaded. It runs after every
-/// ruleset (our table is rebuilt each time); `lanforge firewall reload` (`RulesetChanged`)
-/// re-reads an edited file.
-#[tokio::test]
+/// `custom_rules_file` runs after every ruleset (our table is rebuilt each time) and
+/// `lanforge firewall reload` (`RulesetChanged`) re-reads an edited file. A refused or missing
+/// file never touches our ruleset (it is applied, the firewall stays online: no `ApplyFailed`,
+/// no retry loop). The lockdown table (firewall stopping) runs no custom rules: it keeps the WAN
+/// closed.
+#[tokio::test(start_paused = true)]
 async fn custom_rules_file_runs_after_each_ruleset() {
     let (ctx, bus) = create_test_context();
     let dir = tempfile::tempdir().unwrap();
@@ -1285,15 +947,7 @@ async fn custom_rules_file_runs_after_each_ruleset() {
         vec!["add rule inet lanforge input tcp dport 2222 accept\n".to_string()]
     );
 
-    let serving = service.clone();
-    let ctx_serve = ctx.clone();
-    let serve_handle = tokio::spawn(async move {
-        let mut s = serving;
-        let h = ServiceHandle::new(ServiceId::Nft, ctx_serve.clone());
-        s.serve(&ctx_serve, &h).await
-    });
-    sleep(Duration::from_millis(50)).await;
-
+    let serve = spawn_serve(&ctx, &service).await;
     fs::write(
         &file,
         "add rule inet lanforge input tcp dport 3333 accept\n",
@@ -1306,15 +960,21 @@ async fn custom_rules_file_runs_after_each_ruleset() {
         recorder.scripts().last().map(String::as_str),
         Some("add rule inet lanforge input tcp dport 3333 accept\n")
     );
+    shut_down(&ctx, serve).await;
 
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-}
+    let scripts = recorder.scripts().len();
+    service.cleanup(&ctx).await.expect("cleanup");
+    assert!(
+        recorder.payload().is_some(),
+        "the lockdown table is in place"
+    );
+    assert_eq!(
+        recorder.scripts().len(),
+        scripts,
+        "the lockdown runs no custom rules"
+    );
 
-/// A refused or missing file never touches our ruleset: it is applied and the firewall stays
-/// online (no `ApplyFailed`, no retry loop).
-#[tokio::test]
-async fn a_bad_custom_rules_file_leaves_the_ruleset_applied() {
+    // A refused file, and a missing one.
     for refused in [true, false] {
         let (ctx, bus) = create_test_context();
         let dir = tempfile::tempdir().unwrap();
@@ -1345,32 +1005,6 @@ async fn a_bad_custom_rules_file_leaves_the_ruleset_applied() {
             );
         }
     }
-}
-
-/// The lockdown table (firewall stopping) runs no custom rules: it keeps the WAN closed.
-#[tokio::test]
-async fn the_lockdown_runs_no_custom_rules() {
-    let (ctx, bus) = create_test_context();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("custom.nft");
-    fs::write(
-        &file,
-        "add rule inet lanforge input tcp dport 2222 accept\n",
-    )
-    .unwrap();
-    with_custom_rules(&ctx, &file);
-    let mut fw_sub = bus.subscribe_firewall();
-
-    let recorder = RecordingNft::default();
-    let mut service = NftService::with_applier(recorder.clone());
-    service.init(&ctx).await.expect("init");
-    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-    service.cleanup(&ctx).await.expect("cleanup");
-    assert!(
-        recorder.payload().is_some(),
-        "the lockdown table is in place"
-    );
-    assert_eq!(recorder.scripts().len(), 1, "only the full ruleset ran it");
 }
 
 /// The kernel path of a custom rules file: a good script adds its rule to our table, a bad

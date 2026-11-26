@@ -648,8 +648,10 @@ mod tests {
         // 1. Query packet (qr = false)
         let mut msg = DnsMessage::new();
         msg.header.qr = false;
+        msg.header.ancount = 1;
+        // Identical to an answer that names the host, so only the `qr` check can drop it.
         msg.answers.push(DnsRecord {
-            name: Arc::from("_ipp._tcp.local"),
+            name: Arc::from("10.1.168.192.in-addr.arpa"),
             rtype: DnsRecordType::PTR,
             rclass: DnsClass::IN,
             ttl: 120,
@@ -661,41 +663,32 @@ mod tests {
         handle_mdns_packet(&ctx, &query_bytes, SocketAddr::new(IpAddr::V4(ip), 5353));
         assert!(ctx.get_transient_host(&IpAddr::V4(ip)).is_none());
 
-        // 2. Truncated / corrupt bytes
+        // 2. Truncated / corrupt bytes: a valid naming answer cut short
+        let answer = build_mdns_response(
+            vec![DnsRecord {
+                name: Arc::from("10.1.168.192.in-addr.arpa"),
+                rtype: DnsRecordType::PTR,
+                rclass: DnsClass::IN,
+                ttl: 120,
+                rdata: DnsRData::PTR(Arc::from("printer.local")),
+            }],
+            Vec::new(),
+        );
+        handle_mdns_packet(
+            &ctx,
+            &answer[..answer.len() - 5],
+            SocketAddr::new(IpAddr::V4(ip), 5353),
+        );
         handle_mdns_packet(
             &ctx,
             &[0x00, 0x01, 0x02],
             SocketAddr::new(IpAddr::V4(ip), 5353),
         );
         assert!(ctx.get_transient_host(&IpAddr::V4(ip)).is_none());
-    }
 
-    #[test]
-    fn test_mdns_cleans_local_domain_suffix() {
-        let ctx = setup_test_context();
-        let mac = MacAddr([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC]);
-        let ip = Ipv4Addr::new(192, 168, 1, 42);
-
-        let _ = ctx.apply(DeviceUpdate::ArpSeen {
-            mac,
-            ip,
-            is_active: true,
-        });
-
-        // Test with trailing dot and .local
-        let answers = vec![DnsRecord {
-            name: Arc::from("42.1.168.192.in-addr.arpa"),
-            rtype: DnsRecordType::PTR,
-            rclass: DnsClass::IN,
-            ttl: 120,
-            rdata: DnsRData::PTR(Arc::from("my-nas.local.")),
-        }];
-
-        let bytes = build_mdns_response(answers, Vec::new());
-        handle_mdns_packet(&ctx, &bytes, SocketAddr::new(IpAddr::V4(ip), 5353));
-
-        let dev = ctx.get_device(&mac).unwrap();
-        assert_eq!(dev.hostname.name, "my-nas");
+        // Control: the intact answer names the host, so the drops above were real.
+        handle_mdns_packet(&ctx, &answer, SocketAddr::new(IpAddr::V4(ip), 5353));
+        assert!(ctx.get_transient_host(&IpAddr::V4(ip)).is_some());
     }
 
     #[test]
