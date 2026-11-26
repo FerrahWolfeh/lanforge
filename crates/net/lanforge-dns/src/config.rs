@@ -24,14 +24,6 @@ pub struct QueryLogConfig {
     pub enabled: bool,
     /// Size of the in-memory ring buffer.
     pub ring_size: usize,
-    /// Whether to persist logs to the database.
-    pub persist: bool,
-    /// How often to flush logs to disk (if supported/needed).
-    pub flush_interval_secs: u32,
-    /// Retention in hours for persisted logs.
-    pub retention_hours: u32,
-    /// Maximum entries in the database.
-    pub max_entries: u32,
     /// Clients (MAC address, IP address, or hostname) to ignore from query logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore_clients: Vec<String>,
@@ -42,10 +34,6 @@ impl Default for QueryLogConfig {
         Self {
             enabled: true,
             ring_size: 1000,
-            persist: false,
-            flush_interval_secs: 30,
-            retention_hours: 168, // 7 days
-            max_entries: 500_000,
             ignore_clients: Vec::new(),
         }
     }
