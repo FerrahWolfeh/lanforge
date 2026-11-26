@@ -40,9 +40,19 @@ pub trait TrafficHost: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = TrafficTelemetryResponse> + Send;
 }
 
-/// The real host: sysfs, ethtool and `tc`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct KernelTraffic;
+/// The real host: sysfs, ethtool and `tc`; counters over rtnetlink.
+#[derive(Debug, Clone)]
+pub struct KernelTraffic {
+    rt: rtnetlink::Handle,
+}
+
+impl KernelTraffic {
+    /// A host reading qdisc counters through `rt`.
+    #[must_use]
+    pub const fn new(rt: rtnetlink::Handle) -> Self {
+        Self { rt }
+    }
+}
 
 impl TrafficHost for KernelTraffic {
     async fn apply_tuning(&self, cfg: &NicTuningConfig, ifaces: &[String]) -> Vec<String> {
@@ -58,7 +68,7 @@ impl TrafficHost for KernelTraffic {
     }
 
     async fn telemetry(&self, wan: Option<&str>, ifb: Option<&str>) -> TrafficTelemetryResponse {
-        collect_traffic_telemetry(wan, ifb).await
+        collect_traffic_telemetry(&self.rt, wan, ifb).await
     }
 }
 

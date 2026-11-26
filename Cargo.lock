@@ -2489,10 +2489,11 @@ dependencies = [
 name = "lanforge-traffic"
 version = "0.67.0"
 dependencies = [
+ "futures",
  "lanforge-core",
+ "lanforge-transport",
  "lanforge-types",
- "serde",
- "serde_json",
+ "rtnetlink",
  "tokio",
  "tracing",
 ]

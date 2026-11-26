@@ -46,8 +46,8 @@ pub struct TrafficService<H: TrafficHost = KernelTraffic> {
 impl TrafficService<KernelTraffic> {
     /// The production service: tunes NICs and shapes the WAN through the kernel.
     #[must_use]
-    pub fn new(cfg: TrafficConfig) -> Self {
-        Self::with_host(cfg, KernelTraffic)
+    pub fn new(cfg: TrafficConfig, rt: rtnetlink::Handle) -> Self {
+        Self::with_host(cfg, KernelTraffic::new(rt))
     }
 }
 

@@ -3,121 +3,26 @@ use std::fs::{self, File};
 use std::hash::BuildHasher;
 use std::str;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::sqm::tc::resolve_tc_binary;
+use crate::cake_stats::cake_stats;
+use futures::TryStreamExt;
+use lanforge_transport::sys::if_index_to_name;
 use lanforge_types::network::traffic::{
-    CakeQdiscStats, CakeTinStats, ConntrackStats, InterfaceThroughputPoint, InterfaceTrafficStats,
+    CakeQdiscStats, ConntrackStats, InterfaceThroughputPoint, InterfaceTrafficStats,
     SqmTelemetryStats, TrafficHistorySample, TrafficTelemetryResponse,
 };
-use serde::Deserialize;
-use tokio::process::Command;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tracing::debug;
 
 static COLLECTOR: OnceLock<Mutex<TrafficCollector>> = OnceLock::new();
 
-/// Cached period for `tc` execution (2.5 seconds to avoid high fork rate on SBCs).
-const SQM_CACHE_TTL: Duration = Duration::from_millis(2500);
-
 /// Maximum number of historical samples preserved in memory (240 samples @ 2.5s = 10 minutes).
 const MAX_HISTORY_SAMPLES: usize = 240;
 
-/// Raw JSON structures for deserializing `tc -j -s qdisc show`.
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
-struct RawTcQdisc {
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    dev: String,
-    #[serde(default)]
-    bytes: u64,
-    #[serde(default)]
-    packets: u64,
-    #[serde(default)]
-    drops: u64,
-    #[serde(default)]
-    overlimits: u64,
-    #[serde(default)]
-    backlog: u64,
-    #[serde(default)]
-    qlen: u32,
-    #[serde(default)]
-    memory_used: u64,
-    #[serde(default)]
-    memory_limit: u64,
-    #[serde(default)]
-    capacity_estimate: u64,
-    #[serde(default)]
-    min_network_size: u32,
-    #[serde(default)]
-    max_network_size: u32,
-    #[serde(default)]
-    min_adj_size: u32,
-    #[serde(default)]
-    max_adj_size: u32,
-    #[serde(default)]
-    avg_hdr_offset: u32,
-    #[serde(default)]
-    options: Option<RawTcOptions>,
-    #[serde(default)]
-    tins: Vec<RawTcTin>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawTcOptions {
-    #[serde(default)]
-    bandwidth: Option<serde_json::Value>,
-    #[serde(default)]
-    diffserv: Option<String>,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
-struct RawTcTin {
-    #[serde(default)]
-    threshold_rate: u64,
-    #[serde(default)]
-    sent_bytes: u64,
-    #[serde(default)]
-    sent_packets: u64,
-    #[serde(default)]
-    backlog_bytes: u64,
-    #[serde(default)]
-    target_us: u32,
-    #[serde(default)]
-    interval_us: u32,
-    #[serde(default)]
-    peak_delay_us: u32,
-    #[serde(default)]
-    avg_delay_us: u32,
-    #[serde(default)]
-    base_delay_us: u32,
-    #[serde(default)]
-    way_indirect_hits: u64,
-    #[serde(default)]
-    way_misses: u64,
-    #[serde(default)]
-    way_collisions: u64,
-    #[serde(default)]
-    drops: u64,
-    #[serde(default)]
-    ecn_mark: u64,
-    #[serde(default)]
-    ack_drops: u64,
-    #[serde(default)]
-    sparse_flows: u32,
-    #[serde(default)]
-    bulk_flows: u32,
-    #[serde(default)]
-    unresponsive_flows: u32,
-}
-
 pub struct TrafficCollector {
     prev_iface_snapshots: HashMap<String, (Instant, u64, u64)>,
-    cached_sqm: Option<(Instant, Option<SqmTelemetryStats>)>,
     history: VecDeque<TrafficHistorySample>,
     proc_net_dev_buf: String,
 }
@@ -127,49 +32,15 @@ impl TrafficCollector {
     pub fn new() -> Self {
         Self {
             prev_iface_snapshots: HashMap::new(),
-            cached_sqm: None,
             history: VecDeque::with_capacity(MAX_HISTORY_SAMPLES),
             proc_net_dev_buf: String::with_capacity(1024),
-        }
-    }
-
-    /// Periodic telemetry tick: samples interface counters into the ring buffer
-    /// without building the entire response or cloning history.
-    pub async fn record_tick(&mut self, wan_iface: Option<&str>, ifb_iface: Option<&str>) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let interfaces = self.collect_interfaces();
-
-        if wan_iface.is_some() || ifb_iface.is_some() {
-            let _ = self.collect_sqm(wan_iface, ifb_iface).await;
-        }
-
-        if !interfaces.is_empty() {
-            let point = TrafficHistorySample {
-                timestamp: now,
-                interfaces: interfaces
-                    .into_iter()
-                    .map(|i| InterfaceThroughputPoint {
-                        interface: i.interface,
-                        rx_rate_bps: i.rx_rate_bps,
-                        tx_rate_bps: i.tx_rate_bps,
-                    })
-                    .collect(),
-            };
-
-            if self.history.len() >= MAX_HISTORY_SAMPLES {
-                self.history.pop_front();
-            }
-            self.history.push_back(point);
         }
     }
 
     /// Collects complete network telemetry payload (interfaces, conntrack, and SQM).
     pub async fn collect(
         &mut self,
+        rt: &rtnetlink::Handle,
         wan_iface: Option<&str>,
         ifb_iface: Option<&str>,
     ) -> TrafficTelemetryResponse {
@@ -180,7 +51,7 @@ impl TrafficCollector {
 
         let interfaces = self.collect_interfaces();
         let conntrack = read_conntrack_stats();
-        let sqm = self.collect_sqm(wan_iface, ifb_iface).await;
+        let sqm = Self::collect_sqm(rt, wan_iface, ifb_iface).await;
 
         // Record historical slice if interfaces are populated
         if !interfaces.is_empty() {
@@ -249,9 +120,9 @@ impl TrafficCollector {
         Vec::new()
     }
 
-    /// Reads SQM CAKE statistics with caching to prevent excessive process forks.
+    /// The CAKE queues on the shaped interfaces, read from a netlink qdisc dump.
     async fn collect_sqm(
-        &mut self,
+        rt: &rtnetlink::Handle,
         wan_iface: Option<&str>,
         ifb_iface: Option<&str>,
     ) -> Option<SqmTelemetryStats> {
@@ -259,17 +130,8 @@ impl TrafficCollector {
             return None;
         }
 
-        let now = Instant::now();
-
-        if let Some((cached_at, ref cached_res)) = self.cached_sqm
-            && now.duration_since(cached_at) < SQM_CACHE_TTL
-        {
-            return cached_res.clone();
-        }
-
-        let qdiscs = fetch_tc_qdiscs().await;
+        let qdiscs = fetch_cake_qdiscs(rt).await;
         if qdiscs.is_empty() {
-            self.cached_sqm = Some((now, None));
             return None;
         }
 
@@ -299,7 +161,6 @@ impl TrafficCollector {
             ingress,
         };
 
-        self.cached_sqm = Some((now, Some(stats.clone())));
         Some(stats)
     }
 }
@@ -310,24 +171,15 @@ impl Default for TrafficCollector {
     }
 }
 
-/// Global entry point to record a background telemetry tick.
-pub async fn record_traffic_telemetry_tick(wan_iface: Option<&str>, ifb_iface: Option<&str>) {
-    let collector = COLLECTOR.get_or_init(|| Mutex::new(TrafficCollector::new()));
-    collector
-        .lock()
-        .await
-        .record_tick(wan_iface, ifb_iface)
-        .await;
-}
-
 /// Global entry point to query telemetry.
 pub async fn collect_traffic_telemetry(
+    rt: &rtnetlink::Handle,
     wan_iface: Option<&str>,
     ifb_iface: Option<&str>,
 ) -> TrafficTelemetryResponse {
     let collector = COLLECTOR.get_or_init(|| Mutex::new(TrafficCollector::new()));
     let mut guard = collector.lock().await;
-    guard.collect(wan_iface, ifb_iface).await
+    guard.collect(rt, wan_iface, ifb_iface).await
 }
 
 /// Returns an isolated snapshot of historical telemetry samples.
@@ -540,160 +392,37 @@ pub fn read_conntrack_stats() -> Option<ConntrackStats> {
     Some(stats)
 }
 
-/// Runs `tc -j -s qdisc show` and parses all CAKE qdiscs.
-async fn fetch_tc_qdiscs() -> Vec<CakeQdiscStats> {
-    let tc_path = resolve_tc_binary();
-    let output = match Command::new(tc_path)
-        .args(["-j", "-s", "qdisc", "show"])
-        .output()
-        .await
-    {
-        Ok(out) => {
-            if !out.status.success() {
-                debug!("tc -j -s qdisc show exited with non-zero status");
-                return Vec::new();
-            }
-            out.stdout
-        }
-        Err(e) => {
-            debug!("Failed to run tc binary for telemetry: {e}");
-            return Vec::new();
-        }
-    };
-
-    let Ok(json_str) = str::from_utf8(&output) else {
-        return Vec::new();
-    };
-
-    parse_tc_qdisc_json(json_str)
-}
-
-/// Parses the JSON output of `tc -j -s qdisc show`.
-#[must_use]
-#[allow(clippy::cast_possible_truncation)]
-pub fn parse_tc_qdisc_json(json_str: &str) -> Vec<CakeQdiscStats> {
-    let raw_list: Vec<RawTcQdisc> = match serde_json::from_str(json_str) {
-        Ok(l) => l,
-        Err(e) => {
-            debug!("Failed to deserialize tc qdisc json: {e}");
-            return Vec::new();
-        }
-    };
-
-    let mut results = Vec::new();
-
-    for raw in raw_list {
-        if raw.kind != "cake" {
-            continue;
-        }
-
-        let bandwidth = match raw.options.as_ref().and_then(|o| o.bandwidth.as_ref()) {
-            Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
-            _ => 0,
-        };
-
-        let diffserv_mode = raw
-            .options
-            .as_ref()
-            .and_then(|o| o.diffserv.as_deref())
-            .unwrap_or("diffserv4");
-
-        let tins = raw
-            .tins
-            .into_iter()
-            .enumerate()
-            .map(|(idx, tin)| {
-                let name = match (diffserv_mode, idx) {
-                    ("diffserv4" | "diffserv3", 0) => "Bulk",
-                    ("diffserv4" | "diffserv3", 1) | ("besteffort", 0) => "Best Effort",
-                    ("diffserv4", 2) => "Video",
-                    ("diffserv4" | "diffserv3", 3) | ("diffserv3", 2) => "Voice",
-                    _ => "",
+/// Every CAKE qdisc on the machine, named after its interface (`tc -s qdisc show`, unforked).
+async fn fetch_cake_qdiscs(rt: &rtnetlink::Handle) -> Vec<CakeQdiscStats> {
+    let mut dump = rt.qdisc().get().execute();
+    let mut qdiscs = Vec::new();
+    loop {
+        match dump.try_next().await {
+            Ok(Some(msg)) => {
+                let Some(mut stats) = cake_stats(&msg) else {
+                    continue;
                 };
-                let name_str = if name.is_empty() {
-                    format!("Tin {idx}")
-                } else {
-                    name.to_string()
-                };
-
-                CakeTinStats {
-                    tin_index: u8::try_from(idx).unwrap_or(255),
-                    name: name_str,
-                    threshold_rate: tin.threshold_rate,
-                    sent_bytes: tin.sent_bytes,
-                    sent_packets: tin.sent_packets,
-                    backlog_bytes: tin.backlog_bytes,
-                    peak_delay_us: tin.peak_delay_us,
-                    avg_delay_us: tin.avg_delay_us,
-                    base_delay_us: tin.base_delay_us,
-                    drops: tin.drops,
-                    ecn_mark: tin.ecn_mark,
-                    ack_drops: tin.ack_drops,
-                    sparse_flows: tin.sparse_flows,
-                    bulk_flows: tin.bulk_flows,
-                    unresponsive_flows: tin.unresponsive_flows,
+                let name = u32::try_from(msg.header.index)
+                    .ok()
+                    .and_then(if_index_to_name);
+                if let Some(dev) = name {
+                    stats.dev = dev;
+                    qdiscs.push(stats);
                 }
-            })
-            .collect();
-
-        results.push(CakeQdiscStats {
-            dev: raw.dev,
-            kind: raw.kind,
-            bandwidth,
-            bytes: raw.bytes,
-            packets: raw.packets,
-            drops: raw.drops,
-            overlimits: raw.overlimits,
-            backlog: raw.backlog,
-            qlen: raw.qlen,
-            memory_used: raw.memory_used,
-            memory_limit: raw.memory_limit,
-            capacity_estimate: raw.capacity_estimate,
-            tins,
-        });
+            }
+            Ok(None) => break,
+            Err(e) => {
+                debug!("qdisc dump for SQM telemetry failed: {e}");
+                break;
+            }
+        }
     }
-
-    results
+    qdiscs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_tc_qdisc_json_live_payload() {
-        let json = r#"[
-            {"kind":"noqueue","handle":"0:","dev":"lo","root":true,"bytes":0,"packets":0,"drops":0},
-            {"kind":"cake","handle":"8001:","dev":"ppp0","root":true,"options":{"bandwidth":50000000,"diffserv":"diffserv4"},"bytes":1537931590,"packets":1730112,"drops":56,"overlimits":829022,"memory_used":711110,"memory_limit":4194304,"tins":[
-                {"threshold_rate":3125000,"sent_bytes":0,"sent_packets":0,"drops":0,"ecn_mark":0,"sparse_flows":0,"bulk_flows":0},
-                {"threshold_rate":50000000,"sent_bytes":1537690545,"sent_packets":1728127,"drops":56,"ecn_mark":0,"peak_delay_us":7,"avg_delay_us":1,"sparse_flows":1,"bulk_flows":1}
-            ]},
-            {"kind":"cake","handle":"8002:","dev":"ifb4ppp0","root":true,"options":{"bandwidth":106250000,"diffserv":"diffserv4"},"bytes":6214061205,"packets":5237653,"drops":1110,"overlimits":1027059,"memory_used":1423292,"memory_limit":8500000,"tins":[
-                {"threshold_rate":6640625,"sent_bytes":50732519,"sent_packets":211751,"drops":0,"ecn_mark":0,"peak_delay_us":437,"avg_delay_us":233,"sparse_flows":0,"bulk_flows":0},
-                {"threshold_rate":106250000,"sent_bytes":6072902829,"sent_packets":4667290,"drops":1109,"ecn_mark":14,"peak_delay_us":494,"avg_delay_us":198,"sparse_flows":1,"bulk_flows":1}
-            ]}
-        ]"#;
-
-        let parsed = parse_tc_qdisc_json(json);
-        assert_eq!(parsed.len(), 2);
-
-        let ppp0 = &parsed[0];
-        assert_eq!(ppp0.dev, "ppp0");
-        assert_eq!(ppp0.bandwidth, 50_000_000);
-        assert_eq!(ppp0.drops, 56);
-        assert_eq!(ppp0.tins.len(), 2);
-        assert_eq!(ppp0.tins[0].name, "Bulk");
-        assert_eq!(ppp0.tins[1].name, "Best Effort");
-        assert_eq!(ppp0.tins[1].sent_packets, 1_728_127);
-
-        let ifb = &parsed[1];
-        assert_eq!(ifb.dev, "ifb4ppp0");
-        assert_eq!(ifb.bandwidth, 106_250_000);
-        assert_eq!(ifb.drops, 1110);
-        assert_eq!(ifb.tins[1].ecn_mark, 14);
-        assert_eq!(ifb.tins[1].avg_delay_us, 198);
-        assert_eq!(ifb.tins[1].peak_delay_us, 494);
-    }
 
     #[test]
     fn test_parse_proc_net_dev() {
@@ -710,16 +439,6 @@ mod tests {
         assert_eq!(ifaces[1].interface, "ppp0");
         assert_eq!(ifaces[1].rx_bytes, 5_000_000);
         assert_eq!(ifaces[1].tx_bytes, 1_000_000);
-    }
-
-    #[tokio::test]
-    async fn test_collector_record_tick_and_history() {
-        let mut collector = TrafficCollector::new();
-        assert!(collector.history.is_empty());
-        collector.record_tick(None, None).await;
-        let resp = collector.collect(None, None).await;
-        assert!(resp.wan_interface.is_none());
-        assert!(resp.ingress_device.is_none());
     }
 
     #[tokio::test]

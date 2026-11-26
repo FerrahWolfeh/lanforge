@@ -138,7 +138,7 @@ impl Daemon {
         let cfg = Arc::clone(&self.bootstrap.cfg);
         #[cfg(feature = "discovery")]
         let target_ifindex = self.bootstrap.target_ifindex;
-        #[cfg(feature = "discovery")]
+        #[cfg(any(feature = "discovery", feature = "traffic"))]
         let rt_handle = self.bootstrap.rt_handle.clone();
         let messages = self.bootstrap.messages.clone();
         let db = Arc::clone(&self.bootstrap.db);
@@ -225,8 +225,9 @@ impl Daemon {
             async [] => NftService::new(),
 
             #[cfg(feature = "traffic")]
-            async [ctx, cfg] => TrafficService::new(
+            async [ctx, rt_handle, cfg] => TrafficService::new(
                 ctx.get_traffic_config().unwrap_or_else(|| cfg.traffic_toml.clone()),
+                rt_handle,
             ),
         });
     }
