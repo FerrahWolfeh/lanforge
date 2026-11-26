@@ -275,3 +275,74 @@ async fn stop_ends_the_ping_sweep() {
         "a stopped Discovery still pings"
     );
 }
+
+/// An idle LAN must not wake the serving loop: the batch flush is a deadline armed by the first
+/// pending entry. It was a free-running 100 ms `interval`, ten wake-ups a second forever.
+#[tokio::test(start_paused = true)]
+async fn idle_serve_never_wakes_and_flushes_a_batch_at_its_deadline() {
+    use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
+    use lanforge_types::system::ServiceId;
+    use std::future::{Future, poll_fn};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
+    let (conn, handle, _) = rtnetlink::new_connection().unwrap();
+    tokio::spawn(conn);
+    let (netlink_tx, messages) = broadcast::channel(16);
+    let cfg = MonitorConfig {
+        enabled: true,
+        ping_enabled: false,
+        batch_interval_ms: 50,
+        ..Default::default()
+    };
+    let mut service = DiscoveryService::new(cfg, handle, messages, vec![2], ctx.clone());
+
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
+    let h = ServiceHandle::with_command_channel(ServiceId::Discovery, ctx.clone(), cmd_rx);
+    let ctx_serve = ctx.clone();
+    let mut serve = Box::pin(async move { service.serve(&ctx_serve, &h).await });
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&polls);
+    let serve = tokio::spawn(poll_fn(move |cx| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        serve.as_mut().poll(cx)
+    }));
+
+    sleep(Duration::from_secs(10)).await;
+    let idle_polls = polls.load(Ordering::Relaxed);
+    assert!(
+        idle_polls <= 2,
+        "idle serve woke {idle_polls} times in 10 s"
+    );
+
+    let mac = [0x02, 0, 0, 0, 0, 0x10];
+    let msg = mock_neigh_msg(
+        NeighbourState::Reachable,
+        "192.168.1.10".parse().unwrap(),
+        Some(mac),
+        false,
+    );
+    netlink_tx
+        .send((msg, netlink_sys::SocketAddr::new(0, 0)))
+        .unwrap();
+    sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        ctx.with_state(|s| s.devices.len()),
+        0,
+        "the entry waits for its batch deadline"
+    );
+    sleep(Duration::from_millis(50)).await;
+    assert!(
+        ctx.with_state(|s| s.devices.contains_key(&MacAddr(mac))),
+        "the batch is flushed at its deadline"
+    );
+
+    let before = polls.load(Ordering::Relaxed);
+    sleep(Duration::from_secs(10)).await;
+    let after = polls.load(Ordering::Relaxed);
+    assert_eq!(after, before, "a flushed batch leaves no timer behind");
+
+    cmd_tx.send(ServiceCommand::Stop).await.unwrap();
+    serve.await.expect("join").expect("serve ok");
+}
