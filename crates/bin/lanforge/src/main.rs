@@ -20,14 +20,15 @@ use lanforge::restore;
 #[cfg(feature = "pppoe")]
 use lanforge_pppoe::kernel::store;
 #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
-use lanforge_transport::sys::pin_malloc_mmap_threshold;
+use lanforge_transport::sys::{malloc_trim, pin_malloc_mmap_threshold};
 #[cfg(feature = "ring")]
 use rustls::crypto::ring;
 use sd_notify::{NotifyState, notify};
 use std::time::{Duration, Instant};
 use std::{env, process};
 use tokio::runtime::{Builder, Handle};
-use tokio::time::interval;
+use tokio::task::spawn_blocking;
+use tokio::time::{MissedTickBehavior, interval};
 use tracing::{info, warn};
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -44,6 +45,11 @@ static ALLOC: hotpath::CountingAllocator = hotpath::CountingAllocator::new();
 /// mmap and return to the kernel when freed.
 #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
 const MALLOC_MMAP_THRESHOLD: i32 = 128 * 1024;
+
+/// How often freed heap pages go back to the kernel. A `WebUI` session of logins and analytics
+/// left ~13 MB freed but held in the arenas of the threads that did the work.
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+const MALLOC_TRIM_EVERY: Duration = Duration::from_secs(60);
 
 fn main() -> Result<()> {
     #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
@@ -109,6 +115,18 @@ async fn async_main(started: Instant) -> Result<()> {
         hotpath::tokio_runtime!();
         guard
     };
+
+    // 1.1.1 Return freed heap pages to the kernel now and then.
+    #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+    tokio::spawn(async {
+        let mut every = interval(MALLOC_TRIM_EVERY);
+        every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            // It locks every arena in turn; keep it off the async workers.
+            let _ = spawn_blocking(malloc_trim).await;
+        }
+    });
 
     // 1.2 Setup Systemd Watchdog ping
     if let Ok(usec_str) = env::var("WATCHDOG_USEC")
