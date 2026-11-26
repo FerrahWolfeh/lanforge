@@ -206,8 +206,8 @@ mod encrypted_name {
 
     #[cfg(feature = "doq")]
     mod doq {
-        use crate::integration_tests::common::tls::self_signed;
         use super::forward_and_capture;
+        use crate::integration_tests::common::tls::self_signed;
         use lanforge_crypto::tls::load_tls_config;
         use quinn::crypto::rustls::{HandshakeData, QuicServerConfig};
         use std::net::{Ipv4Addr, SocketAddr};
