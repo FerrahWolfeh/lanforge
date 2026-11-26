@@ -4,7 +4,7 @@ use crate::tables::{
     TABLE_CONFIG, TABLE_DNS_QUERIES, TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_LOG_EVENTS,
     TABLE_RUNTIME_DEVICES,
 };
-use crate::{RedbDatabase, decode, encode, encode_into};
+use crate::{RedbDatabase, decode, decode_ref, encode, encode_into};
 use lanforge_core::bus::TimedEvent;
 use lanforge_db_core::{DbError, DnsQueryRateBucket, LogStore};
 use lanforge_types::device::{Device, Origin};
@@ -64,6 +64,74 @@ struct HourlyDnsStats {
 struct HourlyDnsHead {
     _total: u64,
     blocked: u64,
+}
+
+/// The leading fields of an [`HourlyDnsStats`] record that the analytics lists read, borrowing
+/// their keys from the stored bytes. A postcard map is a length and then its key/value pairs,
+/// byte for byte a sequence of tuples, and the bytes after the last field read are ignored, so
+/// the `client_domains` map at the end of the record is never decoded.
+#[derive(serde::Deserialize)]
+struct HourlyView<'a> {
+    _total: u64,
+    _blocked: u64,
+    #[serde(borrow)]
+    domains: Vec<(&'a str, u64)>,
+    #[serde(borrow)]
+    clients: Vec<(&'a str, u64)>,
+    qtypes: Vec<(u16, u64)>,
+    #[serde(borrow)]
+    protocols: Vec<(&'a str, u64)>,
+    #[serde(borrow)]
+    blocked_domains: Vec<(&'a str, u64)>,
+    #[serde(borrow)]
+    blocked_clients: Vec<(&'a str, u64)>,
+}
+
+/// The analytics lists summed over the recent hourly buckets. Keys are copied once, when first
+/// seen, not once per bucket.
+#[derive(Default)]
+struct HourlyTally {
+    domains: HashMap<String, u64>,
+    clients: HashMap<String, u64>,
+    qtypes: HashMap<u16, u64>,
+    protocols: HashMap<String, u64>,
+    blocked_domains: HashMap<String, u64>,
+    blocked_clients: HashMap<String, u64>,
+}
+
+fn bump(map: &mut HashMap<String, u64>, rows: &[(&str, u64)]) {
+    for &(key, n) in rows {
+        if let Some(count) = map.get_mut(key) {
+            *count += n;
+        } else {
+            map.insert(key.to_owned(), n);
+        }
+    }
+}
+
+impl HourlyTally {
+    fn add(&mut self, view: &HourlyView<'_>) {
+        bump(&mut self.domains, &view.domains);
+        bump(&mut self.clients, &view.clients);
+        bump(&mut self.protocols, &view.protocols);
+        bump(&mut self.blocked_domains, &view.blocked_domains);
+        bump(&mut self.blocked_clients, &view.blocked_clients);
+        for &(qtype, n) in &view.qtypes {
+            *self.qtypes.entry(qtype).or_default() += n;
+        }
+    }
+}
+
+fn sorted_query_types(qtypes: HashMap<u16, u64>) -> Vec<(u16, u64)> {
+    let mut rows: Vec<_> = qtypes.into_iter().collect();
+    rows.sort_unstable();
+    rows
+}
+
+fn sorted_protocols(protocols: HashMap<String, u64>) -> Vec<(String, u64)> {
+    let mut rows: Vec<_> = protocols.into_iter().collect();
+    rows.sort_unstable();
+    rows
 }
 
 fn bump_capped(map: &mut BTreeMap<String, u64>, key: String, n: u64, other: &mut u64) {
@@ -174,14 +242,18 @@ fn decode_query(bytes: &[u8]) -> Result<QueryLogEntry, DbError> {
     })
 }
 
-fn load_recent_hourly_stats(db: &RedbDatabase) -> Result<Vec<HourlyDnsStats>, DbError> {
+/// Hands the stored bytes of each of the last 168 hourly buckets, oldest first, to `each`.
+fn for_each_recent_hourly(
+    db: &RedbDatabase,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), DbError>,
+) -> Result<(), DbError> {
     let txn = db
         .db
         .begin_read()
         .map_err(|e| DbError::Backend(e.to_string()))?;
     let table = match txn.open_table(TABLE_DNS_STATS_HOURLY) {
         Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
         Err(error) => return Err(DbError::Backend(error.to_string())),
     };
     let now = SystemTime::now()
@@ -189,42 +261,45 @@ fn load_recent_hourly_stats(db: &RedbDatabase) -> Result<Vec<HourlyDnsStats>, Db
         .unwrap_or_default()
         .as_secs();
     let start = (now / 3600).saturating_sub(167) * 3600;
-    table
+    for row in table
         .range(start..)
         .map_err(|e| DbError::Backend(e.to_string()))?
         .take(168)
-        .map(|row| {
-            let (_, value) = row.map_err(|e| DbError::Backend(e.to_string()))?;
-            decode(value.value())
-        })
-        .collect()
+    {
+        let (_, value) = row.map_err(|e| DbError::Backend(e.to_string()))?;
+        each(value.value())?;
+    }
+    Ok(())
 }
 
-fn ranked(counts: BTreeMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
+fn load_recent_hourly_stats(db: &RedbDatabase) -> Result<Vec<HourlyDnsStats>, DbError> {
+    let mut buckets = Vec::new();
+    for_each_recent_hourly(db, &mut |bytes| {
+        buckets.push(decode(bytes)?);
+        Ok(())
+    })?;
+    Ok(buckets)
+}
+
+fn tally_recent_hourly(db: &RedbDatabase) -> Result<HourlyTally, DbError> {
+    let mut tally = HourlyTally::default();
+    for_each_recent_hourly(db, &mut |bytes| {
+        tally.add(&decode_ref::<HourlyView<'_>>(bytes)?);
+        Ok(())
+    })?;
+    Ok(tally)
+}
+
+fn ranked(counts: HashMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
     let mut rows: Vec<_> = counts.into_iter().collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows.truncate(limit);
     rows
 }
 
-/// The `limit` biggest keys of one per-bucket map, summed over the buckets.
-fn top_by(
-    buckets: &[HourlyDnsStats],
-    limit: usize,
-    pick: fn(&HourlyDnsStats) -> &BTreeMap<String, u64>,
-) -> Vec<(String, u64)> {
-    let mut counts = BTreeMap::<String, u64>::new();
-    for bucket in buckets {
-        for (key, count) in pick(bucket) {
-            *counts.entry(key.clone()).or_default() += count;
-        }
-    }
-    ranked(counts, limit)
-}
-
 fn top_domains_of_ip(buckets: &[HourlyDnsStats], ip: IpAddr, limit: usize) -> Vec<(String, u64)> {
     let prefix = format!("{ip}|");
-    let mut counts = BTreeMap::<String, u64>::new();
+    let mut counts = HashMap::<String, u64>::new();
     for bucket in buckets {
         for (key, count) in &bucket.client_domains {
             if let Some(domain) = key.strip_prefix(&prefix) {
@@ -235,43 +310,24 @@ fn top_domains_of_ip(buckets: &[HourlyDnsStats], ip: IpAddr, limit: usize) -> Ve
     ranked(counts, limit)
 }
 
-fn top_clients_of(buckets: &[HourlyDnsStats], limit: usize) -> Vec<(String, u64, u64)> {
-    let mut counts = BTreeMap::<String, (u64, u64)>::new();
-    for bucket in buckets {
-        for (client, count) in &bucket.clients {
-            counts.entry(client.clone()).or_default().0 += count;
-        }
-        for (client, count) in &bucket.blocked_clients {
-            counts.entry(client.clone()).or_default().1 += count;
-        }
-    }
-    let mut rows: Vec<_> = counts
-        .into_iter()
-        .map(|(client, (total, blocked))| (client, total, blocked))
+/// Per client: queries and blocked queries, a client seen only blocked included.
+fn top_clients_of(
+    clients: HashMap<String, u64>,
+    blocked: &HashMap<String, u64>,
+    limit: usize,
+) -> Vec<(String, u64, u64)> {
+    let mut rows: Vec<_> = blocked
+        .iter()
+        .filter(|(client, _)| !clients.contains_key(*client))
+        .map(|(client, n)| (client.clone(), 0, *n))
         .collect();
+    rows.extend(clients.into_iter().map(|(client, total)| {
+        let blocked = blocked.get(&client).copied().unwrap_or(0);
+        (client, total, blocked)
+    }));
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows.truncate(limit);
     rows
-}
-
-fn query_types_of(buckets: &[HourlyDnsStats]) -> Vec<(u16, u64)> {
-    let mut counts = BTreeMap::<u16, u64>::new();
-    for bucket in buckets {
-        for (qtype, count) in &bucket.qtypes {
-            *counts.entry(*qtype).or_default() += count;
-        }
-    }
-    counts.into_iter().collect()
-}
-
-fn protocols_of(buckets: &[HourlyDnsStats]) -> Vec<(String, u64)> {
-    let mut counts = BTreeMap::<String, u64>::new();
-    for bucket in buckets {
-        for (protocol, count) in &bucket.protocols {
-            *counts.entry(protocol.clone()).or_default() += count;
-        }
-    }
-    counts.into_iter().collect()
 }
 
 fn query_matches(
@@ -946,9 +1002,7 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_top_domains(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
-            &b.domains
-        }))
+        Ok(ranked(tally_recent_hourly(self)?.domains, limit))
     }
 
     fn get_dns_top_domains_for_client(
@@ -1005,7 +1059,7 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_query_types(&self) -> Result<Vec<(u16, u64)>, DbError> {
-        Ok(query_types_of(&load_recent_hourly_stats(self)?))
+        Ok(sorted_query_types(tally_recent_hourly(self)?.qtypes))
     }
 
     fn get_dns_query_rate_detailed(
@@ -1103,23 +1157,20 @@ impl LogStore for RedbDatabase {
     }
 
     fn get_dns_top_clients(&self, limit: usize) -> Result<Vec<(String, u64, u64)>, DbError> {
-        Ok(top_clients_of(&load_recent_hourly_stats(self)?, limit))
+        let tally = tally_recent_hourly(self)?;
+        Ok(top_clients_of(tally.clients, &tally.blocked_clients, limit))
     }
 
     fn get_dns_protocol_stats(&self) -> Result<Vec<(String, u64)>, DbError> {
-        Ok(protocols_of(&load_recent_hourly_stats(self)?))
+        Ok(sorted_protocols(tally_recent_hourly(self)?.protocols))
     }
 
     fn get_dns_top_blocked_domains(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
-            &b.blocked_domains
-        }))
+        Ok(ranked(tally_recent_hourly(self)?.blocked_domains, limit))
     }
 
     fn get_dns_top_blocked_clients(&self, limit: usize) -> Result<Vec<(String, u64)>, DbError> {
-        Ok(top_by(&load_recent_hourly_stats(self)?, limit, |b| {
-            &b.blocked_clients
-        }))
+        Ok(ranked(tally_recent_hourly(self)?.blocked_clients, limit))
     }
 
     /// One read of the hourly buckets for every list of the analytics page; the default would
@@ -1129,12 +1180,12 @@ impl LogStore for RedbDatabase {
         limit: usize,
         client: Option<&str>,
     ) -> Result<DnsAnalyticsData, DbError> {
-        let buckets = load_recent_hourly_stats(self)?;
+        let tally = tally_recent_hourly(self)?;
         let top_domains = match client {
             Some(c) => self
                 .get_dns_top_domains_for_client(c, limit)
                 .unwrap_or_default(),
-            None => top_by(&buckets, limit, |b| &b.domains),
+            None => ranked(tally.domains, limit),
         };
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1143,17 +1194,17 @@ impl LogStore for RedbDatabase {
         let since_secs = now_secs.saturating_sub(86400);
         Ok(DnsAnalyticsData {
             top_domains,
-            query_types: query_types_of(&buckets),
             detailed_rates: self
                 .get_dns_query_rate_detailed(since_secs, now_secs, 900)
                 .unwrap_or_default(),
-            top_clients: top_clients_of(&buckets, usize::MAX),
-            protocol_stats: protocols_of(&buckets),
-            top_blocked_domains: top_by(&buckets, limit, |b| &b.blocked_domains),
-            top_blocked_clients: top_by(&buckets, usize::MAX, |b| &b.blocked_clients),
+            top_clients: top_clients_of(tally.clients, &tally.blocked_clients, usize::MAX),
+            protocol_stats: sorted_protocols(tally.protocols),
+            top_blocked_domains: ranked(tally.blocked_domains, limit),
+            top_blocked_clients: ranked(tally.blocked_clients, usize::MAX),
             blocked_query_rate: self
                 .get_dns_blocked_query_rate(since_secs, now_secs)
                 .unwrap_or_default(),
+            query_types: sorted_query_types(tally.qtypes),
         })
     }
 

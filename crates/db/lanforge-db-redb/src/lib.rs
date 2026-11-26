@@ -54,6 +54,11 @@ pub(crate) fn encode_into<T: Serialize + ?Sized>(
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DbError> {
+    decode_ref(bytes)
+}
+
+/// [`decode`] for types that borrow from `bytes` (`&str` keys): no copy of the text.
+pub(crate) fn decode_ref<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, DbError> {
     let Some((&version, payload)) = bytes.split_first() else {
         return Err(DbError::Validation("empty encoded database value".into()));
     };
