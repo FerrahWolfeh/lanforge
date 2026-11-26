@@ -13,6 +13,7 @@ use lanforge_crypto::token_digest;
 use lanforge_db_core::DbError;
 use lanforge_db_core::config_keys::IN_USE;
 use lanforge_types::auth::ApiTokenEntry;
+use parking_lot::RwLock;
 pub use redb;
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde::Serialize;
@@ -25,9 +26,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use tables::{
     TABLE_ADBLOCK_RULES, TABLE_ADBLOCK_URLS, TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES,
-    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_REWRITES, TABLE_DNS_STATS_HOURLY,
-    TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META, TABLE_RUNTIME_DEVICES,
-    TABLE_STATIC_HOSTS, TABLE_USERS,
+    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERIES, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_REWRITES,
+    TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META,
+    TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
 };
 
 pub use self::DbWriteTx as WriteTx;
@@ -119,6 +120,8 @@ pub struct RedbDatabase {
     pub(crate) path: Option<PathBuf>,
     pub(crate) log_seq: Arc<AtomicU64>,
     pub(crate) last_prune: Arc<AtomicI64>,
+    /// [`TABLE_DNS_QUERY_UPSTREAMS`] in index order; compact query rows store the index.
+    pub(crate) query_upstreams: Arc<RwLock<Vec<Arc<str>>>>,
 }
 
 impl fmt::Debug for RedbDatabase {
@@ -167,8 +170,10 @@ impl RedbDatabase {
             path: Some(p.to_path_buf()),
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
+            query_upstreams: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
+        this.load_query_upstreams()?;
         Ok(this)
     }
 
@@ -187,8 +192,10 @@ impl RedbDatabase {
             path: None, // Marked None so is_in_memory() returns true
             log_seq: Arc::new(AtomicU64::new(0)),
             last_prune: Arc::new(AtomicI64::new(0)),
+            query_upstreams: Arc::default(),
         };
         this.ensure_schema_and_migrate()?;
+        this.load_query_upstreams()?;
         Ok(this)
     }
 
@@ -608,12 +615,14 @@ impl RedbDatabase {
         remove_table!(TABLE_ADBLOCK_RULES);
         remove_table!(TABLE_LOG_EVENTS);
         remove_table!(TABLE_DNS_QUERIES);
+        remove_table!(TABLE_DNS_QUERY_UPSTREAMS);
         remove_table!(TABLE_DNS_TELEMETRY);
         remove_table!(TABLE_DNS_STATS_HOURLY);
         remove_table!(TABLE_META);
         write_txn
             .commit()
             .map_err(|e| DbError::Backend(e.to_string()))?;
+        self.query_upstreams.write().clear();
         Ok(())
     }
 }
@@ -1046,6 +1055,100 @@ mod tests {
             (rows[1].repeats, rows[1].upstream.as_deref()),
             (3, Some("tls://dns.google"))
         );
+    }
+
+    /// Compact rows read back exactly what was logged, after a reopen too (the upstream names
+    /// live in their own table), next to rows in the previous full format: an answer that only
+    /// looks like an address (non-canonical) stays text, and upstream indexes stay stable.
+    #[test]
+    fn compact_query_rows_round_trip_beside_full_rows() {
+        use lanforge_db_core::LogStore;
+        use lanforge_types::network::dns::{
+            DnsRecordType, FilterAction, FilterMatch, FilterOrigin, TransportProtocol,
+        };
+        use lanforge_types::network::{QueryLogEntry, QueryResult};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.redb");
+        // Recent enough that the 7-day prune keeps every row.
+        let base = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 3600;
+        let entry = |seq: u64, answer: Option<&str>, upstream: Option<&str>| QueryLogEntry {
+            timestamp: base + seq,
+            src_ip: if seq.is_multiple_of(2) {
+                "192.168.1.60".parse().unwrap()
+            } else {
+                "2001:db8::60".parse().unwrap()
+            },
+            domain: Arc::from(format!("host{seq}.example").as_str()),
+            upstream_us: 900,
+            qtype: DnsRecordType::AAAA,
+            result: QueryResult::Forwarded,
+            cached: seq == 3,
+            src_mac: Some(MacAddr([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01])),
+            answer: answer.map(str::to_owned),
+            protocol: TransportProtocol::Udp,
+            filter: (seq == 4).then(|| {
+                Box::new(FilterMatch {
+                    action: FilterAction::Block,
+                    origin: FilterOrigin::List { source_id: -7 },
+                    rule: Some("||ads.example^".into()),
+                    important: true,
+                })
+            }),
+            coalesce_id: (seq == 5).then_some(42),
+            repeats: 3,
+            upstream: upstream.map(Arc::from),
+        };
+        let logged = [
+            entry(1, Some("192.0.2.1"), Some("udp://1.1.1.1:53")),
+            entry(2, Some("2001:db8::1"), Some("tls://dns.google")),
+            entry(3, Some("2001:DB8::1"), Some("udp://1.1.1.1:53")),
+            entry(4, Some("BLOCKED"), None),
+            entry(
+                5,
+                Some("SERVFAIL: timed out"),
+                Some("udp://[2606:4700:4700::1111]:53"),
+            ),
+            entry(6, None, None),
+        ];
+        let full_row = encode(&entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53"))).unwrap();
+        {
+            let db = RedbDatabase::open_volatile(&path).unwrap();
+            let txn = db.db.begin_write().unwrap();
+            txn.open_table(TABLE_DNS_QUERIES)
+                .unwrap()
+                .insert((base, u64::MAX), full_row.as_slice())
+                .unwrap();
+            txn.commit().unwrap();
+            let (first, rest) = logged.split_at(3);
+            db.record_dns_queries_batch(&first.iter().cloned().map(Arc::new).collect::<Vec<_>>())
+                .unwrap();
+            db.record_dns_queries_batch(&rest.iter().cloned().map(Arc::new).collect::<Vec<_>>())
+                .unwrap();
+        }
+
+        let db = RedbDatabase::open_volatile(&path).unwrap();
+        // A name first seen after the reopen takes the next index, not one already in use.
+        let late = entry(7, None, Some("https://dns.quad9.net/dns-query"));
+        db.record_dns_queries_batch(&[Arc::new(late.clone())])
+            .unwrap();
+        let (mut rows, total) = db
+            .get_dns_query_history(10, None, None, None, None, None)
+            .unwrap();
+        assert_eq!(total, 8);
+        rows.reverse();
+        let expected: Vec<String> = [entry(0, Some("198.51.100.9"), Some("udp://9.9.9.9:53"))]
+            .iter()
+            .chain(&logged)
+            .chain([&late])
+            .map(|e| format!("{e:?}"))
+            .collect();
+        let read: Vec<String> = rows.iter().map(|e| format!("{e:?}")).collect();
+        assert_eq!(read, expected);
     }
 
     #[tokio::test]

@@ -19,6 +19,9 @@ pub const TABLE_ADBLOCK_RULES: TableDefinition<i64, &[u8]> = TableDefinition::ne
 pub const TABLE_LOG_EVENTS: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("log_events");
 pub const TABLE_DNS_QUERIES: TableDefinition<(u64, u64), &[u8]> =
     TableDefinition::new("dns_queries");
+/// Upstream names referenced by index from compact `dns_queries` rows.
+pub const TABLE_DNS_QUERY_UPSTREAMS: TableDefinition<u32, &str> =
+    TableDefinition::new("dns_query_upstreams");
 pub const TABLE_DNS_TELEMETRY: TableDefinition<u64, &[u8]> = TableDefinition::new("dns_telemetry");
 pub const TABLE_DNS_STATS_HOURLY: TableDefinition<u64, &[u8]> =
     TableDefinition::new("dns_stats_hourly");

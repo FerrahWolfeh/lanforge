@@ -2242,6 +2242,7 @@ dependencies = [
  "lanforge-crypto",
  "lanforge-db-core",
  "lanforge-types",
+ "parking_lot",
  "postcard",
  "redb",
  "serde",
