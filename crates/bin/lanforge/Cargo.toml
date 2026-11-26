@@ -227,6 +227,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 hotpath = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 sd-notify = { workspace = true }
+lanforge-transport = { workspace = true }
 parking_lot = { workspace = true }
 
 
@@ -236,7 +237,6 @@ tokio = { workspace = true, features = ["full", "io-util", "test-util"] }
 tempfile = "3.10.1"
 lanforge-api-dispatch = { workspace = true }
 lanforge-api = { workspace = true }
-lanforge-transport = { workspace = true }
 dhcproto = "0.15.0"
 
 [lints]

@@ -339,6 +339,22 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// Pins glibc's mmap threshold to `bytes`, which turns off its dynamic adjustment.
+///
+/// By default, freeing an mmap-served block raises the threshold to that block's size, so every
+/// later block of that size comes from the heap, where glibc keeps it after `free`. A second
+/// Argon2id login (19 MiB) was enough to leave ~20 MB resident for the life of the daemon. With the
+/// threshold pinned, large blocks always go to mmap and return to the kernel when freed.
+///
+/// Returns `false` when glibc rejects the value (above `HEAP_MAX / 2`).
+#[cfg(target_env = "gnu")]
+#[must_use]
+pub fn pin_malloc_mmap_threshold(bytes: c_int) -> bool {
+    // SAFETY: mallopt(3) only stores the parameter; it takes no pointers and is safe to call from
+    // any thread.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, bytes) == 1 }
+}
+
 fn socklen_of<T>() -> libc::socklen_t {
     libc::socklen_t::try_from(mem::size_of::<T>()).expect("socket address types are a few bytes")
 }

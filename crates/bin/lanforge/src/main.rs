@@ -19,6 +19,8 @@ use lanforge::logging;
 use lanforge::restore;
 #[cfg(feature = "pppoe")]
 use lanforge_pppoe::kernel::store;
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+use lanforge_transport::sys::pin_malloc_mmap_threshold;
 #[cfg(feature = "ring")]
 use rustls::crypto::ring;
 use sd_notify::{NotifyState, notify};
@@ -38,7 +40,18 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[global_allocator]
 static ALLOC: hotpath::CountingAllocator = hotpath::CountingAllocator::new();
 
+/// glibc's initial mmap threshold; blocks above it (an Argon2id hash, analytics buffers) go to
+/// mmap and return to the kernel when freed.
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+const MALLOC_MMAP_THRESHOLD: i32 = 128 * 1024;
+
 fn main() -> Result<()> {
+    #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+    if !pin_malloc_mmap_threshold(MALLOC_MMAP_THRESHOLD) {
+        eprintln!(
+            "⚠️ Could not pin the malloc mmap threshold; large freed blocks may stay resident"
+        );
+    }
     let cli = CliArgs::parse();
     if let Some(file) = cli.restore.as_deref() {
         // Offline restore: no runtime, no services, no database left open.
