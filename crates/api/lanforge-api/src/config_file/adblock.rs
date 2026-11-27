@@ -579,27 +579,20 @@ format = "hosts"
         }
     }
 
-    #[test]
-    fn owner_file_reads_as_the_live_settings() {
-        let (adblock, issues) = parse(OWNER_FILE).to_config();
-        assert_eq!(issues, Vec::<String>::new());
-        assert_eq!(adblock, owner_settings());
-    }
-
     /// The compiled list on the owner's box is `1023162918584372960.block.fst`: the file keeps no
     /// id, so the one derived from the URL must be that one or the first boot downloads again.
     #[test]
-    fn owner_source_keeps_the_id_of_its_compiled_list() {
-        let (adblock, _) = parse(OWNER_FILE).to_config();
+    fn owner_adblock_file_and_source_id_roundtrip() {
+        let (adblock, issues) = parse(OWNER_FILE).to_config();
+        assert_eq!(issues, Vec::<String>::new());
+        assert_eq!(adblock, owner_settings());
+
         let ids: Vec<i64> = adblock
             .global_sources()
             .map(AdblockUrlEntry::source_id)
             .collect();
         assert_eq!(ids, vec![1_023_162_918_584_372_960]);
-    }
 
-    #[test]
-    fn owner_settings_survive_the_file_exactly() {
         let text = render(&AdblockFile::from_config(&owner_settings()));
         assert_eq!(parse(&text), parse(OWNER_FILE));
         let (back, issues) = parse(&text).to_config();
@@ -699,8 +692,10 @@ format = "hosts"
         );
     }
 
+    /// A group without clients is a valid state (the `WebUI` creates a group, then adds devices,
+    /// or removes its last member): not an issue, it just applies to nobody.
     #[test]
-    fn global_sources_follow_lists_not_the_source_order() {
+    fn lists_order_and_empty_group_are_valid() {
         let (adblock, _) = parse(
             r#"
 [adblock]
@@ -714,6 +709,11 @@ url = "https://example.com/b"
         .to_config();
         let urls: Vec<&str> = adblock.global_sources().map(|s| s.url.as_str()).collect();
         assert_eq!(urls, vec!["https://example.com/b", "https://example.com/a"]);
+
+        let (empty, issues) = parse("[adblock.groups.empty]\n").to_config();
+        assert_eq!(issues, Vec::<String>::new());
+        assert_eq!(empty.groups.len(), 1);
+        assert!(empty.groups[0].clients.is_empty());
     }
 
     #[test]
@@ -808,18 +808,12 @@ clients = ["dev:galaxy tab"]
         assert_eq!(issues.len(), expected.len(), "{issues:#?}");
     }
 
-    /// A group without clients is a valid state (the `WebUI` creates a group, then adds devices,
-    /// or removes its last member): not an issue, it just applies to nobody.
+    /// The engine indexes every list once, global and groups together: at most 64 lists across
+    /// `[adblock]` and groups; a list shared by two groups counts once.
     #[test]
-    fn a_group_without_clients_is_not_an_issue() {
-        let (adblock, issues) = parse("[adblock.groups.empty]\n").to_config();
-        assert_eq!(issues, Vec::<String>::new());
-        assert_eq!(adblock.groups.len(), 1);
-        assert!(adblock.groups[0].clients.is_empty());
-    }
+    fn adblock_list_limit_is_64_shared_across_global_and_groups() {
+        use std::ops::Range;
 
-    #[test]
-    fn the_file_uses_at_most_64_lists() {
         let mut text = String::from("[adblock]\nlists = [");
         for i in 0..=MAX_LISTS {
             text.push_str(&format!("\"l{i}\", "));
@@ -847,18 +841,10 @@ clients = ["dev:galaxy tab"]
                     .to_string(),
             ]
         );
-    }
 
-    /// The engine indexes every list once, global and groups together: two groups of 33 lists
-    /// each are 66 lists, too many even though no client gets more than 33. A list two groups
-    /// share counts once.
-    #[test]
-    fn groups_share_the_64_lists() {
-        use std::ops::Range;
-
-        let mut text = String::from("[adblock]\n");
+        let mut shared = String::from("[adblock]\n");
         for i in 0..66 {
-            text.push_str(&format!(
+            shared.push_str(&format!(
                 "[adblock.sources.l{i}]\nurl = \"https://example.com/{i}\"\n"
             ));
         }
@@ -868,15 +854,15 @@ clients = ["dev:galaxy tab"]
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        text.push_str(&format!(
+        shared.push_str(&format!(
             "[adblock.groups.a]\nlists = [{}]\nclients = [\"10.0.0.1\"]\n",
             names(0..33)
         ));
-        text.push_str(&format!(
+        shared.push_str(&format!(
             "[adblock.groups.b]\nlists = [{}, \"l0\"]\nclients = [\"10.0.0.2\"]\n",
             names(33..66)
         ));
-        let (adblock, issues) = parse(&text).to_config();
+        let (adblock, issues) = parse(&shared).to_config();
         assert_eq!(adblock.groups[0].lists.len(), 33);
         // l33..l63 fit (64 in all), l64 and l65 do not; l0 is already indexed.
         assert_eq!(adblock.groups[1].lists.len(), 32);

@@ -535,31 +535,23 @@ mod tests {
         assert_eq!(group.interfaces[0].mac, mac1); // Online, last_seen = 100
         assert_eq!(group.interfaces[1].mac, mac3); // Stale, last_seen = 200
         assert_eq!(group.interfaces[2].mac, mac2); // Offline, last_seen = 50
-    }
 
-    #[test]
-    fn test_no_group_on_fallback_hostname() {
-        let mac1 = MacAddr::parse("00:11:22:33:44:55").unwrap();
-        let mac2 = MacAddr::parse("00:11:22:33:44:56").unwrap();
-
-        let dev1 = DeviceEntry {
-            mac: mac1,
-            hostname: "host-001122334455".to_string(),
-            duid: None,
-            ..Default::default()
-        };
-
-        let dev2 = DeviceEntry {
-            mac: mac2,
-            hostname: "host-001122334455".to_string(),
-            duid: None,
-            ..Default::default()
-        };
-
-        let devices = vec![dev1, dev2];
-        let groups = group_devices(&devices);
-
-        assert_eq!(groups.len(), 2);
+        // Fallback host-xxxxxx names must not be grouped together.
+        let fallback_groups = group_devices(&[
+            DeviceEntry {
+                mac: mac1,
+                hostname: "host-001122334455".to_string(),
+                duid: None,
+                ..Default::default()
+            },
+            DeviceEntry {
+                mac: mac2,
+                hostname: "host-001122334455".to_string(),
+                duid: None,
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(fallback_groups.len(), 2);
     }
 
     #[test]

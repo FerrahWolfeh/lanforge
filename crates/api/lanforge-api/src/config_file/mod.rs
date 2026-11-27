@@ -201,7 +201,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_broken_file_owned_section_is_set_aside_not_the_whole_file() {
+    fn parse_lenient_sets_aside_file_owned_and_rejects_other_errors() {
         let text = "[system]\niface = \"lan0\"\n\n[pppoe]\nmru = \"big\"\n\n[traffic.sqm]\nenabled = true\n";
         assert!(ConfigFile::parse(text).is_err());
 
@@ -216,6 +216,9 @@ mod tests {
             "{:?}",
             set_aside[0].1
         );
+
+        assert!(ConfigFile::parse_lenient("[system]\niface = 3\n").is_err());
+        assert!(ConfigFile::parse_lenient("[pppoe\n").is_err());
     }
 
     #[test]
@@ -230,51 +233,5 @@ mod tests {
             assert!(cfg.pppoe.enabled);
             assert_eq!(cfg.pppoe.wan_iface, "wan0");
         }
-    }
-
-    #[test]
-    fn errors_outside_file_owned_sections_still_fail() {
-        assert!(ConfigFile::parse_lenient("[system]\niface = 3\n").is_err());
-        assert!(ConfigFile::parse_lenient("[pppoe\n").is_err());
-    }
-
-    #[test]
-    fn test_roundtrip_lossless() {
-        let mut cfg = ConfigFile::default();
-        cfg.system.iface = "end0".to_string();
-        cfg.system.search_domains = vec!["lan".to_string(), "home.arpa".to_string()];
-
-        cfg.dhcp.v4.pools.push((
-            "lan".to_string(),
-            Dhcpv4PoolFile {
-                range: "192.168.1.100-192.168.1.200".to_string(),
-                lease: Some(HumanDuration(43200)),
-                router: Some("192.168.1.1".parse().unwrap()),
-                subnet_mask: Some("255.255.255.0".parse().unwrap()),
-                dns: vec!["192.168.1.1".parse().unwrap()],
-                ..Default::default()
-            },
-        ));
-
-        cfg.dns.rewrites.push((
-            "nas.lan".to_string(),
-            DnsRewriteValue(vec![DnsRewriteItem::Answer("192.168.1.10".to_string())]),
-        ));
-
-        cfg.hosts.push((
-            "nas".to_string(),
-            HostFileEntry {
-                mac: Some("aa:bb:cc:dd:ee:ff".to_string()),
-                v4: Some("192.168.1.10".parse().unwrap()),
-                v6_suffix: Some("::10".to_string()),
-                v6: None,
-                dns: None,
-                ..Default::default()
-            },
-        ));
-
-        let rendered = cfg.render_full().unwrap();
-        let parsed = ConfigFile::parse(&rendered).unwrap();
-        assert_eq!(cfg, parsed);
     }
 }

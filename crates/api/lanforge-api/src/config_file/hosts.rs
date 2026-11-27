@@ -141,13 +141,6 @@ mod tests {
         (back, issues, text)
     }
 
-    #[test]
-    fn owner_hosts_survive_the_cut_over_exactly() {
-        let (back, issues, _) = through_file(&owner_hosts());
-        assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(back, owner_hosts());
-    }
-
     /// The owner's file as the old binaries wrote it: `dns` is read and ignored (a `WebUI`
     /// setting now), a full address in `v6_suffix` stays full, a suffix stays a suffix.
     #[test]

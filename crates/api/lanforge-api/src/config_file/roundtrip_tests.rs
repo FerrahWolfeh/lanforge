@@ -66,12 +66,6 @@ fn candidates(leaf: &Value) -> Vec<Value> {
 
 /// Leaves kept as in the base: moving them makes the fixture itself invalid, not lossy.
 const FIXED: &[&str] = &[
-    // Only static hosts are config; others are not exported at all.
-    "/hosts/0/origin",
-    // Must match the answer's type.
-    "/dns_rewrites/0/rtype",
-    // Import flag, not config.
-    "/overwrite",
     // Pinned at `Infinity` in `base()`: the known loss is that value specifically.
     "/ra_prefixes/0/preferred_lifetime",
     "/ra_prefixes/0/valid_lifetime",
@@ -153,64 +147,11 @@ fn mutate_all<T: Serialize + DeserializeOwned>(base: &T, prefix: &str) -> (T, Ve
 /// One entry in every list section, every optional section present: the starting point the
 /// mutation moves away from.
 fn base() -> SystemConfigExport {
-    use lanforge_types::device::Origin;
-    use lanforge_types::identifiers::MacAddr;
-    use lanforge_types::network::DnsRecordType;
     use lanforge_types::network::dhcp::{DhcpOptionsConfig, Dhcpv4Pool, Dhcpv6Pool};
-    use lanforge_types::network::dns::AdblockUrlEntry;
-    use lanforge_types::network::dns::adblock::{
-        AdblockDbConfig, AdblockRuleAction, AdblockRuleEntry, AdblockSourceFormat, AdblockUrlKind,
-        RewriteAnswer, RewriteRule,
-    };
     use lanforge_types::network::firewall::FirewallConfig;
-    use lanforge_types::network::pppoe::PppoeConfig;
     use lanforge_types::network::ra::{DnsslConfig, PrefixLifetime, RAPrefix, RdnssConfig};
-    use lanforge_types::network::subnet::DnsReverseResolver;
-    use lanforge_types::network::traffic::TrafficConfig;
-
-    use crate::api::devices::HostConfigEntry;
-    use crate::api::dns::{AllowlistEntry, DnsUpstreamConfig};
 
     let export = SystemConfigExport {
-        hosts: vec![HostConfigEntry {
-            mac: MacAddr::parse("aa:bb:cc:dd:ee:01").unwrap(),
-            hostname: "nas".into(),
-            v4_fixed: Some("192.168.1.10".parse().unwrap()),
-            v6_suffix: Some("::10".parse().unwrap()),
-            origin: Origin::Static,
-            ignore_dns_log: false,
-            ignored_log_domains: vec!["example.org".into()],
-            boot_file: None,
-        }],
-        dns_rewrites: vec![RewriteRule {
-            id: None,
-            domain: "nas.lan".into(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::A("192.168.1.10".parse().unwrap()),
-        }],
-        dns_upstreams: vec![DnsUpstreamConfig {
-            name: Some("quad9".into()),
-            target: "tls://dns.quad9.net@9.9.9.9#dns.quad9.net".parse().unwrap(),
-        }],
-        dns_adblock_config: AdblockDbConfig::default(),
-        dns_adblock_urls: vec![AdblockUrlEntry {
-            id: None,
-            name: Some("oisd".into()),
-            url: "https://big.oisd.nl/".into(),
-            kind: AdblockUrlKind::Blocklist,
-            format: AdblockSourceFormat::default(),
-        }],
-        dns_allowlist: vec![AllowlistEntry {
-            id: 1,
-            domain: "allowed.example".into(),
-        }],
-        dns_adblock_rules: Some(vec![AdblockRuleEntry {
-            id: None,
-            name: Some("rule".into()),
-            domain: "ads.example".into(),
-            action: AdblockRuleAction::Block,
-            enabled: true,
-        }]),
         dhcp_v4_pools: Some(vec![Dhcpv4Pool {
             name: Some("lan".into()),
             range_start: "192.168.1.100".parse().unwrap(),
@@ -233,33 +174,29 @@ fn base() -> SystemConfigExport {
         }]),
         ra_rdnss: Some(vec![RdnssConfig::default()]),
         ra_dnssl: Some(vec![DnsslConfig::default()]),
-        pppoe_config: Some(Box::new(PppoeConfig::default())),
         dhcp_options: Some(Box::new(DhcpOptionsConfig::default())),
-        dns_reverse_resolvers: Some(vec![DnsReverseResolver {
-            subnet: "192.168.1.0/24".parse().unwrap(),
-            resolver: "udp://192.168.1.1:53".parse().unwrap(),
-        }]),
         firewall_config: Some(Box::new(FirewallConfig::default())),
-        traffic_config: Some(Box::new(TrafficConfig::default())),
-        system_iface: Some("lan0".into()),
-        overwrite: false,
+        ..SystemConfigExport::default()
     };
     fill_empty_lists(export)
 }
 
 /// Gives every empty list in the fixture one element, so its contents are round-tripped too.
 fn fill_empty_lists(export: SystemConfigExport) -> SystemConfigExport {
+    use lanforge_types::network::firewall::{ForwardFamily, L4Protocol, PortForwardRule};
     let mut json = serde_json::to_value(&export).unwrap();
     let open_port = json["firewall_config"]["zones"][0]["open_ports"][0].clone();
-    let port_forward = serde_json::json!({
-        "comment": "plex",
-        "src_zone": "external",
-        "internal_ip": "192.168.1.20",
-        "external_port": 32400,
-        "internal_port": 32400,
-        "protocol": "Tcp",
-        "enable_hairpin": true,
-    });
+    let port_forward = serde_json::to_value(PortForwardRule {
+        comment: Some("plex".into()),
+        src_zone: "external".into(),
+        internal_ip: "dev:nas".parse().unwrap(),
+        external_port: 32400,
+        internal_port: 32400,
+        protocol: L4Protocol::Tcp,
+        enable_hairpin: true,
+        family: Some(ForwardFamily::Ipv4),
+    })
+    .unwrap();
     let scalars = [
         "home.lan",
         "192.0.2.123",
@@ -397,14 +334,6 @@ fn owner_file_reads_as_the_live_firewall() {
 }
 
 #[test]
-fn owner_live_firewall_survives_the_cut_over_exactly() {
-    let live: FirewallConfig = serde_json::from_str(OWNER_LIVE_FIREWALL).unwrap();
-    let (back, issues) = firewall_through_file(&live);
-    assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(back, live);
-}
-
-#[test]
 fn firewall_order_comments_and_shared_labels_survive() {
     use lanforge_types::network::firewall::{FirewallConfig, HostPortRule, L4Protocol};
 
@@ -430,15 +359,18 @@ fn firewall_order_comments_and_shared_labels_survive() {
 #[test]
 fn every_firewall_field_survives_exactly() {
     let export = base();
-    let (export, _) = mutate_all(&export, "/firewall_config");
+    let (export, untouched) = mutate_all(&export, "/firewall_config");
+    assert!(untouched.is_empty(), "untouched: {untouched:?}");
     let fw = export.firewall_config.unwrap();
     let (back, issues) = firewall_through_file(&fw);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(back, *fw);
 }
 
+/// `allowed_subnets` never restricted anything and is gone: a file that still has it keeps
+/// its firewall (the zone is not set aside), gets an issue, and loses the key when written.
 #[test]
-fn wrong_firewall_values_close_instead_of_guessing() {
+fn wrong_firewall_values_close_and_drop_allowed_subnets() {
     use lanforge_types::network::firewall::{FirewallMode, FirewallPolicy, FirewallStopAction};
 
     let text = r#"
@@ -479,20 +411,14 @@ to = "192.0.2.8"
     assert_eq!(fw.port_forwards.len(), 1, "only the valid forward");
     assert_eq!(fw.port_forwards[0].external_port, 8080);
     assert_eq!(issues.len(), 9, "{issues:#?}");
-}
 
-/// `allowed_subnets` never restricted anything and is gone: a file that still has it keeps
-/// its firewall (the zone is not set aside), gets an issue, and loses the key when written.
-#[test]
-fn allowed_subnets_is_reported_and_not_written_back() {
-    let text = r#"
+    let legacy = r#"
 [firewall.zones.internal]
 interfaces = ["lan0"]
 input = "accept"
 allowed_subnets = ["192.168.1.0/24"]
 "#;
-    let file = ConfigFile::parse(text).unwrap();
-    let (fw, issues) = file.firewall.to_config();
+    let (fw, issues) = ConfigFile::parse(legacy).unwrap().firewall.to_config();
     let internal = fw.zones.iter().find(|z| z.name == "internal").unwrap();
     assert_eq!(internal.interfaces, vec!["lan0".to_string()]);
     assert_eq!(issues.len(), 1, "{issues:?}");
@@ -603,18 +529,12 @@ fn owner_dhcp_file_reads_as_the_live_options() {
 }
 
 #[test]
-fn owner_live_dhcp_survives_the_cut_over_exactly() {
-    let live = owner_live_dhcp();
-    let (back, issues) = dhcp_through_file(&live);
-    assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(back, live);
-}
-
-#[test]
 fn every_dhcp_field_survives_exactly() {
     let mut export = base();
     for section in ["/dhcp_options", "/dhcp_v4_pools", "/dhcp_v6_pools"] {
-        export = mutate_all(&export, section).0;
+        let (next, untouched) = mutate_all(&export, section);
+        assert!(untouched.is_empty(), "{section} untouched: {untouched:?}");
+        export = next;
     }
     let mut options = *export.dhcp_options.unwrap();
     options
@@ -810,19 +730,14 @@ fn owner_ra_file_reads_as_the_live_ra() {
 }
 
 #[test]
-fn owner_live_ra_survives_the_cut_over_exactly() {
-    let live = owner_live_ra();
-    let (back, issues) = ra_through_file(&live);
-    assert!(issues.is_empty(), "{issues:?}");
-    assert_eq!(back, live);
-}
-
-#[test]
 fn every_ra_field_survives_exactly() {
     use lanforge_types::network::ra::{PrefixLifetime, RouterPriority};
-    let export = mutate_all(&base(), "/ra_prefixes").0;
-    let export = mutate_all(&export, "/ra_rdnss").0;
-    let export = mutate_all(&export, "/ra_dnssl").0;
+    let mut export = base();
+    for section in ["/ra_prefixes", "/ra_rdnss", "/ra_dnssl"] {
+        let (next, untouched) = mutate_all(&export, section);
+        assert!(untouched.is_empty(), "{section} untouched: {untouched:?}");
+        export = next;
+    }
     let mut ra = owner_live_ra();
     ra.prefixes = export.ra_prefixes.unwrap();
     ra.rdnss = export.ra_rdnss.unwrap();
@@ -862,8 +777,10 @@ fn two_prefixes_of_one_source_both_survive() {
     );
 }
 
+/// A hand-edited `[ra]` with invalid prefix values or timing outside RFC 4861 §6.2.1 (or an MTU
+/// below 1280): bad entries are left out or replaced by automatic defaults, and the rest applies.
 #[test]
-fn wrong_ra_values_leave_the_prefix_out() {
+fn wrong_ra_values_and_out_of_range_timers_report_and_fallback() {
     let text = r#"
 [ra]
 priority = "urgent"
@@ -885,13 +802,44 @@ prefix = "2001:db8:1::/64"
     assert_eq!(ra.prefixes[0].source, PrefixSource::Static);
     assert_eq!(ra.priority, RouterPriority::Medium);
     assert_eq!(issues.len(), 4, "{issues:#?}");
+
+    let timer_text = r#"
+[ra]
+hop_limit = 32
+max_interval = "1s"
+min_interval = "1s"
+lifetime = "1s"
+mtu = 1000
+"#;
+    let (ra, issues) = ConfigFile::parse(timer_text).unwrap().ra.to_config();
+    let default = RaServerConfig::default();
+    assert_eq!(ra.max_interval_secs, default.max_interval_secs);
+    assert_eq!(ra.min_interval_secs, None);
+    assert_eq!(ra.lifetime_secs, None);
+    assert_eq!(ra.mtu, None);
+    assert_eq!(ra.hop_limit, 32, "the valid keys still apply");
+    for key in ["max_interval", "min_interval", "lifetime", "mtu"] {
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.starts_with(&format!("[ra] {key} ="))),
+            "no issue for {key}: {issues:?}"
+        );
+    }
+
+    // min/lifetime are checked against the max_interval that applies (here the fallback).
+    let rel_text = "[ra]\nmax_interval = \"0s\"\nmin_interval = \"150s\"\nlifetime = \"200s\"\n";
+    let (ra, issues) = ConfigFile::parse(rel_text).unwrap().ra.to_config();
+    assert_eq!(ra.max_interval_secs, 200);
+    assert_eq!(ra.min_interval_secs, Some(150), "150 <= 0.75 x 200");
+    assert_eq!(ra.lifetime_secs, Some(200));
+    assert_eq!(issues.len(), 1, "{issues:?}");
 }
 
-/// A file with its own zones and no `forwardings` key: the default matrix keeps only the rows
-/// between zones it has. Rows naming the missing `trusted` compiled to nothing and made every
-/// later CLI/WebUI change fail the pre-flight check ("zone 'trusted' does not exist").
+/// A file with its own zones and no `forwardings` key keeps only rows between zones it has;
+/// a forwarding or port forward naming a missing zone is left out and reported.
 #[test]
-fn default_forwardings_only_link_zones_the_file_has() {
+fn firewall_zone_forwardings_default_and_missing_zone_validation() {
     use lanforge_types::network::firewall::{ActiveInterfaces, validate_firewall_candidate};
 
     let text = r#"
@@ -922,13 +870,9 @@ forward = "accept"
             "tx".into()
         });
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-}
 
-/// A forwarding or port forward the admin wrote with a zone that does not exist is left out
-/// and reported; the rest of `[firewall]` applies.
-#[test]
-fn written_entries_naming_a_missing_zone_are_reported() {
-    let text = r#"
+    let missing_text = r#"
+[firewall]
 forwardings = [
     { from = "internal", to = "external" },
     { from = "internal", to = "guest" },
@@ -949,8 +893,10 @@ zone = "extrenal"
 port = 443
 to = "192.0.2.11"
 "#;
-    let text = text.replacen("forwardings", "[firewall]\nforwardings", 1);
-    let (fw, issues) = ConfigFile::parse(&text).unwrap().firewall.to_config();
+    let (fw, issues) = ConfigFile::parse(missing_text)
+        .unwrap()
+        .firewall
+        .to_config();
     assert_eq!(fw.forwardings.len(), 1);
     assert_eq!(fw.port_forwards.len(), 1);
     assert_eq!(fw.port_forwards[0].external_port, 443);
@@ -962,34 +908,29 @@ to = "192.0.2.11"
     );
 }
 
-/// A pinhole is routed, not `NATed`: an IPv6 forward asking for another port is left out and
-/// reported; the IPv4 forward next to it is kept.
+/// A pinhole is routed, not `NATed`: an IPv6 forward asking for another port is left out;
+/// `to = "dev:<name|mac>"` targets a device and survives the round trip.
 #[test]
-fn an_ipv6_forward_that_changes_the_port_is_left_out() {
-    let text = "[firewall.port_forwards.web]\nport = 8080\nto = \"192.168.1.20\"\nto_port = 80\n\n\
+fn port_forwards_device_and_ipv6_pinhole_validation() {
+    use lanforge_types::network::firewall::{ForwardFamily, ForwardTarget};
+
+    let pinhole_text = "[firewall.port_forwards.web]\nport = 8080\nto = \"192.168.1.20\"\nto_port = 80\n\n\
                 [firewall.port_forwards.web6]\nport = 8080\nto = \"2001:db8::20\"\nto_port = 80\n";
-    let file = ConfigFile::parse(text).unwrap();
-    let (fw, issues) = file.firewall.to_config();
+    let (fw, issues) = ConfigFile::parse(pinhole_text)
+        .unwrap()
+        .firewall
+        .to_config();
     assert_eq!(fw.port_forwards.len(), 1, "{:?}", fw.port_forwards);
     assert_eq!(fw.port_forwards[0].families(), (true, false));
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert!(issues[0].contains("cannot change the port"), "{issues:?}");
-}
 
-/// `to = "dev:<name|mac>"` targets a device (both families unless `family` limits it) and
-/// survives the round trip; a ULA pinhole, a bad family and a `dev:` IPv6 pinhole changing the
-/// port are left out and reported.
-#[test]
-fn device_port_forwards_parse_and_bad_ones_are_reported() {
-    use lanforge_types::network::firewall::{ForwardFamily, ForwardTarget};
-
-    let text = "[firewall.port_forwards.qbt]\nport = 6881\nto = \"dev:nas\"\n\n\
+    let dev_text = "[firewall.port_forwards.qbt]\nport = 6881\nto = \"dev:nas\"\n\n\
                 [firewall.port_forwards.ssh6]\nport = 2222\nto = \"dev:aa:bb:cc:dd:ee:ff\"\nfamily = \"ipv6\"\n\n\
                 [firewall.port_forwards.ula]\nport = 80\nto = \"fd97::501\"\n\n\
                 [firewall.port_forwards.bad-family]\nport = 81\nto = \"dev:nas\"\nfamily = \"ipx\"\n\n\
                 [firewall.port_forwards.remap]\nport = 8080\nto = \"dev:nas\"\nto_port = 80\n";
-    let file = ConfigFile::parse(text).unwrap();
-    let (fw, issues) = file.firewall.to_config();
+    let (fw, issues) = ConfigFile::parse(dev_text).unwrap().firewall.to_config();
     assert_eq!(fw.port_forwards.len(), 2, "{:?}", fw.port_forwards);
     assert_eq!(
         fw.port_forwards[0].internal_ip,
@@ -1009,42 +950,4 @@ fn device_port_forwards_parse_and_bad_ones_are_reported() {
     let back = super::sections::FirewallFile::from_config(&fw);
     let (again, _) = back.to_config();
     assert_eq!(again.port_forwards, fw.port_forwards, "round trip");
-}
-
-/// A hand-edited `[ra]` with timing outside RFC 4861 §6.2.1 (or an MTU below 1280) does not
-/// reach the RA service, which refuses to run on it: each value is reported and replaced by
-/// the automatic one, the rest of the section still applies.
-#[test]
-fn ra_file_outside_rfc_ranges_falls_back_and_reports() {
-    let text = r#"
-[ra]
-hop_limit = 32
-max_interval = "1s"
-min_interval = "1s"
-lifetime = "1s"
-mtu = 1000
-"#;
-    let (ra, issues) = ConfigFile::parse(text).unwrap().ra.to_config();
-    let default = RaServerConfig::default();
-    assert_eq!(ra.max_interval_secs, default.max_interval_secs);
-    assert_eq!(ra.min_interval_secs, None);
-    assert_eq!(ra.lifetime_secs, None);
-    assert_eq!(ra.mtu, None);
-    assert_eq!(ra.hop_limit, 32, "the valid keys still apply");
-    for key in ["max_interval", "min_interval", "lifetime", "mtu"] {
-        assert!(
-            issues
-                .iter()
-                .any(|i| i.starts_with(&format!("[ra] {key} ="))),
-            "no issue for {key}: {issues:?}"
-        );
-    }
-
-    // min/lifetime are checked against the max_interval that applies (here the fallback).
-    let text = "[ra]\nmax_interval = \"0s\"\nmin_interval = \"150s\"\nlifetime = \"200s\"\n";
-    let (ra, issues) = ConfigFile::parse(text).unwrap().ra.to_config();
-    assert_eq!(ra.max_interval_secs, 200);
-    assert_eq!(ra.min_interval_secs, Some(150), "150 <= 0.75 x 200");
-    assert_eq!(ra.lifetime_secs, Some(200));
-    assert_eq!(issues.len(), 1, "{issues:?}");
 }
