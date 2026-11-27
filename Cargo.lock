@@ -2216,7 +2216,6 @@ dependencies = [
  "lanforge-types",
  "libc",
  "serde",
- "smallvec",
  "tempfile",
  "tokio",
  "tracing",
@@ -2246,9 +2245,7 @@ dependencies = [
  "postcard",
  "redb",
  "serde",
- "serde_json",
  "tempfile",
- "tokio",
  "tracing",
 ]
 
