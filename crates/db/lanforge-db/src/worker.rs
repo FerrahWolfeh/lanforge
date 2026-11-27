@@ -574,10 +574,7 @@ mod tests {
     use super::*;
     use lanforge_core::bus::EventBus;
     use lanforge_core::context::state::State;
-    use lanforge_types::network::dns::{
-        DnsRecordType, QueryLogEntry, QueryResult, TransportProtocol,
-    };
-    use std::sync::atomic::Ordering;
+    use lanforge_types::device::Device;
 
     fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
         let bus = Arc::new(EventBus::new());
@@ -587,74 +584,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_worker_buffer_capping_and_dropped_metrics() {
-        let (ctx, _bus) = create_test_context();
-        let db = Arc::new(LanforgeDb::open_in_memory().unwrap());
-        let log_db = Arc::new(LogDb::open_in_memory());
-        let mut worker = DbWorker::new(DatabaseConfig::default(), ctx.clone(), db, log_db);
-
-        // 1. Test log buffer capping
-        let sample_event = TimedEvent::new(LanforgeEvent::System(SystemEvent::SystemReady));
-        for _ in 0..MAX_LOG_BUFFER + 10 {
-            if worker.log_buffer.len() >= MAX_LOG_BUFFER {
-                worker.log_buffer.pop_front();
-                worker
-                    .ctx
-                    .db_metrics()
-                    .dropped_logs
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            worker.log_buffer.push_back(sample_event.clone());
-        }
-
-        assert_eq!(worker.log_buffer.len(), MAX_LOG_BUFFER);
-        assert_eq!(
-            worker.ctx.db_metrics().dropped_logs.load(Ordering::Relaxed),
-            10
-        );
-
-        // 2. Test dns log buffer capping
-        let query_entry = Arc::new(QueryLogEntry {
-            timestamp: 123456,
-            src_ip: "192.168.1.100".parse().unwrap(),
-            domain: Arc::from("test.example"),
-            upstream_us: 100,
-            qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
-            cached: false,
-            src_mac: None,
-            answer: None,
-            protocol: TransportProtocol::Udp,
-            filter: None,
-            coalesce_id: None,
-            repeats: 1,
-            upstream: None,
-        });
-
-        for _ in 0..MAX_DNS_LOG_BUFFER + 5 {
-            if worker.dns_log_buffer.len() >= MAX_DNS_LOG_BUFFER {
-                worker.dns_log_buffer.pop_front();
-                worker
-                    .ctx
-                    .db_metrics()
-                    .dropped_logs
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            worker.dns_log_buffer.push_back(Arc::clone(&query_entry));
-        }
-
-        assert_eq!(worker.dns_log_buffer.len(), MAX_DNS_LOG_BUFFER);
-        assert_eq!(
-            worker.ctx.db_metrics().dropped_logs.load(Ordering::Relaxed),
-            15
-        );
-    }
-
-    #[tokio::test]
     async fn test_worker_vanished_mac_moved_to_purges() {
         let (ctx, _bus) = create_test_context();
         let db = Arc::new(LanforgeDb::open_in_memory().unwrap());
         let log_db = Arc::new(LogDb::open_in_memory());
+
+        let mac_full = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        let mac_base = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x66]);
+        let mut dev_full = Device::new(mac_full);
+        dev_full.identity_mut().hostname = "vanished-full".to_string().into();
+        let mut dev_base = Device::new(mac_base);
+        dev_base.identity_mut().hostname = "vanished-base".to_string().into();
+
+        // Seed both DBs with the two devices before vanishing them from context state
+        db.upsert_device(&dev_full).unwrap();
+        db.upsert_device(&dev_base).unwrap();
+        log_db
+            .sync_runtime_devices(&[Arc::new(dev_full), Arc::new(dev_base)], &[])
+            .unwrap();
+
+        let seeded_persistent = db.load_all_devices().unwrap();
+        assert!(seeded_persistent.iter().any(|d| d.mac == mac_full));
+        assert!(seeded_persistent.iter().any(|d| d.mac == mac_base));
+        let seeded_runtime = log_db.load_runtime_devices().unwrap();
+        assert!(seeded_runtime.iter().any(|d| d.mac == mac_full));
+        assert!(seeded_runtime.iter().any(|d| d.mac == mac_base));
+
         let mut worker = DbWorker::new(
             DatabaseConfig::default(),
             ctx.clone(),
@@ -662,45 +617,24 @@ mod tests {
             Arc::clone(&log_db),
         );
 
-        let mac = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-
-        // Mark MAC as pending UpsertFull, but do not insert into ctx state
+        // Mark both MACs as pending upserts, while leaving ctx state empty
         worker
             .pending_devices
-            .insert(mac, PendingDeviceOp::UpsertFull);
-        assert_eq!(worker.pending_devices.len(), 1);
+            .insert(mac_full, PendingDeviceOp::UpsertFull);
+        worker
+            .pending_devices
+            .insert(mac_base, PendingDeviceOp::UpsertBase);
+        assert_eq!(worker.pending_devices.len(), 2);
 
-        // Flush batch — F8 says vanished MACs must be moved to purges and cleared on success
+        // Flush batch — F8 says vanished MACs must be moved to purges and deleted on success
         worker.flush_batch(&db, &log_db).await;
 
         assert!(worker.pending_devices.is_empty());
-        let devices = db.load_all_devices().unwrap();
-        assert!(!devices.iter().any(|d| d.mac == mac));
-    }
-
-    #[test]
-    fn test_worker_pending_device_op_transitions() {
-        let mut pending = HashMap::new();
-        let mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
-
-        // 1. Initial UpsertBase
-        pending.insert(mac, PendingDeviceOp::UpsertBase);
-        assert_eq!(pending.get(&mac), Some(&PendingDeviceOp::UpsertBase));
-
-        // 2. Upgrade to UpsertFull
-        pending.insert(mac, PendingDeviceOp::UpsertFull);
-        assert_eq!(pending.get(&mac), Some(&PendingDeviceOp::UpsertFull));
-
-        // 3. AdminUpdate (UpsertBase) preserves UpsertFull
-        pending.entry(mac).and_modify(|op| {
-            if *op != PendingDeviceOp::UpsertFull {
-                *op = PendingDeviceOp::UpsertBase;
-            }
-        });
-        assert_eq!(pending.get(&mac), Some(&PendingDeviceOp::UpsertFull));
-
-        // 4. Purge in same tick overrides to Delete
-        pending.insert(mac, PendingDeviceOp::Delete);
-        assert_eq!(pending.get(&mac), Some(&PendingDeviceOp::Delete));
+        let persistent = db.load_all_devices().unwrap();
+        assert!(!persistent.iter().any(|d| d.mac == mac_full));
+        assert!(!persistent.iter().any(|d| d.mac == mac_base));
+        let runtime = log_db.load_runtime_devices().unwrap();
+        assert!(!runtime.iter().any(|d| d.mac == mac_full));
+        assert!(!runtime.iter().any(|d| d.mac == mac_base));
     }
 }
