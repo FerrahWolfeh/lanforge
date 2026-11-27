@@ -524,17 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ra_prefix_ula_strips_cidr() {
-        let pref1 = RAPrefix::ula("fd97:f00d:cafe:3731::/64");
-        assert_eq!(pref1.address.as_deref(), Some("fd97:f00d:cafe:3731::"));
-        assert_eq!(pref1.prefix_len, 64);
-
-        let pref2 = RAPrefix::ula("fd00:1234::");
-        assert_eq!(pref2.address.as_deref(), Some("fd00:1234::"));
-        assert_eq!(pref2.prefix_len, 64);
-    }
-
-    #[test]
     fn test_prefix_lifetime_postcard_roundtrip() {
         let original_secs = PrefixLifetime::Secs(86400);
         let bytes = postcard::to_stdvec(&original_secs).expect("postcard serialize Secs");

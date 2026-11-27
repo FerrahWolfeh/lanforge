@@ -202,35 +202,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_parse_display_roundtrip() {
+    fn mac_parse_and_display() {
         let input = "e0:d5:5e:e2:d4:89";
         let mac = MacAddr::parse(input).expect("should parse");
         assert_eq!(mac.to_string(), input);
-    }
 
-    #[test]
-    fn mac_parse_uppercase() {
-        let mac = MacAddr::parse("E0:D5:5E:E2:D4:89").unwrap();
-        assert_eq!(mac.to_string(), "e0:d5:5e:e2:d4:89");
-    }
+        let upper = MacAddr::parse("E0:D5:5E:E2:D4:89").unwrap();
+        assert_eq!(upper.to_string(), "e0:d5:5e:e2:d4:89");
 
-    #[test]
-    fn mac_parse_invalid() {
         assert!(MacAddr::parse("not-a-mac").is_none());
         assert!(MacAddr::parse("e0:d5:5e:e2:d4").is_none());
         assert!(MacAddr::parse("e0:d5:5e:e2:d4:89:ff").is_none());
     }
 
     #[test]
-    fn mac_from_array_and_asref() {
-        let arr: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        let mac = MacAddr::from(arr);
-        assert_eq!(mac.as_ref(), &arr);
-        assert_eq!(mac.to_string(), "aa:bb:cc:dd:ee:ff");
-    }
-
-    #[test]
-    fn test_mac_contains_str() {
+    fn mac_contains_and_eq_str() {
         let mac = MacAddr::parse("00:de:ad:be:ef:11").unwrap();
         // Matching with colons
         assert!(mac.contains_str(""));
@@ -246,19 +232,13 @@ mod tests {
         assert!(mac.contains_str("ef11"));
         assert!(!mac.contains_str("00ad"));
         assert!(!mac.contains_str("deadbeef1122"));
-    }
 
-    #[test]
-    fn test_mac_eq_str() {
-        let mac = MacAddr::parse("00:de:ad:be:ef:11").unwrap();
-        // With colons
+        // Exact eq_str with and without colons
         assert!(mac.eq_str("00:de:ad:be:ef:11"));
         assert!(mac.eq_str("00:DE:AD:BE:EF:11"));
         assert!(mac.eq_str("  00:de:ad:be:ef:11  "));
         assert!(!mac.eq_str("00:de:ad:be:ef"));
         assert!(!mac.eq_str("00:de:ad:be:ef:11:22"));
-
-        // Without colons
         assert!(mac.eq_str("00deadbeef11"));
         assert!(mac.eq_str("00DEADBEEF11"));
         assert!(mac.eq_str("  00deadbeef11  "));

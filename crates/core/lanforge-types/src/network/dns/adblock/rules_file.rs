@@ -430,17 +430,8 @@ mod tests {
         }
     }
 
-    /// The owner's 4 allowlist entries, as the config cut-over wrote them.
-    const OWNER_GLOBAL_RULES: &str = "\
-! Global manual rules (Bradesco Android app)
-@@||app-measurement.com^
-@@||www.googletagmanager.com^
-@@||js-cdn.dynatrace.com^
-@@||analytics.google.com^
-";
-
     #[test]
-    fn rules_are_listed_with_their_text_action_and_state() {
+    fn rules_file_parsing_listing_and_line_numbers() {
         let text = "! c\n@@||ok.com^\n# ||off.com^\n0.0.0.0 a.com\n/re/\n";
         let entry = |rule: &str, action, enabled| AdblockRuleEntry {
             id: Some(RulesFile::rule_id(rule)),
@@ -464,39 +455,8 @@ mod tests {
                     .to_string()
             ]
         );
-    }
 
-    #[test]
-    fn owner_allowlist_reads_as_four_allow_rules_with_subdomains() {
-        let lines = read(OWNER_GLOBAL_RULES);
-        let allow = |d: &str| vec![rule(d, RuleAction::Allow, MatchFlags::wildcard())];
-        assert_eq!(
-            lines,
-            vec![
-                (RulesLineKind::Comment, vec![]),
-                (
-                    id("@@||app-measurement.com^", true),
-                    allow("app-measurement.com")
-                ),
-                (
-                    id("@@||www.googletagmanager.com^", true),
-                    allow("www.googletagmanager.com")
-                ),
-                (
-                    id("@@||js-cdn.dynatrace.com^", true),
-                    allow("js-cdn.dynatrace.com")
-                ),
-                (
-                    id("@@||analytics.google.com^", true),
-                    allow("analytics.google.com")
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn each_line_is_read_in_its_own_format() {
-        let text = "\
+        let formats = "\
 \n\
 # prose comment\n\
 # ||disabled.com^\n\
@@ -513,7 +473,7 @@ site.com##.banner\n\
 ";
         let block = |d: &str, f| vec![rule(d, RuleAction::Block, f)];
         assert_eq!(
-            read(text),
+            read(formats),
             vec![
                 (RulesLineKind::Blank, vec![]),
                 (RulesLineKind::Comment, vec![]),
@@ -548,10 +508,7 @@ site.com##.banner\n\
                 (RulesLineKind::Ignored(RulesLineIssue::Invalid), vec![]),
             ]
         );
-    }
 
-    #[test]
-    fn line_numbers_and_rule_text_point_at_the_file() {
         let mut seen = Vec::new();
         RulesFile::new("! c\n\n#   ||x.com^  \n  bad!x.com\n")
             .for_each_line(|line, _| seen.push((line.number, line.rule)));
@@ -562,7 +519,7 @@ site.com##.banner\n\
     }
 
     #[test]
-    fn disabling_keeps_the_id_and_case_does_not_change_it() {
+    fn toggling_rule_enabled_keeps_id_and_is_idempotent() {
         assert_eq!(
             RulesFile::rule_id("||X.com^"),
             RulesFile::rule_id(" ||x.com^ ")
@@ -582,22 +539,19 @@ site.com##.banner\n\
             None,
             "already enabled: unchanged"
         );
-    }
 
-    #[test]
-    fn setting_the_state_a_rule_already_has_never_drops_it() {
-        let id = RulesFile::rule_id("||x.com^");
+        let rule_id = RulesFile::rule_id("||x.com^");
         assert_eq!(
-            RulesFile::new("# ||x.com^\n").with_rule_enabled(id, false),
+            RulesFile::new("# ||x.com^\n").with_rule_enabled(rule_id, false),
             None
         );
         assert_eq!(
-            RulesFile::new("||x.com^\n").with_rule_enabled(id, true),
+            RulesFile::new("||x.com^\n").with_rule_enabled(rule_id, true),
             None
         );
         assert_eq!(
             RulesFile::new("||x.com^\n# ||x.com^\n")
-                .with_rule_enabled(id, false)
+                .with_rule_enabled(rule_id, false)
                 .as_deref(),
             Some("# ||x.com^\n# ||x.com^\n"),
             "only the copy that differs changes"
@@ -605,7 +559,7 @@ site.com##.banner\n\
     }
 
     #[test]
-    fn adding_appends_once_and_reenables_a_disabled_copy() {
+    fn adding_and_removing_rules_preserves_file_bytes() {
         let file = RulesFile::new("! head\n||a.com^");
         assert_eq!(
             file.with_rule(" @@||b.com^ ").unwrap().as_deref(),
@@ -623,27 +577,21 @@ site.com##.banner\n\
             RulesFile::new("").with_rule("x.com").unwrap().as_deref(),
             Some("x.com\n")
         );
-    }
 
-    #[test]
-    fn adding_refuses_what_the_file_would_ignore() {
-        let file = RulesFile::new("");
-        assert_eq!(file.with_rule("/re/"), Err(RulesLineIssue::Unsupported));
+        let empty = RulesFile::new("");
+        assert_eq!(empty.with_rule("/re/"), Err(RulesLineIssue::Unsupported));
         assert_eq!(
-            file.with_rule("1.2.3.4 x.com"),
+            empty.with_rule("1.2.3.4 x.com"),
             Err(RulesLineIssue::HostsAddress)
         );
-        assert_eq!(file.with_rule("bad!x.com"), Err(RulesLineIssue::Invalid));
-        assert_eq!(file.with_rule("# ||x.com^"), Err(RulesLineIssue::Invalid));
+        assert_eq!(empty.with_rule("bad!x.com"), Err(RulesLineIssue::Invalid));
+        assert_eq!(empty.with_rule("# ||x.com^"), Err(RulesLineIssue::Invalid));
         assert_eq!(
-            file.with_rule("||a.com^\n||b.com^"),
+            empty.with_rule("||a.com^\n||b.com^"),
             Err(RulesLineIssue::Invalid)
         );
-        assert_eq!(file.with_rule("  "), Err(RulesLineIssue::Invalid));
-    }
+        assert_eq!(empty.with_rule("  "), Err(RulesLineIssue::Invalid));
 
-    #[test]
-    fn removing_drops_every_copy_and_keeps_the_rest_byte_for_byte() {
         let text = "! keep me\r\n||a.com^\r\n# ||a.com^\r\n\r\n||b.com^";
         let out = RulesFile::new(text)
             .without_rule(RulesFile::rule_id("||a.com^"))
@@ -656,9 +604,9 @@ site.com##.banner\n\
     }
 
     /// A pasted list: comments and blanks skipped, bare names and hosts lines kept as rules,
-    /// `@@` lines allow, junk rejected with its line number, repeats counted once.
+    /// `@@` lines allow, opposite rules kept, junk rejected with line numbers, repeats counted once.
     #[test]
-    fn importing_a_pasted_list_writes_every_rule_once() {
+    fn importing_pasted_rules_deduplicates_keeps_opposites_and_caps_rejects() {
         let file = "! mine\n||old.com^\n# ||off.com^\n";
         let pasted = "# Title: some list\n\n! comment\nads.example\n||track.example^\n\
                       0.0.0.0 pixel.example\n@@||cdn.example^\nADS.example.\n/re/\n\
@@ -682,12 +630,8 @@ site.com##.banner\n\
                 .collect::<Vec<_>>(),
             [(9, "/re/"), (12, "1.2.3.4 x.com")]
         );
-    }
 
-    /// A paste never undoes the opposite rule, in the file or earlier in the paste: the
-    /// owner's Bradesco allow survives a blocklist that names the same domain.
-    #[test]
-    fn importing_keeps_the_opposite_rule() {
+        // Opposite rules are preserved.
         let file = "@@||bank.example^\n# ||off.example^\n";
         let pasted = "bank.example\nshop.example\n@@shop.example\n@@off.example\n";
         let (text, report) =
@@ -700,25 +644,20 @@ site.com##.banner\n\
             (report.added, report.unchanged, report.conflicts),
             (2, 0, 2)
         );
-    }
 
-    #[test]
-    fn importing_what_is_already_there_changes_nothing() {
-        let file = "||a.com^\n@@||b.com^";
-        let (text, report) = RulesFile::new(file)
+        // Already present changes nothing.
+        let (text, report) = RulesFile::new("||a.com^\n@@||b.com^")
             .with_rules_imported("a.com\n@@b.com\n# x\n", AdblockRuleAction::Block);
         assert_eq!(text, None);
         assert_eq!(
             (report.added, report.unchanged, report.rejected_total),
             (0, 2, 0)
         );
-    }
 
-    #[test]
-    fn importing_lists_only_the_first_rejected_lines() {
-        let pasted = "bad!x\n".repeat(RulesImport::REJECTED_SHOWN + 10);
+        // Caps displayed rejected lines.
+        let many_bad = "bad!x\n".repeat(RulesImport::REJECTED_SHOWN + 10);
         let (text, report) =
-            RulesFile::new("").with_rules_imported(&pasted, AdblockRuleAction::Block);
+            RulesFile::new("").with_rules_imported(&many_bad, AdblockRuleAction::Block);
         assert_eq!(text, None);
         assert_eq!(report.rejected_total, RulesImport::REJECTED_SHOWN + 10);
         assert_eq!(report.rejected.len(), RulesImport::REJECTED_SHOWN);

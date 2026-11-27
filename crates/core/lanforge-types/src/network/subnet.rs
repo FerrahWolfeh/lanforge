@@ -87,37 +87,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ip_subnet_contains_ipv4() {
-        let subnet = IpSubnet::from_str("192.168.1.0/24").unwrap();
-        assert!(subnet.contains("192.168.1.5".parse().unwrap()));
-        assert!(subnet.contains("192.168.1.254".parse().unwrap()));
-        assert!(!subnet.contains("192.168.2.1".parse().unwrap()));
+    fn ip_subnet_parsing_and_contains() {
+        let subnet4 = IpSubnet::from_str("192.168.1.0/24").unwrap();
+        assert!(subnet4.contains("192.168.1.5".parse().unwrap()));
+        assert!(subnet4.contains("192.168.1.254".parse().unwrap()));
+        assert!(!subnet4.contains("192.168.2.1".parse().unwrap()));
 
-        let subnet_host = IpSubnet::from_str("10.0.0.1/32").unwrap();
-        assert!(subnet_host.contains("10.0.0.1".parse().unwrap()));
-        assert!(!subnet_host.contains("10.0.0.2".parse().unwrap()));
+        let host4 = IpSubnet::from_str("10.0.0.1/32").unwrap();
+        assert!(host4.contains("10.0.0.1".parse().unwrap()));
+        assert!(!host4.contains("10.0.0.2".parse().unwrap()));
 
-        let subnet_any = IpSubnet::from_str("0.0.0.0/0").unwrap();
-        assert!(subnet_any.contains("192.168.1.1".parse().unwrap()));
-    }
+        let any4 = IpSubnet::from_str("0.0.0.0/0").unwrap();
+        assert!(any4.contains("192.168.1.1".parse().unwrap()));
 
-    #[test]
-    fn test_ip_subnet_contains_ipv6() {
-        let subnet = IpSubnet::from_str("fd00::/8").unwrap();
-        assert!(subnet.contains("fd00::1".parse().unwrap()));
-        assert!(subnet.contains("fd12:3456:789a::abcd".parse().unwrap()));
-        assert!(!subnet.contains("fe80::1".parse().unwrap()));
+        let subnet6 = IpSubnet::from_str("fd00::/8").unwrap();
+        assert!(subnet6.contains("fd00::1".parse().unwrap()));
+        assert!(subnet6.contains("fd12:3456:789a::abcd".parse().unwrap()));
+        assert!(!subnet6.contains("fe80::1".parse().unwrap()));
 
-        let subnet_host = IpSubnet::from_str("2001:db8::1/128").unwrap();
-        assert!(subnet_host.contains("2001:db8::1".parse().unwrap()));
-        assert!(!subnet_host.contains("2001:db8::2".parse().unwrap()));
+        let host6 = IpSubnet::from_str("2001:db8::1/128").unwrap();
+        assert!(host6.contains("2001:db8::1".parse().unwrap()));
+        assert!(!host6.contains("2001:db8::2".parse().unwrap()));
 
-        let subnet_any = IpSubnet::from_str("::/0").unwrap();
-        assert!(subnet_any.contains("2001:db8::1".parse().unwrap()));
-    }
+        let any6 = IpSubnet::from_str("::/0").unwrap();
+        assert!(any6.contains("2001:db8::1".parse().unwrap()));
 
-    #[test]
-    fn test_ip_subnet_parsing_invalid() {
         assert!(IpSubnet::from_str("192.168.1.1").is_err());
         assert!(IpSubnet::from_str("192.168.1.256/24").is_err());
         assert!(IpSubnet::from_str("192.168.1.1/33").is_err());

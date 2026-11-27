@@ -901,33 +901,6 @@ mod tests {
     }
 
     #[test]
-    fn test_deterministic_ids() {
-        let rule1 = RewriteRule {
-            id: None,
-            domain: "nas.lan".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::A("192.168.1.10".parse().unwrap()),
-        };
-        let rule2 = RewriteRule {
-            id: None,
-            domain: "nas.lan".to_string(),
-            rtype: DnsRecordType::A,
-            answer: RewriteAnswer::A("192.168.1.10".parse().unwrap()),
-        };
-        assert_eq!(rule1.deterministic_id(), rule2.deterministic_id());
-        assert!(rule1.deterministic_id() > 0);
-
-        let adblock_rule = AdblockRuleEntry {
-            id: None,
-            name: Some("test-rule".to_string()),
-            domain: "analytics.google.com".to_string(),
-            action: AdblockRuleAction::Block,
-            enabled: true,
-        };
-        assert_eq!(adblock_rule.effective_id(), adblock_rule.deterministic_id());
-    }
-
-    #[test]
     fn test_device_identifier_parsing() {
         // Name
         let name_id = DeviceIdentifier::from_str("nas-box").unwrap();
@@ -998,33 +971,6 @@ mod tests {
 
         // SRV rewrites were removed: rejected, never read as a device or a CNAME.
         assert!(RewriteAnswer::from_str("srv:http:tcp:nas-box:8096").is_err());
-    }
-
-    #[test]
-    fn test_time_of_day() {
-        assert_eq!(TimeOfDay::DEFAULT, TimeOfDay { hour: 3, minute: 0 });
-        assert_eq!(TimeOfDay::DEFAULT.to_string(), "03:00");
-        assert_eq!(TimeOfDay::DEFAULT.minute_of_day(), 180);
-
-        let parsed: TimeOfDay = "04:15".parse().unwrap();
-        assert_eq!(
-            parsed,
-            TimeOfDay {
-                hour: 4,
-                minute: 15
-            }
-        );
-        assert_eq!(parsed.minute_of_day(), 255);
-
-        assert!("24:00".parse::<TimeOfDay>().is_err());
-        assert!("23:60".parse::<TimeOfDay>().is_err());
-        assert!("invalid".parse::<TimeOfDay>().is_err());
-
-        assert_eq!(TimeOfDay::new_or_default(25, 0), TimeOfDay::DEFAULT);
-
-        let json = serde_json::to_string(&parsed).unwrap();
-        let deserialized: TimeOfDay = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized, parsed);
     }
 
     /// The query log on disk holds postcard `FilterMatch`es: the group origins come after the

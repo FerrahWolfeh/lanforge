@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_level_is_for_lanforge_and_all_widens_it_to_libraries() {
+    fn log_filter_parsing_display_and_serde() {
         let debug = parse("debug");
         assert_eq!(
             (debug.level, debug.library_level()),
@@ -309,10 +309,7 @@ mod tests {
         // Quieter than info is quieter for everyone.
         assert_eq!(parse("warn").library_level(), LogLevel::Warn);
         assert_eq!(parse("info-all"), parse("info"));
-    }
 
-    #[test]
-    fn targets_override_and_default_to_info_without_a_bare_level() {
         let f = parse(" lanforge_dns = trace , warn ");
         assert_eq!(f.level, LogLevel::Warn);
         assert_eq!(&*f.targets[0].target, "lanforge_dns");
@@ -322,10 +319,7 @@ mod tests {
         let f = parse("lanforge_dhcp::v4=debug");
         assert_eq!(f.level, LogLevel::Info);
         assert_eq!(f.max_level(), LogLevel::Debug);
-    }
 
-    #[test]
-    fn display_is_canonical_and_round_trips() {
         for (input, shown) in [
             ("info", "info"),
             ("info-all", "info"),
@@ -337,6 +331,12 @@ mod tests {
             assert_eq!(f.to_string(), shown, "{input}");
             assert_eq!(parse(shown), f, "{input}");
         }
+
+        let f = parse("debug,lanforge_dns=trace");
+        let json = serde_json::to_string(&f).expect("json");
+        assert_eq!(json, r#""debug,lanforge_dns=trace""#);
+        assert_eq!(serde_json::from_str::<LogFilter>(&json).expect("back"), f);
+        assert!(serde_json::from_str::<LogFilter>(r#""loud""#).is_err());
     }
 
     #[test]
@@ -394,14 +394,5 @@ mod tests {
                     .is_err()
             );
         }
-    }
-
-    #[test]
-    fn serialized_as_its_text() {
-        let f = parse("debug,lanforge_dns=trace");
-        let json = serde_json::to_string(&f).expect("json");
-        assert_eq!(json, r#""debug,lanforge_dns=trace""#);
-        assert_eq!(serde_json::from_str::<LogFilter>(&json).expect("back"), f);
-        assert!(serde_json::from_str::<LogFilter>(r#""loud""#).is_err());
     }
 }

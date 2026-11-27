@@ -333,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn failing_needs_enough_errors_and_more_errors_than_traffic() {
+    fn failing_since_thresholds_rate_limits_and_restarted_sockets() {
         let start = snap(100, 100, 5, 0);
         // A few errors on a quiet socket are noise.
         assert!(!snap(100, 100, 14, 0).failing_since(&start));
@@ -342,15 +342,9 @@ mod tests {
         // The same errors on a busy socket are not a failing one.
         assert!(!snap(105, 110, 15, 0).failing_since(&start));
         assert!(snap(105, 104, 15, 0).failing_since(&start));
-    }
 
-    #[test]
-    fn rate_limited_drops_never_fail_a_socket() {
         assert!(!snap(0, 0, 0, 10_000).failing_since(&snap(0, 0, 0, 0)));
-    }
 
-    #[test]
-    fn counters_of_new_sockets_count_from_zero() {
         // A restart registered fresh counters: the window starts over, nothing underflows.
         assert!(!snap(0, 0, 3, 0).failing_since(&snap(500, 500, 40, 0)));
         // Rebound socket that fails at once: its 15 errors count from zero, not as `0`.
