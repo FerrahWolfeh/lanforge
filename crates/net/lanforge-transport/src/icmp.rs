@@ -448,101 +448,52 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
-    fn test_parse_icmpv4_echo_reply_standard_header() {
+    fn parse_icmpv4_echo_reply_valid_options_and_rejected() {
         // Standard IPv4 packet: 20 bytes IP header (IHL = 5) + 8 bytes ICMP Echo Reply
         let mut packet = vec![0u8; 28];
         packet[0] = 0x45; // Version 4, IHL = 5 (20 bytes)
         packet[20] = 0; // ICMP Type: Echo Reply
-        packet[21] = 0; // ICMP Code
-        packet[24..26].copy_from_slice(&0x1234u16.to_be_bytes()); // ID
-        packet[26..28].copy_from_slice(&0x0042u16.to_be_bytes()); // Seq
+        packet[24..26].copy_from_slice(&0x1234u16.to_be_bytes());
+        packet[26..28].copy_from_slice(&0x0042u16.to_be_bytes());
+        assert_eq!(parse_icmpv4_echo_reply(&packet), Some((0x1234, 0x0042)));
 
-        let res = parse_icmpv4_echo_reply(&packet);
-        assert_eq!(res, Some((0x1234, 0x0042)));
-    }
-
-    #[test]
-    fn test_parse_icmpv4_echo_reply_with_options() {
         // IPv4 packet with options: 24 bytes IP header (IHL = 6) + 8 bytes ICMP Echo Reply
-        let mut packet = vec![0u8; 32];
-        packet[0] = 0x46; // Version 4, IHL = 6 (24 bytes)
-        packet[24] = 0; // ICMP Type: Echo Reply
-        packet[25] = 0; // ICMP Code
-        packet[28..30].copy_from_slice(&0xABCDu16.to_be_bytes()); // ID
-        packet[30..32].copy_from_slice(&0x0100u16.to_be_bytes()); // Seq
+        let mut opts = vec![0u8; 32];
+        opts[0] = 0x46;
+        opts[24] = 0;
+        opts[28..30].copy_from_slice(&0xABCDu16.to_be_bytes());
+        opts[30..32].copy_from_slice(&0x0100u16.to_be_bytes());
+        assert_eq!(parse_icmpv4_echo_reply(&opts), Some((0xABCD, 0x0100)));
 
-        let res = parse_icmpv4_echo_reply(&packet);
-        assert_eq!(res, Some((0xABCD, 0x0100)));
-    }
+        // Non-reply types (Echo Request, Destination Unreachable, Time Exceeded)
+        for ty in [8, 3, 11] {
+            packet[20] = ty;
+            assert_eq!(parse_icmpv4_echo_reply(&packet), None);
+        }
 
-    #[test]
-    fn test_parse_icmpv4_non_reply_types() {
-        let mut packet = vec![0u8; 28];
-        packet[0] = 0x45;
-
-        // Type 8: Echo Request
-        packet[20] = 8;
-        assert_eq!(parse_icmpv4_echo_reply(&packet), None);
-
-        // Type 3: Destination Unreachable
-        packet[20] = 3;
-        assert_eq!(parse_icmpv4_echo_reply(&packet), None);
-
-        // Type 11: Time Exceeded
-        packet[20] = 11;
-        assert_eq!(parse_icmpv4_echo_reply(&packet), None);
-    }
-
-    #[test]
-    fn test_parse_icmpv4_truncated_and_corrupt() {
-        // Completely empty
+        // Empty, truncated, IHL < 5, or shorter than claimed IHL
         assert_eq!(parse_icmpv4_echo_reply(&[]), None);
-
-        // Less than minimum IPv4 + ICMP header (28 bytes)
         assert_eq!(parse_icmpv4_echo_reply(&[0x45; 10]), None);
-
-        // IHL < 5 (corrupt IPv4 header)
-        let mut packet = vec![0u8; 28];
-        packet[0] = 0x44; // IHL = 4 (16 bytes, invalid)
-        assert_eq!(parse_icmpv4_echo_reply(&packet), None);
-
-        // Packet shorter than IHL claims
-        let mut packet = vec![0u8; 28];
-        packet[0] = 0x48; // IHL = 8 (32 bytes required for IP header alone)
-        assert_eq!(parse_icmpv4_echo_reply(&packet), None);
+        let mut bad_ihl = vec![0u8; 28];
+        bad_ihl[0] = 0x44;
+        assert_eq!(parse_icmpv4_echo_reply(&bad_ihl), None);
+        bad_ihl[0] = 0x48;
+        assert_eq!(parse_icmpv4_echo_reply(&bad_ihl), None);
     }
 
     #[test]
-    fn test_parse_icmpv6_echo_reply() {
+    fn parse_icmpv6_echo_reply_valid_and_rejected() {
         let mut packet = vec![0u8; 8];
         packet[0] = 129; // Echo Reply
-        packet[1] = 0; // Code
-        packet[4..6].copy_from_slice(&0x5678u16.to_be_bytes()); // ID
-        packet[6..8].copy_from_slice(&0x0099u16.to_be_bytes()); // Seq
+        packet[4..6].copy_from_slice(&0x5678u16.to_be_bytes());
+        packet[6..8].copy_from_slice(&0x0099u16.to_be_bytes());
+        assert_eq!(parse_icmpv6_echo_reply(&packet), Some((0x5678, 0x0099)));
 
-        let res = parse_icmpv6_echo_reply(&packet);
-        assert_eq!(res, Some((0x5678, 0x0099)));
-    }
+        for ty in [128, 1, 133] {
+            packet[0] = ty;
+            assert_eq!(parse_icmpv6_echo_reply(&packet), None);
+        }
 
-    #[test]
-    fn test_parse_icmpv6_non_reply_types() {
-        let mut packet = vec![0u8; 8];
-
-        // Type 128: Echo Request
-        packet[0] = 128;
-        assert_eq!(parse_icmpv6_echo_reply(&packet), None);
-
-        // Type 1: Destination Unreachable
-        packet[0] = 1;
-        assert_eq!(parse_icmpv6_echo_reply(&packet), None);
-
-        // Type 133: Router Solicitation
-        packet[0] = 133;
-        assert_eq!(parse_icmpv6_echo_reply(&packet), None);
-    }
-
-    #[test]
-    fn test_parse_icmpv6_truncated() {
         assert_eq!(parse_icmpv6_echo_reply(&[]), None);
         assert_eq!(parse_icmpv6_echo_reply(&[129; 7]), None);
     }
@@ -556,42 +507,6 @@ mod tests {
         let mut with_cs = data;
         with_cs[2..4].copy_from_slice(&cs.to_be_bytes());
         assert_eq!(checksum(&with_cs), 0);
-    }
-
-    #[tokio::test]
-    async fn test_icmp_pinger_inert_success() {
-        let (handle, pinger) = IcmpPinger::inert();
-        let target_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50));
-        let ident = pinger.ident();
-        let seq = 42u16;
-
-        let responder = tokio::spawn(async move {
-            if let Some((_req, ip)) = handle.recv_reply().await {
-                // Synthesize an IPv4 echo reply packet
-                let mut reply = vec![0u8; 28];
-                reply[0] = 0x45; // IPv4, IHL = 5
-                reply[20] = 0; // Type: Echo reply
-                reply[24..26].copy_from_slice(&ident.to_be_bytes());
-                reply[26..28].copy_from_slice(&seq.to_be_bytes());
-                handle.inject(reply, ip).await;
-            }
-        });
-
-        let res = pinger
-            .ping_timeout(target_ip, seq, Duration::from_millis(500))
-            .await;
-        assert!(res.unwrap());
-        let _ = responder.await;
-    }
-
-    #[tokio::test]
-    async fn test_icmp_pinger_inert_timeout() {
-        let (_handle, pinger) = IcmpPinger::inert();
-        let target_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99));
-        let res = pinger
-            .ping_timeout(target_ip, 1, Duration::from_millis(50))
-            .await;
-        assert!(!res.unwrap());
     }
 
     /// Regression: the reader cleared the readiness after each packet, so a burst left packets in

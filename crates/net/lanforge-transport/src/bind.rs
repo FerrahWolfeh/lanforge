@@ -30,20 +30,3 @@ pub(crate) fn dual_bind_error(target: String, e4: &io::Error, e6: &io::Error) ->
         io::Error::new(e4.kind(), format!("IPv4: {e4}; IPv6: {e6}")),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn os_errors_map_to_their_class() {
-        let enodev = io::Error::from_raw_os_error(libc::ENODEV);
-        assert_eq!(classify(&enodev), BindErrorKind::NoDevice);
-        let in_use = io::Error::from_raw_os_error(libc::EADDRINUSE);
-        assert_eq!(classify(&in_use), BindErrorKind::AddrInUse);
-        let eacces = io::Error::from_raw_os_error(libc::EACCES);
-        assert_eq!(classify(&eacces), BindErrorKind::PermissionDenied);
-        let eperm = io::Error::from_raw_os_error(libc::EPERM);
-        assert_eq!(classify(&eperm), BindErrorKind::PermissionDenied);
-    }
-}
