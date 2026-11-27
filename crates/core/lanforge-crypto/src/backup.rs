@@ -237,12 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip() {
-        let env = small("pw", b"hello backup");
-        assert_eq!(open("pw", &env).unwrap(), b"hello backup");
-    }
-
-    #[test]
     fn default_params_roundtrip() {
         let env = seal("pw", b"x").unwrap();
         assert_eq!(
@@ -253,30 +247,29 @@ mod tests {
     }
 
     #[test]
-    fn wrong_password_fails() {
+    fn tampered_wrong_password_or_bad_nonce_fails() {
         let env = small("pw", b"data");
         assert!(matches!(open("other", &env), Err(BackupError::Decrypt)));
-    }
 
-    #[test]
-    fn header_tamper_fails() {
-        let env = small("pw", b"data");
         let mut e = env.clone();
         e.kdf.t_cost = 2;
         assert!(matches!(open("pw", &e), Err(BackupError::Decrypt)));
+
         let mut e = env.clone();
         e.cipher.nonce[0] ^= 1;
         assert!(matches!(open("pw", &e), Err(BackupError::Decrypt)));
-        let mut e = env;
+
+        let mut e = env.clone();
         e.kdf.salt[0] ^= 1;
         assert!(matches!(open("pw", &e), Err(BackupError::Decrypt)));
-    }
 
-    #[test]
-    fn ciphertext_tamper_fails() {
-        let mut env = small("pw", b"data");
-        env.ciphertext[0] ^= 1;
-        assert!(matches!(open("pw", &env), Err(BackupError::Decrypt)));
+        let mut e = env.clone();
+        e.ciphertext[0] ^= 1;
+        assert!(matches!(open("pw", &e), Err(BackupError::Decrypt)));
+
+        let mut e = env;
+        e.cipher.nonce.truncate(3);
+        assert!(matches!(open("pw", &e), Err(BackupError::Malformed)));
     }
 
     #[test]
@@ -320,13 +313,6 @@ mod tests {
         let mut e = env;
         e.kdf.p_cost = 9;
         assert!(matches!(open("pw", &e), Err(BackupError::InvalidParams)));
-    }
-
-    #[test]
-    fn bad_nonce_length_is_an_error_not_a_panic() {
-        let mut env = small("pw", b"data");
-        env.cipher.nonce.truncate(3);
-        assert!(matches!(open("pw", &env), Err(BackupError::Malformed)));
     }
 
     fn vector() -> BackupEnvelope {
