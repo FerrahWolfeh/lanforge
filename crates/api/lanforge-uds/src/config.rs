@@ -18,14 +18,3 @@ impl Default for ApiConfig {
         }
     }
 }
-
-#[cfg(test)]
-impl ApiConfig {
-    /// Creates a dummy configuration for testing purposes.
-    pub fn test_default() -> Self {
-        Self {
-            enabled: true,
-            socket_path: "/tmp/lanforge_test.sock".to_string(),
-        }
-    }
-}

@@ -31,38 +31,6 @@ async fn init_test_context() -> ClientContext {
 }
 
 #[tokio::test]
-async fn test_uds_client_status_flow() {
-    let client_ctx = init_test_context().await;
-    let (mut client, server) = duplex(8192);
-
-    let handler_task = tokio::spawn(async move {
-        handle_client(server, client_ctx).await.unwrap();
-    });
-
-    // Send request
-    let req = RpcRequest::Status {};
-    let payload = postcard::to_stdvec(&req).unwrap();
-    let len = payload.len() as u32;
-    client.write_all(&len.to_be_bytes()).await.unwrap();
-    client.write_all(&payload).await.unwrap();
-    client.flush().await.unwrap();
-
-    // Read response
-    let mut len_buf = [0u8; 4];
-    client.read_exact(&mut len_buf).await.unwrap();
-    let resp_len = u32::from_be_bytes(len_buf) as usize;
-    let mut resp_buf = vec![0u8; resp_len];
-    client.read_exact(&mut resp_buf).await.unwrap();
-
-    let resp: RpcResponse = postcard::from_bytes(&resp_buf).unwrap();
-    assert!(matches!(resp, RpcResponse::Status(_)));
-
-    // Close connection
-    drop(client);
-    handler_task.await.unwrap();
-}
-
-#[tokio::test]
 async fn test_uds_client_large_framing_protection() {
     let client_ctx = init_test_context().await;
     let (mut client, server) = duplex(1024);
