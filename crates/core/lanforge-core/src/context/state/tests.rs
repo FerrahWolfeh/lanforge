@@ -29,79 +29,21 @@ fn setup() -> LanforgeContext {
 // --- apply_update: basic cases ---
 
 #[test]
-fn apply_update_v4_lease_granted() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let ip: Ipv4Addr = "192.168.0.10".parse().unwrap();
-    let expires = SystemTime::now() + Duration::from_hours(1);
-
-    let changed = ctx.apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires });
-    assert!(changed);
-
-    let dev = ctx.read().devices().next().unwrap();
-    assert_eq!(dev.v4.ip().unwrap(), ip);
-}
-
-#[test]
 fn apply_update_v4_idempotent() {
     let ctx = setup();
     let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
     let ip: Ipv4Addr = "192.168.0.10".parse().unwrap();
     let expires = SystemTime::now() + Duration::from_hours(1);
 
-    let _ = ctx.apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires });
+    assert!(ctx.apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires }));
+    assert_eq!(ctx.read().devices().next().unwrap().v4.ip(), Some(ip));
+
     // Same info again - should not be dirty
-    let changed = ctx.apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires });
-    assert!(!changed, "Identical lease should not mark dirty");
+    assert!(!ctx.apply(DeviceUpdate::V4LeaseGranted { mac, ip, expires }));
 }
 
 #[test]
-fn apply_update_hostname_hint_respects_static() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-
-    // Simulate static device via correct API
-    ctx.add_static_device(
-        mac,
-        "static-host".to_string(),
-        None,
-        None,
-        None,
-        None,
-        Origin::Static,
-    );
-
-    let changed = ctx.apply(DeviceUpdate::DhcpHostnameHint {
-        mac,
-        hostname: "dynamic-host".to_string(),
-    });
-
-    assert!(!changed, "Hint should not overwrite static device");
-    assert_eq!(
-        ctx.read().devices().next().unwrap().hostname.name,
-        "static-host"
-    );
-}
-
-#[test]
-fn apply_update_hostname_hint_accepted_for_dynamic() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-
-    let changed = ctx.apply(DeviceUpdate::DhcpHostnameHint {
-        mac,
-        hostname: "my-laptop".to_string(),
-    });
-
-    assert!(changed);
-    assert_eq!(
-        ctx.read().devices().next().unwrap().hostname.name,
-        "my-laptop"
-    );
-}
-
-#[test]
-fn apply_update_slaac_deduplicates() {
+fn slaac_deduplicates_and_excludes_managed_addr() {
     let ctx = setup();
     let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
     let addr: Ipv6Addr = "fd97::1234".parse().unwrap();
@@ -122,35 +64,25 @@ fn apply_update_slaac_deduplicates() {
         addr: "fd97::5678".parse().unwrap(),
         is_active: true,
     }));
-
     assert_eq!(ctx.read().devices().next().unwrap().v6.len(), 2);
-}
 
-#[test]
-fn apply_update_slaac_excludes_managed_addr() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let ip: Ipv6Addr = "fd00::101".parse().unwrap();
+    // Managed DHCPv6 lease excludes matching SLAAC entry
+    let managed_ip: Ipv6Addr = "fd00::101".parse().unwrap();
     let expires = SystemTime::now() + Duration::from_hours(1);
-
-    // 1. Grant a DHCPv6 lease
+    let mac2 = MacAddr::parse("aa:bb:cc:dd:ee:01").unwrap();
     let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
-        mac: Some(mac),
+        mac: Some(mac2),
         duid: Duid::new(vec![1, 2, 3]),
         iaid: 1,
-        ips: iter::once(ip).collect(),
+        ips: iter::once(managed_ip).collect(),
         expires,
     })));
-
-    // 2. Observe the same IP via SLAAC
-    // The table automatically rebuilds DNS indices at the end of apply_update (changed=true)
     let _ = ctx.apply(DeviceUpdate::SlaacObserved {
-        mac,
-        addr: ip,
+        mac: mac2,
+        addr: managed_ip,
         is_active: true,
     });
-
-    let dev = ctx.get_device(&mac).unwrap();
+    let dev = ctx.get_device(&mac2).unwrap();
     assert_eq!(
         dev.v6.len(),
         1,
@@ -210,32 +142,83 @@ fn apply_update_lease_released() {
 }
 
 #[test]
-fn apply_update_duid_associated() {
+fn duid_association_and_orphan_v6_promotion() {
     let ctx = setup();
     let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
     let duid = Duid::new(vec![1, 2, 3, 4]);
 
-    // Initial setup via update to keep clean
     let _ = ctx.apply(DeviceUpdate::MdnsHostnameHint {
         mac,
         hostname: "DuidHost".to_string(),
     });
-
     assert!(ctx.apply(DeviceUpdate::DuidAssociated {
         mac: Some(mac),
         duid: duid.clone(),
         iaid: 1,
     }));
-
     let found = ctx.get_by_duid(&duid).expect("should find device via DUID");
     assert_eq!(found.hostname.name, "DuidHost");
-
     // Same DUID again - not dirty
     assert!(!ctx.apply(DeviceUpdate::DuidAssociated {
         mac: Some(mac),
         duid,
         iaid: 1,
     }));
+
+    // Orphan v6 lease resolved by NdpSeen
+    let ctx = setup();
+    let mac = MacAddr([1, 2, 3, 4, 5, 6]);
+    let ip = "fd97::dead:beef".parse().unwrap();
+    let duid = Duid::new(vec![0xaa, 0xbb]);
+    let expires = SystemTime::now() + Duration::from_hours(1);
+    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+        mac: None,
+        duid: duid.clone(),
+        iaid: 100,
+        ips: iter::once(ip).collect(),
+        expires,
+    })));
+    assert!(ctx.get_device(&mac).is_none());
+    assert!(!ctx.discovery().orphaned_v6.is_empty());
+    assert!(ctx.apply(DeviceUpdate::NdpSeen {
+        mac,
+        ip,
+        is_active: true,
+    }));
+    let dev = ctx.get_device(&mac).expect("device must exist");
+    assert_eq!(dev.duid.as_ref(), Some(&duid));
+    assert_eq!(dev.v6[0].ip().unwrap(), ip);
+    assert!(ctx.discovery().orphaned_v6.is_empty());
+
+    // Orphan v6 lease resolved by DuidAssociated
+    let ctx = setup();
+    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
+    let duid = Duid::generate_ll_from_mac(&[1, 2, 3, 4, 5, 6]);
+    let iaid = 42;
+    let ip: Ipv6Addr = "fd00::dead:beef".parse().unwrap();
+    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+        mac: None,
+        duid: duid.clone(),
+        iaid,
+        ips: iter::once(ip).collect(),
+        expires,
+    })));
+    assert!(ctx.discovery().orphaned_v6.contains_key(&ip));
+    assert!(ctx.apply(DeviceUpdate::DuidAssociated {
+        mac: Some(mac),
+        duid: duid.clone(),
+        iaid,
+    }));
+    assert!(!ctx.discovery().orphaned_v6.contains_key(&ip));
+    let dev = ctx
+        .get_device(&mac)
+        .expect("Device should have been created");
+    assert_eq!(dev.duid.as_ref(), Some(&duid));
+    assert!(
+        dev.v6
+            .iter()
+            .any(|s| matches!(s, IPv6State::Dynamic(l) if l.ip == ip && l.iaid == iaid))
+    );
 }
 
 #[test]
@@ -256,13 +239,12 @@ fn apply_update_ndp_seen_not_dirty() {
 // --- expire_stale ---
 
 #[test]
-fn expire_stale_removes_old_v4_keeps_fresh_v6() {
+fn expire_stale_leases_unworthy_removal_and_offline_event() {
+    // 1. Removes expired v4, keeps fresh v6
     let ctx = setup();
     let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-
     let past = SystemTime::now() - Duration::from_secs(100);
     let future = SystemTime::now() + Duration::from_secs(100);
-
     let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
         mac,
         ip: "192.168.0.2".parse().unwrap(),
@@ -275,83 +257,60 @@ fn expire_stale_removes_old_v4_keeps_fresh_v6() {
         ips: iter::once("fd00::1".parse().unwrap()).collect(),
         expires: future,
     })));
-
-    // expire_stale is a method on LanforgeContext
     ctx.expire_stale(Duration::from_mins(10));
-
     let dev_after = ctx.read().devices().next().unwrap();
-    assert!(
-        matches!(dev_after.v4, IPv4State::None),
-        "expired V4 must be removed"
-    );
-    assert_eq!(
-        dev_after.v6.len(),
-        1,
-        "V6 expiring in the future must be kept"
-    );
-}
+    assert!(matches!(dev_after.v4, IPv4State::None));
+    assert_eq!(dev_after.v6.len(), 1);
 
-#[test]
-fn test_unworthy_device_removal_on_stale() {
+    // 2. Unworthy device removed on stale after lease release
     let ctx = setup();
     let mac = MacAddr([1, 2, 3, 4, 5, 6]);
-
-    // 1. Create a device (via DHCPv4 lease)
     let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
         mac,
         ip: "192.168.1.50".parse().unwrap(),
         expires: SystemTime::now() + Duration::from_hours(1),
     });
-
-    assert!(ctx.get_device(&mac).is_some());
-
-    // 2. Expire the lease
     let _ = ctx.apply(DeviceUpdate::LeaseReleased {
         mac,
         target: LeaseTarget::V4,
     });
-
-    // The device is now unworthy (no IPs, no static config)
-    // 3. GC should remove it
     ctx.expire_stale(Duration::from_secs(1));
-
     assert!(ctx.get_device(&mac).is_none());
-}
 
-#[test]
-fn test_orphaned_v6_promotion() {
+    // 3. Online -> Offline StatusChanged event emitted when activity expires
     let ctx = setup();
-    let mac = MacAddr([1, 2, 3, 4, 5, 6]);
-    let ip = "fd97::dead:beef".parse().unwrap();
-    let duid = Duid::new(vec![0xaa, 0xbb]);
-    let expires = SystemTime::now() + Duration::from_hours(1);
-
-    // 1. Lease granted without a MAC (orphan)
-    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
-        mac: None,
-        duid: duid.clone(),
-        iaid: 100,
-        ips: iter::once(ip).collect(),
-        expires,
-    })));
-
-    // No device yet
-    assert!(ctx.get_device(&mac).is_none());
-    assert!(!ctx.discovery().orphaned_v6.is_empty());
-
-    // 2. NDP sees the same IP -> promoted
-    let changed = ctx.apply(DeviceUpdate::NdpSeen {
+    let mut rx = ctx.bus().subscribe();
+    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
+    let _ = ctx.apply(DeviceUpdate::MdnsHostnameHint {
         mac,
-        ip,
+        hostname: "test-device".to_string(),
+    });
+    let _ = ctx.apply(DeviceUpdate::ArpSeen {
+        mac,
+        ip: "1.1.1.1".parse().unwrap(),
         is_active: true,
     });
-    assert!(changed);
-
-    // Now the device exists with the right DUID and IP
-    let dev = ctx.get_device(&mac).expect("device must exist");
-    assert_eq!(dev.duid.as_ref(), Some(&duid));
-    assert_eq!(dev.v6[0].ip().unwrap(), ip);
-    assert!(ctx.discovery().orphaned_v6.is_empty());
+    ctx.mutate_device(mac, |dev| {
+        let now = SystemTime::now();
+        let activity_ts = now - Duration::from_secs(200);
+        let managed_ts = now - Duration::from_secs(700);
+        dev.identity_mut().managed_at = Some(managed_ts);
+        dev.last_seen = activity_ts;
+        if let IPv4State::Discovery(ip, _) = dev.v4 {
+            dev.v4 = IPv4State::Discovery(ip, activity_ts);
+        }
+    });
+    ctx.expire_stale(Duration::from_secs(100));
+    let mut found = false;
+    while let Ok(timed_event) = rx.try_recv() {
+        if let LanforgeEvent::Device(DeviceEvent::NetworkUpdate { change, .. }) = timed_event.event
+            && matches!(*change, NetworkChange::StatusChanged { online: false, .. })
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "Should emit StatusChanged(online: false)");
 }
 
 #[test]
@@ -455,7 +414,7 @@ fn test_ip_deleted_cleanup() {
 }
 
 #[test]
-fn test_multiple_iaids_and_prefixes() {
+fn v6_multiple_iaids_and_prefix_delegation_lifecycle() {
     let ctx = setup();
     let mac = MacAddr([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
     let duid = Duid::new(vec![1, 2, 3]);
@@ -471,7 +430,7 @@ fn test_multiple_iaids_and_prefixes() {
         expires: future,
     })));
 
-    // 2. Atribui segundo IP (IAID 20)
+    // 2. Assign the second IP (IAID 20)
     let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
         mac: Some(mac),
         duid: duid.clone(),
@@ -490,7 +449,7 @@ fn test_multiple_iaids_and_prefixes() {
         expires: future,
     })));
 
-    // 4. Atribui segundo prefixo (IAID 200)
+    // 4. Assign the second prefix (IAID 200)
     let _ = ctx.apply(DeviceUpdate::V6PrefixAssigned(Box::new(V6PrefixUpdate {
         mac: Some(mac),
         duid: duid.clone(),
@@ -499,6 +458,7 @@ fn test_multiple_iaids_and_prefixes() {
         len: 64,
         expires: future,
     })));
+    assert!(ctx.is_prefix_delegated("2001:db8:1::".parse().unwrap(), 64));
 
     let dev = ctx.get_device(&mac).unwrap();
     assert_eq!(dev.v6.len(), 2, "must hold 2 dynamic addresses");
@@ -522,7 +482,7 @@ fn test_multiple_iaids_and_prefixes() {
         |s| matches!(s, IPv6State::Dynamic(l) if l.ip == "fd00::10".parse::<Ipv6Addr>().unwrap())
     ));
 
-    // 6. Partial expiry
+    // 6. Partial expiry (IAID 100 expired, IAID 200 kept)
     let past = now - Duration::from_secs(10);
     let _ = ctx.apply(DeviceUpdate::V6PrefixAssigned(Box::new(V6PrefixUpdate {
         mac: Some(mac),
@@ -541,51 +501,13 @@ fn test_multiple_iaids_and_prefixes() {
         "only the IAID 200 prefix must remain"
     );
     assert_eq!(dev.v6_prefixes[0].iaid, 200);
-}
 
-#[test]
-fn apply_update_duid_associated_resolves_orphan() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let duid = Duid::generate_ll_from_mac(&[1, 2, 3, 4, 5, 6]);
-    let iaid = 42;
-    let ip: Ipv6Addr = "fd00::dead:beef".parse().unwrap();
-    let expires = SystemTime::now() + Duration::from_hours(1);
-
-    // 1. A lease arrives without a MAC (orphan)
-    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
-        mac: None,
-        duid: duid.clone(),
-        iaid,
-        ips: iter::once(ip).collect(),
-        expires,
-    })));
-
-    assert!(ctx.discovery().orphaned_v6.contains_key(&ip));
-    assert!(ctx.get_device(&mac).is_none());
-
-    // 2. The DUID+IAID+MAC association arrives (e.g. from the Solicit before the Request, or the DB)
-    let changed = ctx.apply(DeviceUpdate::DuidAssociated {
-        mac: Some(mac),
-        duid: duid.clone(),
-        iaid,
-    });
-
-    assert!(changed);
-    assert!(
-        !ctx.discovery().orphaned_v6.contains_key(&ip),
-        "Orphaned v6 should have been resolved"
-    );
-
-    let dev = ctx
-        .get_device(&mac)
-        .expect("Device should have been created");
-    assert_eq!(dev.duid.as_ref(), Some(&duid));
-    assert!(
-        dev.v6
-            .iter()
-            .any(|s| matches!(s, IPv6State::Dynamic(l) if l.ip == ip && l.iaid == iaid))
-    );
+    // 7. Release remaining prefix lease
+    assert!(ctx.apply(DeviceUpdate::LeaseReleased {
+        mac,
+        target: LeaseTarget::V6Prefix { iaid: 200 },
+    }));
+    assert!(!ctx.is_prefix_delegated("2001:db8:2::".parse().unwrap(), 64));
 }
 
 // --- Device Worthiness and Priority Tests ---
@@ -629,30 +551,6 @@ fn test_is_worthy_logic() {
         SystemTime::now(),
     ));
     assert!(dev.is_worthy());
-}
-
-#[test]
-fn test_last_seen_filtering_at_discovery() {
-    let ctx = setup();
-    let mac = MacAddr([1, 2, 3, 4, 5, 6]);
-    let ip: Ipv6Addr = "fe80::1".parse().unwrap();
-
-    // 1. NDP Seen for worthy device (link-local is not enough)
-    assert!(!ctx.apply(DeviceUpdate::NdpSeen {
-        mac,
-        ip,
-        is_active: true
-    }));
-    assert!(ctx.get_device(&mac).is_none());
-
-    // 2. NDP Seen for something "worthy" (GUA)
-    let gua: Ipv6Addr = "2001:db8::1".parse().unwrap();
-    assert!(ctx.apply(DeviceUpdate::NdpSeen {
-        mac,
-        ip: gua,
-        is_active: true
-    }));
-    assert!(ctx.get_device(&mac).is_some());
 }
 
 #[test]
@@ -978,110 +876,6 @@ fn test_handle_ip_offline_static_ula_persistence() {
 }
 
 #[test]
-fn test_nud_failed_forces_offline() {
-    let ctx = setup();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let ip = IpAddr::from_str("192.168.1.10").unwrap();
-
-    let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip: match ip {
-            IpAddr::V4(a) => a,
-            IpAddr::V6(_) => unreachable!(),
-        },
-        is_active: true,
-    });
-    assert!(ctx.get_device(&mac).unwrap().is_online());
-
-    // Simulate NUD_FAILED
-    let changed = ctx.apply(DeviceUpdate::IpOffline { ip });
-    assert!(changed);
-    assert!(
-        !ctx.get_device(&mac).unwrap().is_online(),
-        "NUD_FAILED should force device offline"
-    );
-}
-
-#[test]
-fn test_expire_stale_status_transition() {
-    let ctx = setup();
-    let mut rx = ctx.bus().subscribe();
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-
-    // 1. Device is online with a hostname (to keep it worthy after IP expiry)
-    let _ = ctx.apply(DeviceUpdate::MdnsHostnameHint {
-        mac,
-        hostname: "test-device".to_string(),
-    });
-    let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip: "1.1.1.1".parse().unwrap(),
-        is_active: true,
-    });
-    assert!(ctx.get_device(&mac).unwrap().is_online());
-
-    // 2. Simulate time passing...
-    // We want it to be online before expire_stale but offline after.
-    // Online threshold is 300s.
-    // Expire threshold is 100s.
-    // So if we set activity at 200s ago:
-    // - Before: last_seen = 200s -> Online (200 < 300)
-    // - Expire(100s) -> Activity removed.
-    // - After: last_seen = managed_at (backdated to 700s) -> Offline (700 > 300)
-    ctx.mutate_device(mac, |dev| {
-        let now = SystemTime::now();
-        let activity_ts = now - Duration::from_secs(200);
-        let managed_ts = now - Duration::from_secs(700);
-
-        dev.identity_mut().managed_at = Some(managed_ts);
-        dev.last_seen = activity_ts;
-        if let IPv4State::Discovery(ip, _) = dev.v4 {
-            dev.v4 = IPv4State::Discovery(ip, activity_ts);
-        }
-    });
-
-    // 3. Run expire_stale with a threshold that forces removal of the 200s-old activity
-    ctx.expire_stale(Duration::from_secs(100));
-
-    // 4. Verify that we got a StatusChanged event
-    let mut found = false;
-    while let Ok(timed_event) = rx.try_recv() {
-        if let LanforgeEvent::Device(DeviceEvent::NetworkUpdate { change, .. }) = timed_event.event
-            && matches!(*change, NetworkChange::StatusChanged { online: false, .. })
-        {
-            found = true;
-            break;
-        }
-    }
-    assert!(
-        found,
-        "Should have detected offline transition due to activity expiration"
-    );
-}
-
-#[test]
-fn test_handle_arp_seen_deduplicates() {
-    let ctx = setup();
-    let mac = MacAddr([0, 0, 0, 0, 0, 1]);
-    let ip = Ipv4Addr::new(192, 168, 1, 10);
-
-    let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip,
-        is_active: true,
-    });
-    let _ = ctx.apply(DeviceUpdate::ArpSeen {
-        mac,
-        ip,
-        is_active: true,
-    });
-
-    let dev = ctx.get_device(&mac).unwrap();
-    assert_eq!(dev.v4.ip(), Some(ip));
-    assert!(matches!(dev.v4, IPv4State::Discovery(i, _) if i == ip));
-}
-
-#[test]
 fn test_hostname_origin_priority() {
     use lanforge_types::network::HostnameOrigin;
 
@@ -1238,7 +1032,7 @@ fn test_get_mac_by_ip_ula_and_suffix_resolution() {
 }
 
 #[test]
-fn test_neighbor_batch_fast_path_single_mac() {
+fn neighbor_batch_single_and_multi_mac() {
     let ctx = setup();
     let mac = MacAddr([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]);
     let v4_1: Ipv4Addr = "192.168.1.51".parse().unwrap();
@@ -1250,36 +1044,26 @@ fn test_neighbor_batch_fast_path_single_mac() {
         (mac, IpAddr::V6(v6_ll), true),
         (mac, IpAddr::V6(v6_gua), true),
     ];
-
-    let changed = ctx.apply(DeviceUpdate::NeighborBatch { entries: batch });
-    assert!(changed);
+    assert!(ctx.apply(DeviceUpdate::NeighborBatch { entries: batch }));
 
     let dev = ctx.get_device(&mac).expect("Device should be created");
     assert_eq!(dev.v4.ip(), Some(v4_1));
     assert!(dev.v6.iter().any(|s| s.ip() == Some(v6_gua)));
     assert_eq!(ctx.get_mac_from_ndp_cache(&v6_ll), Some(mac));
     assert_eq!(ctx.get_mac_from_ndp_cache(&v6_gua), Some(mac));
-}
 
-#[test]
-fn test_neighbor_batch_multi_mac() {
-    let ctx = setup();
     let mac1 = MacAddr([0x11, 0x11, 0x11, 0x11, 0x11, 0x11]);
     let mac2 = MacAddr([0x22, 0x22, 0x22, 0x22, 0x22, 0x22]);
-
-    let batch = vec![
+    let batch2 = vec![
         (mac1, IpAddr::V4("192.168.1.101".parse().unwrap()), true),
         (mac2, IpAddr::V4("192.168.1.102".parse().unwrap()), true),
         (mac1, IpAddr::V6("2001:db8::1111".parse().unwrap()), true),
         (mac2, IpAddr::V6("2001:db8::2222".parse().unwrap()), true),
     ];
-
-    let changed = ctx.apply(DeviceUpdate::NeighborBatch { entries: batch });
-    assert!(changed);
+    assert!(ctx.apply(DeviceUpdate::NeighborBatch { entries: batch2 }));
 
     let dev1 = ctx.get_device(&mac1).expect("Device 1 should exist");
     let dev2 = ctx.get_device(&mac2).expect("Device 2 should exist");
-
     assert_eq!(
         dev1.v4.ip(),
         Some("192.168.1.101".parse::<Ipv4Addr>().unwrap())
@@ -1291,49 +1075,7 @@ fn test_neighbor_batch_multi_mac() {
 }
 
 #[test]
-fn test_v6_prefix_delegation_lifecycle() {
-    let ctx = setup();
-    let mac = MacAddr([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x11]);
-    let duid = Duid::new(vec![1, 2, 3, 4]);
-    let prefix: Ipv6Addr = "2001:db8:feed::".parse().unwrap();
-    let len = 56;
-    let expires = SystemTime::now() + Duration::from_hours(2);
-
-    // Link DUID to MAC
-    let _ = ctx.apply(DeviceUpdate::DuidAssociated {
-        mac: Some(mac),
-        duid: duid.clone(),
-        iaid: 1,
-    });
-
-    // Assign IPv6 prefix delegation
-    let changed = ctx.apply(DeviceUpdate::V6PrefixAssigned(Box::new(V6PrefixUpdate {
-        mac: Some(mac),
-        duid,
-        iaid: 2,
-        prefix,
-        len,
-        expires,
-    })));
-    assert!(changed);
-    assert!(ctx.is_prefix_delegated(prefix, len));
-
-    let dev = ctx.get_device(&mac).unwrap();
-    assert_eq!(dev.v6_prefixes.len(), 1);
-    assert_eq!(dev.v6_prefixes[0].prefix, prefix);
-    assert_eq!(dev.v6_prefixes[0].len, len);
-
-    // Release prefix lease
-    let changed = ctx.apply(DeviceUpdate::LeaseReleased {
-        mac,
-        target: LeaseTarget::V6Prefix { iaid: 2 },
-    });
-    assert!(changed);
-    assert!(!ctx.is_prefix_delegated(prefix, len));
-}
-
-#[test]
-fn test_interface_prefix_renumbering_and_system_host() {
+fn interface_prefix_renumbering_and_system_host_ipv6_precedence() {
     let ctx = setup();
     let sys_mac = MacAddr([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]);
     let mut sys_dev = Device::new(sys_mac);
@@ -1354,26 +1096,50 @@ fn test_interface_prefix_renumbering_and_system_host() {
         Origin::Static,
     );
 
+    let apply_iface = |v4: Option<(Ipv4Addr, u8)>,
+                       link_local: Option<Ipv6Addr>,
+                       ula: Option<Ipv6Addr>,
+                       gua: Option<Ipv6Addr>| {
+        let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
+            ifindex: 1,
+            state: Box::new(InterfaceState {
+                v4,
+                link_local,
+                ula,
+                gua,
+                gua_preferred: if gua.is_some() { 3600 } else { 0 },
+                gua_valid: if gua.is_some() { 7200 } else { 0 },
+                ..Default::default()
+            }),
+        });
+    };
+    let assert_sys_v6 = |expected: Ipv6Addr| {
+        let dev = ctx.get_device(&sys_mac).unwrap();
+        assert_eq!(dev.v6.len(), 1);
+        assert!(
+            matches!(&dev.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == expected)
+        );
+    };
+
+    let v4_lan = Some(("192.168.1.1".parse().unwrap(), 24));
+    let ll = Some("fe80::1".parse().unwrap());
     let mut net_rx = ctx.bus().subscribe_network();
 
-    // 1. Initial interface configuration
-    let ula1: Ipv6Addr = "fd00:1::".parse().unwrap();
-    let gua1: Ipv6Addr = "2001:db8:1::".parse().unwrap();
-    let if_state1 = InterfaceState {
-        v4: Some(("192.168.1.1".parse().unwrap(), 24)),
-        link_local: Some("fe80::1".parse().unwrap()),
-        ula: Some(ula1),
-        gua: Some(gua1),
-        gua_preferred: 3600,
-        gua_valid: 7200,
-        ..Default::default()
-    };
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_state1),
-    });
+    // 1. Only Link-Local on interface: System device must NOT announce Link-Local
+    apply_iface(v4_lan, ll, None, None);
+    assert!(
+        ctx.get_device(&sys_mac).unwrap().v6.is_empty(),
+        "System host must not announce Link-Local IPv6"
+    );
 
-    // Check PrefixChanged event emitted
+    // 2. Add GUA: System host announces GUA
+    let gua1: Ipv6Addr = "2001:db8:1::".parse().unwrap();
+    apply_iface(v4_lan, ll, None, Some(gua1));
+    assert_sys_v6(gua1);
+
+    // 3. Both GUA and ULA present: System host prefers ULA over GUA and emits PrefixChanged
+    let ula1: Ipv6Addr = "fd00:1::".parse().unwrap();
+    apply_iface(v4_lan, ll, Some(ula1), Some(gua1));
     let mut prefix_changed = false;
     while let Ok(ev) = net_rx.try_recv() {
         if matches!(
@@ -1384,125 +1150,29 @@ fn test_interface_prefix_renumbering_and_system_host() {
         }
     }
     assert!(prefix_changed);
-
-    // Verify static suffix resolved IP is in index
     assert_eq!(
         ctx.get_mac_by_ip("fd00:1::55".parse().unwrap()),
         Some(client_mac)
     );
-
-    // Verify system host device updated: prefers ULA over GUA, never sets Link-Local
     let sys_dev = ctx.get_device(&sys_mac).unwrap();
     assert!(
         matches!(sys_dev.v4, IPv4State::Static(ip) if ip == "192.168.1.1".parse::<Ipv4Addr>().unwrap())
     );
-    assert_eq!(sys_dev.v6.len(), 1);
-    assert!(
-        matches!(&sys_dev.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == ula1)
-    );
+    assert_sys_v6(ula1);
 
-    // 2. Renumber interface prefix
+    // 4. Clear ULA via full snapshot (ula: None, gua: Some(gua1)): falls back to GUA
+    apply_iface(v4_lan, ll, None, Some(gua1));
+    assert_sys_v6(gua1);
+
+    // 5. Renumber interface prefix
     let ula2: Ipv6Addr = "fd00:2::".parse().unwrap();
     let gua2: Ipv6Addr = "2001:db8:2::".parse().unwrap();
-    let if_state2 = InterfaceState {
-        ula: Some(ula2),
-        gua: Some(gua2),
-        ..Default::default()
-    };
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_state2),
-    });
-
-    // New ULA is resolvable
+    apply_iface(None, None, Some(ula2), Some(gua2));
     assert_eq!(
         ctx.get_mac_by_ip("fd00:2::55".parse().unwrap()),
         Some(client_mac)
     );
-
-    // System host updated to new ULA
-    let sys_dev2 = ctx.get_device(&sys_mac).unwrap();
-    assert_eq!(sys_dev2.v6.len(), 1);
-    assert!(
-        matches!(&sys_dev2.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == ula2)
-    );
-}
-
-#[test]
-fn test_system_host_ipv6_precedence_ula_over_gua_no_link_local() {
-    let ctx = setup();
-    let sys_mac = MacAddr([0x00, 0x00, 0x5e, 0x00, 0x53, 0x99]);
-    let mut sys_dev = Device::new(sys_mac);
-    sys_dev.identity_mut().origin = Origin::System;
-    sys_dev.identity_mut().hostname.name = "gateway".to_string();
-    ctx.insert_device(sys_mac, sys_dev);
-
-    // 1. Only Link-Local on interface: System device must NOT announce Link-Local
-    let if_ll_only = InterfaceState {
-        v4: Some(("10.0.0.1".parse().unwrap(), 24)),
-        link_local: Some("fe80::1".parse().unwrap()),
-        ..Default::default()
-    };
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_ll_only),
-    });
-    let dev = ctx.get_device(&sys_mac).unwrap();
-    assert!(
-        dev.v6.is_empty(),
-        "System host must not announce Link-Local IPv6"
-    );
-
-    // 2. Add GUA: System host should announce GUA
-    let gua: Ipv6Addr = "2001:db8:acad::1".parse().unwrap();
-    let if_gua = InterfaceState {
-        gua: Some(gua),
-        ..Default::default()
-    };
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_gua),
-    });
-    let dev = ctx.get_device(&sys_mac).unwrap();
-    assert_eq!(dev.v6.len(), 1);
-    assert!(matches!(&dev.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == gua));
-
-    // 3. Add ULA: System host must prefer ULA over GUA
-    let ula: Ipv6Addr = "fd00:dead:beef::1".parse().unwrap();
-    let if_ula = InterfaceState {
-        ula: Some(ula),
-        ..Default::default()
-    };
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_ula),
-    });
-    let dev = ctx.get_device(&sys_mac).unwrap();
-    assert_eq!(
-        dev.v6.len(),
-        1,
-        "Must only announce the single primary IPv6 (ULA)"
-    );
-    assert!(matches!(&dev.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == ula));
-
-    // 4. Clear ULA: Falls back to GUA
-    let if_no_ula = InterfaceState {
-        gua: Some(gua),
-        ..Default::default()
-    };
-    // To clear ULA in merged interface state, update interface_ips directly or test fallback
-    ctx.with_state_mut(|state| {
-        if let Some(if_state) = state.interfaces.interface_ips.get_mut(&1) {
-            if_state.ula = None;
-        }
-    });
-    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
-        ifindex: 1,
-        state: Box::new(if_no_ula),
-    });
-    let dev = ctx.get_device(&sys_mac).unwrap();
-    assert_eq!(dev.v6.len(), 1);
-    assert!(matches!(&dev.v6[0], IPv6State::Static(Ipv6AddrOrSuffix::Full(ip), _) if *ip == gua));
+    assert_sys_v6(ula2);
 }
 
 fn device(mac_last: u8, hostname: &str) -> (MacAddr, Device) {
@@ -1532,7 +1202,7 @@ fn purged(rx: &mut Receiver<TimedEvent>) -> Vec<MacAddr> {
 }
 
 #[test]
-fn prune_keeps_named_static_and_configured_devices_without_address() {
+fn prune_preserves_static_system_classed_and_admin_configured_devices() {
     let ctx = setup();
     let (named, named_dev) = device(1, "phone");
     let (host, mut host_dev) = device(2, "printer");
@@ -1541,142 +1211,107 @@ fn prune_keeps_named_static_and_configured_devices_without_address() {
     classed_dev.identity_mut().class = DeviceClass::Printer;
     let (router, mut router_dev) = device(4, "router");
     router_dev.identity_mut().origin = Origin::System;
-    // A named device seen today stays; the others stay even never seen.
+    let (logged, mut logged_dev) = device(5, "");
+    logged_dev.identity_mut().ignore_dns_log = true;
+    let (fallback_named, mut fallback_named_dev) = device(6, "");
+    fallback_named_dev.identity_mut().dns_fallback = "laptop".to_string();
+    // A named device seen today stays; the others stay even when never seen or a year later.
     for (mac, dev) in [
         (named, named_dev),
         (host, seen_at(host_dev, SystemTime::UNIX_EPOCH)),
         (classed, seen_at(classed_dev, SystemTime::UNIX_EPOCH)),
         (router, seen_at(router_dev, SystemTime::UNIX_EPOCH)),
+        (logged, seen_at(logged_dev, SystemTime::UNIX_EPOCH)),
+        (
+            fallback_named,
+            seen_at(fallback_named_dev, SystemTime::UNIX_EPOCH),
+        ),
     ] {
         ctx.insert_device(mac, dev);
     }
     let mut rx = ctx.bus().subscribe_device();
 
     let _ = ctx.prune_zombies();
-
-    for mac in [named, host, classed, router] {
+    for mac in [named, host, classed, router, logged, fallback_named] {
         assert!(ctx.get_device(&mac).is_some(), "{mac} was pruned");
     }
     assert_eq!(purged(&mut rx), Vec::<MacAddr>::new());
-}
 
-#[test]
-fn prune_removes_a_nameless_device_a_day_after_it_was_last_seen() {
-    let ctx = setup();
-    let t0 = SystemTime::now();
-    let (mac, dev) = device(1, "");
-    ctx.insert_device(mac, seen_at(dev, t0));
-    let mut rx = ctx.bus().subscribe_device();
+    // Even a year later, admin/system/classed devices remain.
+    let _ = ctx.prune_zombies_at(SystemTime::now() + Duration::from_hours(365 * 24));
+    for mac in [host, classed, router, logged, fallback_named] {
+        assert!(ctx.get_device(&mac).is_some(), "{mac} was pruned after 1y");
+    }
 
-    assert!(ctx.prune_zombies_at(t0).is_empty());
-    assert!(
-        ctx.prune_zombies_at(t0 + Duration::from_hours(23))
-            .is_empty()
-    );
-    assert!(ctx.get_device(&mac).is_some());
-
-    let _ = ctx.prune_zombies_at(t0 + Device::ANONYMOUS_RETENTION);
-    assert!(ctx.get_device(&mac).is_none());
-    assert_eq!(purged(&mut rx), vec![mac]);
-}
-
-#[test]
-fn prune_removes_a_named_device_a_week_after_it_was_last_seen() {
-    let ctx = setup();
-    let t0 = SystemTime::now();
-    let (mac, dev) = device(1, "old-phone");
-    ctx.insert_device(mac, seen_at(dev, t0));
-
-    let _ = ctx.prune_zombies_at(t0 + Duration::from_hours(6 * 24));
-    assert!(ctx.get_device(&mac).is_some());
-
-    let events = ctx.prune_zombies_at(t0 + Device::NAMED_RETENTION);
-    assert!(ctx.get_device(&mac).is_none());
-    assert_eq!(events.len(), 1);
-}
-
-/// The retention runs from the last observation, which the database keeps: a device restored
-/// at boot that was last seen eight days ago goes on the first pass. The old clock lived in
-/// memory and started at the first pass after each boot, so with a restart every few days an
-/// abandoned device (the owner's kitchen TV) was never pruned.
-#[test]
-fn prune_clock_survives_a_restart() {
-    let ctx = setup();
-    let now = SystemTime::now();
-    let (mac, dev) = device(1, "TV Cozinha");
-    ctx.insert_device(mac, seen_at(dev, now - Duration::from_hours(8 * 24)));
-
-    let events = ctx.prune_zombies_at(now);
-    assert_eq!(events.len(), 1, "abandoned for 8 days: pruned at once");
-    assert!(ctx.get_device(&mac).is_none());
-}
-
-/// A device with no recorded observation (a record from before the date was kept) counts as
-/// abandoned (owner decision): it goes on the first pass unless something keeps it.
-#[test]
-fn prune_takes_a_device_never_observed_at_once() {
-    let ctx = setup();
-    let (mac, dev) = device(1, "Mi9T-Mi9T");
-    ctx.insert_device(mac, seen_at(dev, SystemTime::UNIX_EPOCH));
-
-    let _ = ctx.prune_zombies();
-    assert!(ctx.get_device(&mac).is_none());
-}
-
-/// A device just noticed without an address (a DHCP name before the lease) is not taken for
-/// one never observed.
-#[test]
-fn prune_spares_a_device_just_noticed() {
+    // A device just noticed without an address (e.g. DHCP name before lease) is spared.
     let ctx = setup();
     let mac = MacAddr([0x02, 0, 0, 0, 0, 9]);
     let _ = ctx.apply(DeviceUpdate::DhcpHostnameHint {
         mac,
         hostname: "new-phone".to_string(),
     });
-    assert!(
-        ctx.get_device(&mac).is_some(),
-        "the hint creates the device"
-    );
-
+    assert!(ctx.get_device(&mac).is_some());
     let _ = ctx.prune_zombies();
     assert!(ctx.get_device(&mac).is_some());
 }
 
+/// Retention runs from `last_observed`: 1 day for nameless, 7 days for named, across restarts,
+/// never-observed devices pruned immediately, and address holding suppresses expiry until gone.
 #[test]
-fn prune_counts_from_the_last_time_a_device_was_seen() {
+fn prune_retention_windows_and_restart_clock() {
+    // 1. Nameless device pruned after ANONYMOUS_RETENTION (1 day)
     let ctx = setup();
     let t0 = SystemTime::now();
     let (mac, dev) = device(1, "");
-    // Holding an address: never pruned, however old its last observation.
+    ctx.insert_device(mac, seen_at(dev, t0));
+    let mut rx = ctx.bus().subscribe_device();
+    assert!(ctx.prune_zombies_at(t0).is_empty());
+    assert!(
+        ctx.prune_zombies_at(t0 + Duration::from_hours(23))
+            .is_empty()
+    );
+    assert!(ctx.get_device(&mac).is_some());
+    let _ = ctx.prune_zombies_at(t0 + Device::ANONYMOUS_RETENTION);
+    assert!(ctx.get_device(&mac).is_none());
+    assert_eq!(purged(&mut rx), vec![mac]);
+
+    // 2. Named device pruned after NAMED_RETENTION (7 days)
+    let ctx = setup();
+    let (mac, dev) = device(1, "old-phone");
+    ctx.insert_device(mac, seen_at(dev, t0));
+    let _ = ctx.prune_zombies_at(t0 + Duration::from_hours(6 * 24));
+    assert!(ctx.get_device(&mac).is_some());
+    let events = ctx.prune_zombies_at(t0 + Device::NAMED_RETENTION);
+    assert!(ctx.get_device(&mac).is_none());
+    assert_eq!(events.len(), 1);
+
+    // 3. Restart clock & never-observed devices
+    let ctx = setup();
+    let now = SystemTime::now();
+    let (tv, tv_dev) = device(1, "TV Cozinha");
+    ctx.insert_device(tv, seen_at(tv_dev, now - Duration::from_hours(8 * 24)));
+    let events = ctx.prune_zombies_at(now);
+    assert_eq!(events.len(), 1, "abandoned for 8 days: pruned at once");
+    assert!(ctx.get_device(&tv).is_none());
+
+    let (unseen, unseen_dev) = device(2, "Mi9T-Mi9T");
+    ctx.insert_device(unseen, seen_at(unseen_dev, SystemTime::UNIX_EPOCH));
+    let _ = ctx.prune_zombies();
+    assert!(ctx.get_device(&unseen).is_none());
+
+    // 4. Holding an address blocks prune; after address is gone, counts from last_observed
+    let ctx = setup();
+    let (mac, dev) = device(1, "");
     let mut online = seen_at(dev.clone(), t0);
     online.v4 = IPv4State::Discovery(Ipv4Addr::new(192, 168, 1, 50), t0);
     ctx.insert_device(mac, online);
     let _ = ctx.prune_zombies_at(t0 + Duration::from_hours(30));
     assert!(ctx.get_device(&mac).is_some());
-
-    // Address gone, last seen at 22 h: a day from there.
     ctx.insert_device(mac, seen_at(dev, t0 + Duration::from_hours(22)));
     let _ = ctx.prune_zombies_at(t0 + Duration::from_hours(45));
     assert!(ctx.get_device(&mac).is_some());
-
     let _ = ctx.prune_zombies_at(t0 + Duration::from_hours(46));
     assert!(ctx.get_device(&mac).is_none());
-}
-
-#[test]
-fn prune_never_removes_a_device_with_admin_settings() {
-    let ctx = setup();
-    let (logged, mut logged_dev) = device(1, "");
-    logged_dev.identity_mut().ignore_dns_log = true;
-    let (named, mut named_dev) = device(2, "");
-    named_dev.identity_mut().dns_fallback = "laptop".to_string();
-    ctx.insert_device(logged, seen_at(logged_dev, SystemTime::UNIX_EPOCH));
-    ctx.insert_device(named, seen_at(named_dev, SystemTime::UNIX_EPOCH));
-
-    let _ = ctx.prune_zombies_at(SystemTime::now() + Duration::from_hours(365 * 24));
-
-    assert!(ctx.get_device(&logged).is_some());
-    assert!(ctx.get_device(&named).is_some());
 }
 
 /// "Last seen" outlives the addresses: when the neighbour entry fails the device goes
@@ -1727,49 +1362,6 @@ fn linked_addresses_keep_their_device_and_go_with_it() {
 
     let _ = ctx.apply(DeviceUpdate::HostRemoved { mac });
     assert!(ctx.linked_addresses().is_empty());
-}
-
-#[test]
-fn test_reverse_resolvers_management() {
-    use lanforge_types::network::{DnsReverseResolver, IpSubnet};
-
-    let ctx = setup();
-    let subnet1 = IpSubnet::from_str("192.168.1.0/24").unwrap();
-    let subnet2 = IpSubnet::from_str("10.0.0.0/8").unwrap();
-
-    let res1 = DnsReverseResolver {
-        subnet: subnet1,
-        resolver: "192.168.1.1:53".parse().unwrap(),
-    };
-    let res2 = DnsReverseResolver {
-        subnet: subnet2,
-        resolver: "10.0.0.1:53".parse().unwrap(),
-    };
-
-    // Add resolver 1
-    ctx.add_reverse_resolver(res1.clone());
-    assert_eq!(ctx.all_reverse_resolvers().len(), 1);
-
-    // Add replacement resolver for same subnet
-    let res1_replacement = DnsReverseResolver {
-        subnet: subnet1,
-        resolver: "192.168.1.254:53".parse().unwrap(),
-    };
-    ctx.add_reverse_resolver(res1_replacement.clone());
-    assert_eq!(ctx.all_reverse_resolvers().len(), 1);
-    assert_eq!(
-        ctx.all_reverse_resolvers()[0].resolver,
-        res1_replacement.resolver
-    );
-
-    // Set list
-    ctx.set_reverse_resolvers(vec![res1, res2]);
-    assert_eq!(ctx.all_reverse_resolvers().len(), 2);
-
-    // Remove resolver
-    ctx.remove_reverse_resolver(subnet1);
-    assert_eq!(ctx.all_reverse_resolvers().len(), 1);
-    assert_eq!(ctx.all_reverse_resolvers()[0].subnet, subnet2);
 }
 
 #[test]

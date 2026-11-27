@@ -939,47 +939,45 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_apply_config_noop() {
+    #[tokio::test(start_paused = true)]
+    async fn apply_config_noop_isolation_and_hydrate_silence() {
+        // 1. Hydrate silence: subscription sees hydrated state without waking.
         let ctx = create_test_context();
-        let initial_pppoe = PppoeConfig::default();
+        let initial_pppoe = PppoeConfig {
+            username: "hydrated_user".into(),
+            ..Default::default()
+        };
         ctx.hydrate_config(ConfigPatch::new().with_pppoe(initial_pppoe.clone()));
+        let mut pppoe_sub = ctx.config_subscription::<PppoeConfig>();
+        assert_eq!(pppoe_sub.current().username, "hydrated_user");
+        tokio::select! {
+            _ = pppoe_sub.next() => panic!("Sub must not wake after hydration"),
+            () = sleep(Duration::from_millis(50)) => {}
+        }
 
-        let mut sub = ctx.config_subscription::<PppoeConfig>();
+        // 2. Noop apply produces zero changes and wakes neither subscription nor bus.
         let mut sys_rx = ctx.bus().subscribe_system();
-
-        // Applying identical config (defaults) must produce zero changes
         let report = ctx.apply_config(ConfigPatch::new().with_pppoe(initial_pppoe));
         assert!(report.changed.is_empty());
         assert_eq!(report.max_impact, ChangeImpact::None);
-
-        // Ensure neither the subscription nor the bus is woken
         tokio::select! {
-            _ = sub.next() => panic!("Subscription must not wake on noop"),
+            _ = pppoe_sub.next() => panic!("Subscription must not wake on noop"),
             event = sys_rx.recv() => panic!("No bus event expected on noop, got {event:?}"),
             () = sleep(Duration::from_millis(50)) => {}
         }
-    }
 
-    #[tokio::test]
-    async fn test_apply_config_isolation() {
-        let ctx = create_test_context();
-        let mut pppoe_sub = ctx.config_subscription::<PppoeConfig>();
+        // 3. Isolation: changing RA wakes RA sub with Hot impact and leaves others asleep.
         let mut ra_sub = ctx.config_subscription::<RaServerConfig>();
         let mut pools_sub = ctx.config_subscription::<Vec<Dhcpv4Pool>>();
         let mut options_sub = ctx.config_subscription::<Dhcpv4Options>();
-
-        // Change RA config only
         let ra_cfg = RaServerConfig {
             hop_limit: 128,
             ..Default::default()
         };
-
-        let report = ctx.apply_config(ConfigPatch::new().with_ra_server(ra_cfg.clone()));
+        let report = ctx.apply_config(ConfigPatch::new().with_ra_server(ra_cfg));
         assert_eq!(report.changed, DomainSet::RA_SERVER);
         assert_eq!(report.max_impact, ChangeImpact::Hot);
 
-        // RA subscription must wake with Hot impact
         let delta = timeout(Duration::from_millis(200), ra_sub.next())
             .await
             .expect("RA sub timed out")
@@ -987,7 +985,6 @@ mod tests {
         assert_eq!(delta.impact, ChangeImpact::Hot);
         assert_eq!(delta.new.hop_limit, 128);
 
-        // Unrelated subscriptions must NOT wake up
         tokio::select! {
             _ = pppoe_sub.next() => panic!("PPPoE subscription must not wake on RA change"),
             _ = pools_sub.next() => panic!("DHCP pools must not wake on RA change"),
@@ -996,8 +993,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_multi_section_patch_is_one_change_and_one_event() {
+    #[tokio::test(start_paused = true)]
+    async fn multi_section_patch_and_burst_coalescing() {
         let ctx = create_test_context();
         let mut sys_rx = ctx.bus().subscribe_system();
 
@@ -1032,55 +1029,24 @@ mod tests {
             }
         }
         assert_eq!(config_changed, vec![expected]);
-    }
 
-    #[tokio::test]
-    async fn test_apply_config_burst_coalescing() {
-        let ctx = create_test_context();
+        // Burst coalescing: two rapid updates yield the latest state with max impact.
         let mut sub = ctx.config_subscription::<PppoeConfig>();
-
-        // Apply two rapid changes
-        let cfg1 = PppoeConfig {
-            lcp_echo_interval_secs: 25, // Hot
+        ctx.apply_config(ConfigPatch::new().with_pppoe(PppoeConfig {
+            lcp_echo_interval_secs: 25,
             ..Default::default()
-        };
-        ctx.apply_config(ConfigPatch::new().with_pppoe(cfg1));
-
-        let cfg2 = PppoeConfig {
-            password: "new_secret".into(), // Reconnect
+        }));
+        ctx.apply_config(ConfigPatch::new().with_pppoe(PppoeConfig {
+            password: "new_secret".into(),
             ..Default::default()
-        };
-        ctx.apply_config(ConfigPatch::new().with_pppoe(cfg2));
+        }));
 
-        // Sub should receive the latest state with Reconnect impact
         let delta = timeout(Duration::from_millis(200), sub.next())
             .await
             .expect("timed out")
             .expect("closed");
         assert_eq!(delta.impact, ChangeImpact::Reconnect);
         assert_eq!(delta.new.password, "new_secret");
-    }
-
-    #[tokio::test]
-    async fn test_hydrate_config_silence() {
-        let ctx = create_test_context();
-
-        let pppoe_cfg = PppoeConfig {
-            username: "hydrated_user".into(),
-            ..Default::default()
-        };
-
-        ctx.hydrate_config(ConfigPatch::new().with_pppoe(pppoe_cfg));
-
-        // Subscription taken after hydrate sees hydrated state as current
-        let mut sub = ctx.config_subscription::<PppoeConfig>();
-        assert_eq!(sub.current().username, "hydrated_user");
-
-        // And no event is triggered
-        tokio::select! {
-            _ = sub.next() => panic!("Sub must not wake after hydration"),
-            () = sleep(Duration::from_millis(50)) => {}
-        }
     }
 
     #[test]

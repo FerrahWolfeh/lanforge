@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_filter_comes_from_rust_log_or_defaults_to_info() {
+    fn boot_and_saved_log_filter_precedence() {
         let (l, _) = levels(None);
         let s = l.status();
         assert_eq!(
@@ -200,10 +200,7 @@ mod tests {
         let (l, _) = levels(Some("debug"));
         let s = l.status();
         assert_eq!((s.active, s.source), (f("debug"), LogSource::Env));
-    }
 
-    #[test]
-    fn a_saved_filter_wins_over_rust_log_until_it_is_cleared() {
         let (l, applied) = levels(Some("warn"));
         l.restore(Some(f("debug")));
         assert_eq!(l.status().source, LogSource::Saved);
@@ -246,7 +243,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_replaced_temporary_filter_keeps_its_own_deadline() {
+    async fn temporary_filter_replace_and_save_override() {
         let (l, _) = levels(None);
         l.set_for(f("debug"), Duration::from_secs(60));
         l.set_for(f("debug-all"), Duration::from_secs(600));
@@ -255,11 +252,7 @@ mod tests {
         assert_eq!(l.status().active, f("debug-all"));
         sleep(Duration::from_secs(600)).await;
         assert_eq!(l.status().source, LogSource::Default);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn saving_ends_a_temporary_filter() {
-        let (l, _) = levels(None);
         l.set_for(f("trace"), Duration::from_secs(600));
         l.save(Some(f("debug")));
         let s = l.status();
