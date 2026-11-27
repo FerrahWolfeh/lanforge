@@ -321,11 +321,8 @@ TX:			256
         assert_eq!(parsed.max_tx, Some(256));
         assert_eq!(parsed.current_rx, Some(256));
         assert_eq!(parsed.current_tx, Some(256));
-    }
 
-    #[test]
-    fn test_parse_ethtool_g_output_large() {
-        let sample = r"
+        let large_sample = r"
 Ring parameters for eth0:
 Pre-set maximums:
 RX:			1024
@@ -334,11 +331,11 @@ Current hardware settings:
 RX:			512
 TX:			512
 ";
-        let parsed = parse_ethtool_g_output(sample).unwrap();
-        assert_eq!(parsed.max_rx, Some(1024));
-        assert_eq!(parsed.max_tx, Some(1024));
-        assert_eq!(parsed.current_rx, Some(512));
-        assert_eq!(parsed.current_tx, Some(512));
+        let parsed_large = parse_ethtool_g_output(large_sample).unwrap();
+        assert_eq!(parsed_large.max_rx, Some(1024));
+        assert_eq!(parsed_large.max_tx, Some(1024));
+        assert_eq!(parsed_large.current_rx, Some(512));
+        assert_eq!(parsed_large.current_tx, Some(512));
     }
 
     #[test]

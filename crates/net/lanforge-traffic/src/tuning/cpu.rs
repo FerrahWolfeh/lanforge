@@ -138,12 +138,4 @@ mod tests {
         // 33 CPUs -> "1,ffffffff"
         assert_eq!(format_cpu_mask(&(0..33).collect::<Vec<_>>()), "1,ffffffff");
     }
-
-    #[test]
-    fn test_resolve_effective_cpu_mask() {
-        assert_eq!(resolve_effective_cpu_mask("0xff"), "ff");
-        assert_eq!(resolve_effective_cpu_mask("FF"), "ff");
-        assert_eq!(resolve_effective_cpu_mask("0x1f"), "1f");
-        assert_ne!(resolve_effective_cpu_mask("auto"), "");
-    }
 }

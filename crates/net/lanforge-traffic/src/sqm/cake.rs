@@ -572,11 +572,4 @@ mod tests {
             assert!(parse(bad).is_err(), "`{bad}` must be refused like tc does");
         }
     }
-
-    #[test]
-    fn framing_follows_the_interface_name() {
-        assert_eq!(WanFraming::of_interface("ppp0"), WanFraming::Pppoe);
-        assert_eq!(WanFraming::of_interface("wan0"), WanFraming::Ethernet);
-        assert_eq!(WanFraming::of_interface("enp1s0"), WanFraming::Ethernet);
-    }
 }

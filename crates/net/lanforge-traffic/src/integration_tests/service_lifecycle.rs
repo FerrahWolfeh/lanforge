@@ -118,6 +118,27 @@ async fn test_traffic_service_inert_full_lifecycle() {
     assert_eq!(status.download_mbps, 300);
     assert_eq!(status.upload_mbps, 150);
 
+    // 2b. Change target interface to lan1 and notify via interfaces snapshot
+    ctx.set_target_interface_name("lan1".to_string());
+    ctx.set_interfaces_snapshot(InterfaceSnapshot {
+        links: vec![LinkInfo {
+            ifindex: 2,
+            name: "lan1".to_string(),
+            carrier: true,
+            addrs: vec![].into(),
+        }]
+        .into(),
+        generation: 2,
+    });
+    sleep(Duration::from_millis(100)).await;
+    assert!(
+        ctx.traffic_status()
+            .unwrap()
+            .tuned_interfaces
+            .contains(&"lan1".to_string())
+    );
+    while traffic_sub.try_recv().is_ok() {}
+
     // 3. Simulate PPPoE WAN Session Up
     let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
         PppoeSessionUp {
@@ -278,61 +299,6 @@ async fn test_traffic_inactive_when_all_disabled() {
         ctx.get_service_state(ServiceId::Traffic),
         ServiceState::Inactive
     );
-}
-
-#[tokio::test]
-async fn test_traffic_reacts_to_interface_ready() {
-    let (ctx, bus) = create_test_context();
-    let mut traffic_sub = bus.subscribe_traffic();
-
-    let cfg = TrafficConfig {
-        tuning: NicTuningConfig {
-            enabled: true,
-            cpu_mask: "0-3".into(),
-            ..Default::default()
-        },
-        sqm: SqmConfig {
-            enabled: false,
-            ..Default::default()
-        },
-    };
-
-    let mut service = TrafficService::inert(cfg);
-    let mut service_clone = service.clone();
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Traffic, ctx_clone.clone());
-    let serve_handle = tokio::spawn(async move { service_clone.serve(&ctx_clone, &h).await });
-    sleep(Duration::from_millis(50)).await;
-
-    // Drain initial startup event
-    let _ = timeout(Duration::from_millis(500), traffic_sub.recv())
-        .await
-        .unwrap()
-        .unwrap();
-
-    // Change target interface to lan1 and notify via interfaces snapshot
-    ctx.set_target_interface_name("lan1".to_string());
-    ctx.set_interfaces_snapshot(InterfaceSnapshot {
-        links: vec![LinkInfo {
-            ifindex: 2,
-            name: "lan1".to_string(),
-            carrier: true,
-            addrs: vec![].into(),
-        }]
-        .into(),
-        generation: 2,
-    });
-
-    // Allow event to process
-    sleep(Duration::from_millis(100)).await;
-
-    let status = ctx.traffic_status().unwrap();
-    assert!(status.tuned_interfaces.contains(&"lan1".to_string()));
-
-    // Cleanup
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = serve_handle.await;
-    service.cleanup(&ctx).await.expect("Cleanup must succeed");
 }
 
 /// A running traffic service whose SQM waits for the WAN is idle, not dormant: it stays `Online`
