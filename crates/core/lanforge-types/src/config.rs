@@ -718,10 +718,7 @@ mod tests {
         assert_eq!(TftpOptions::classify(&tftp, &tftp), ChangeImpact::None);
         let mut tftp_hot = tftp.clone();
         tftp_hot.timeout = 10;
-        assert_eq!(
-            TftpOptions::classify(&tftp, &tftp_hot),
-            ChangeImpact::Hot
-        );
+        assert_eq!(TftpOptions::classify(&tftp, &tftp_hot), ChangeImpact::Hot);
         let mut tftp_rebind = tftp.clone();
         tftp_rebind.listen_addr = "127.0.0.1:69".into();
         assert_eq!(

@@ -672,7 +672,10 @@ mod tests {
             0x00, 0x0a, // Len: 10
             0x03, 0x06, 10, 0, 0, 1, // IP
         ];
-        assert_eq!(parse_peer_ip(&req_packet, 10), Some(Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(
+            parse_peer_ip(&req_packet, 10),
+            Some(Ipv4Addr::new(10, 0, 0, 1))
+        );
 
         let ip = Ipv4Addr::new(192, 168, 1, 10);
         let dns1 = Ipv4Addr::new(1, 1, 1, 1);
