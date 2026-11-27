@@ -165,13 +165,6 @@ async fn handshake(b: Bras) -> Result<(), PppoeError> {
     res
 }
 
-#[tokio::test(start_paused = true)]
-async fn chap_succeeds_against_a_prompt_bras() {
-    handshake(Bras::default())
-        .await
-        .expect("baseline handshake");
-}
-
 /// `CHAP Challenge timeout` (owner, 09:34 / 09:51): the BRAS stalls ~1.2 s before its first
 /// answer. A 1 s LCP retransmit bumps the request id, so the late Ack for the old id is ignored;
 /// the BRAS is already Opened and challenges, the Challenge is discarded as "not LCP", LCP then

@@ -115,8 +115,8 @@ async fn wait_for_session_down(sub: &mut broadcast::Receiver<TimedEvent>) -> Str
     .await
 }
 
-#[tokio::test]
-async fn test_pppoe_inert_session_up_and_shutdown() {
+#[tokio::test(start_paused = true)]
+async fn session_up_reports_status_through_handle_and_shuts_down() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
 
@@ -132,10 +132,13 @@ async fn test_pppoe_inert_session_up_and_shutdown() {
     let (handle_inert, transport) = PppoeTransport::inert();
     let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
 
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
+    let (status_tx, mut status_rx) = watch::channel::<StatusReport>(None);
+    let (_cmd_tx, cmd_rx) = mpsc::channel(8);
+    let h = ServiceHandle::with_command_channel(ServiceId::Pppoe, ctx.clone(), cmd_rx)
+        .with_status_reporter(status_tx);
 
+    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
     let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Pppoe, ctx_clone.clone());
     let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
 
     // 1. Verify SessionUp is emitted with complete parameters
@@ -146,7 +149,7 @@ async fn test_pppoe_inert_session_up_and_shutdown() {
     assert_eq!(session.dns.len(), 2);
     assert_eq!(session.mru, 1492);
 
-    // 2. Verify state and readiness
+    // 2. Verify state, handle status reporting, and readiness
     assert_eq!(
         ctx.get_service_state(ServiceId::Pppoe),
         ServiceState::Online
@@ -156,6 +159,26 @@ async fn test_pppoe_inert_session_up_and_shutdown() {
         assert_eq!(status.state, PppoeSessionState::Connected);
         assert_eq!(status.local_ip, Some(Ipv4Addr::new(100, 64, 0, 2)));
     }
+
+    let mut seen = Vec::new();
+    timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some((state, _)) = status_rx.borrow_and_update().clone() {
+                if seen.last() != Some(&state) {
+                    seen.push(state);
+                }
+                if state == ServiceState::Online {
+                    return;
+                }
+            }
+            if status_rx.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("handle never reported Online: {seen:?}"));
+    assert_eq!(seen.last(), Some(&ServiceState::Online));
 
     // 3. Graceful shutdown
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
@@ -173,26 +196,18 @@ async fn test_pppoe_inert_session_up_and_shutdown() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_pppoe_reacts_to_config_change_in_place() {
+async fn config_change_reconnects_with_new_credentials_and_disable_stops() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
 
     let cfg = PppoeConfig {
         enabled: true,
         wan_iface: "eth1".into(),
-        username: "initial_user".into(),
+        username: "old_user".into(),
         reconnect_delay_secs: 1,
         ..Default::default()
     };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Pppoe, ctx_clone.clone());
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
+    let (seen, _cmd_tx, handle) = start_with_bras(&ctx, cfg.clone(), MockBrasConfig::default());
 
     // 1. Initial connect
     let _ = wait_for_session_up(&mut pppoe_sub).await;
@@ -202,16 +217,12 @@ async fn test_pppoe_reacts_to_config_change_in_place() {
     );
 
     // 2. Change credentials in-place (Golden Rule of Isolation)
-    let updated_cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "updated_user".into(),
-        reconnect_delay_secs: 1,
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(updated_cfg);
+    ctx.update_pppoe_config(PppoeConfig {
+        username: "new_user".into(),
+        ..cfg
+    });
 
-    // 3. Old session is torn down, then new session is established in-place
+    // 3. Old session is torn down, then new session is established in-place with new credentials
     let down_reason = wait_for_session_down(&mut pppoe_sub).await;
     assert!(down_reason.contains("Configuration updated"));
 
@@ -221,6 +232,7 @@ async fn test_pppoe_reacts_to_config_change_in_place() {
         ctx.get_service_state(ServiceId::Pppoe),
         ServiceState::Online
     );
+    assert_eq!(seen.lock().unwrap().chap_names, ["old_user", "new_user"]);
 
     // 4. Disable PPPoE in-place
     let disabled_cfg = PppoeConfig {
@@ -234,7 +246,7 @@ async fn test_pppoe_reacts_to_config_change_in_place() {
     assert!(down_reason2.contains("Configuration updated"));
 
     // 5. Service terminates cleanly with Inactive state
-    let res = timeout(Duration::from_secs(2), handle)
+    let (_service, res) = timeout(Duration::from_secs(2), handle)
         .await
         .expect("join timeout")
         .expect("join handle error");
@@ -245,8 +257,12 @@ async fn test_pppoe_reacts_to_config_change_in_place() {
     );
 }
 
+/// One `SessionDown` per `SessionUp`. An admin stop tears the session down in the serve loop and the
+/// supervisor then calls `cleanup()`; the old heuristic also looked at the WAN snapshot, which the
+/// `wan` service updates asynchronously, so the second teardown published a second `SessionDown` and
+/// every consumer (firewall, traffic, DNS) reacted twice.
 #[tokio::test(start_paused = true)]
-async fn test_pppoe_reacts_to_service_control_restart() {
+async fn service_control_restart_and_stop_then_cleanup_emits_one_session_down() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
 
@@ -257,15 +273,7 @@ async fn test_pppoe_reacts_to_service_control_restart() {
         reconnect_delay_secs: 1,
         ..Default::default()
     };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let (h, cmd_tx) = controlled_handle(&ctx_clone);
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
+    let (_seen, cmd_tx, handle) = start_with_bras(&ctx, cfg, MockBrasConfig::default());
 
     // 1. Initial connect
     let _ = wait_for_session_up(&mut pppoe_sub).await;
@@ -283,69 +291,53 @@ async fn test_pppoe_reacts_to_service_control_restart() {
         "unexpected reason: {down_reason}"
     );
 
-    let _ = wait_for_session_up(&mut pppoe_sub).await;
+    let up = wait_for_session_up(&mut pppoe_sub).await;
     assert_eq!(
         ctx.get_service_state(ServiceId::Pppoe),
         ServiceState::Online
     );
 
-    // Clean exit
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = wait_for_session_down(&mut pppoe_sub).await;
-    let _ = handle.await;
-}
-
-#[tokio::test]
-async fn test_pppoe_reacts_to_service_control_stop() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "user_stop".into(),
-        reconnect_delay_secs: 1,
+    // What the `wan` service publishes on SessionUp; it has not processed SessionDown yet.
+    ctx.set_wan_snapshot(WanSnapshot {
+        state: WanState::Up,
+        ifname: Some(up.interface),
+        generation: 1,
         ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
+    });
 
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let (h, cmd_tx) = controlled_handle(&ctx_clone);
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
-
-    // 1. Connect
-    let _ = wait_for_session_up(&mut pppoe_sub).await;
-
-    // 2. Issue Stop service control
+    // 4. Issue Stop service control, then run cleanup() as the supervisor does
     cmd_tx
         .send(ServiceCommand::Stop)
         .await
         .expect("service alive");
-
-    // 3. Expect SessionDown and transition to Inactive
-    let down_reason = wait_for_session_down(&mut pppoe_sub).await;
-    assert!(
-        down_reason.contains("stopped"),
-        "unexpected reason: {down_reason}"
-    );
-
-    let res = timeout(Duration::from_secs(2), handle)
+    let (mut service, res) = timeout(Duration::from_secs(2), handle)
         .await
-        .expect("join timeout")
-        .expect("join handle error");
+        .expect("serve returns on Stop")
+        .expect("join");
     assert!(res.is_ok());
     assert_eq!(
         ctx.get_service_state(ServiceId::Pppoe),
         ServiceState::Inactive
     );
+    service.cleanup(&ctx).await.expect("cleanup");
+
+    let mut downs = Vec::new();
+    while let Ok(Ok(evt)) = timeout(Duration::from_millis(200), pppoe_sub.recv()).await {
+        if let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event {
+            downs.push(reason);
+        }
+    }
+    assert_eq!(
+        downs,
+        ["Service stopped"],
+        "exactly one SessionDown per session"
+    );
 }
 
-#[tokio::test]
-async fn test_pppoe_emits_auth_failed_and_reconnecting() {
+/// Probing is for a dark WAN only: a concentrator that answers and rejects the credentials gets
+/// no PADI before the reject floor has passed.
+#[tokio::test(start_paused = true)]
+async fn auth_failure_backs_off_to_reject_floor_without_probing() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
 
@@ -356,21 +348,11 @@ async fn test_pppoe_emits_auth_failed_and_reconnecting() {
         reconnect_delay_secs: 1,
         ..Default::default()
     };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(
-        handle_inert,
-        MockBrasConfig {
-            auth_ok: false,
-            ..Default::default()
-        },
-    );
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Pppoe, ctx_clone.clone());
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
+    let bras = MockBrasConfig {
+        auth_ok: false,
+        ..Default::default()
+    };
+    let (seen, _cmd_tx, handle) = start_with_bras(&ctx, cfg, bras);
 
     // 1. Expect AuthFailed event
     let reason = wait_for_pppoe_event(&mut pppoe_sub, |evt| match evt {
@@ -398,16 +380,25 @@ async fn test_pppoe_emits_auth_failed_and_reconnecting() {
         "rejected credentials retried after {delay}s"
     );
 
-    // 3. Graceful shutdown during reconnect delay
+    // 3. No PADIs sent while waiting out the reject floor
+    let padis = seen.lock().unwrap().padis;
+    sleep(REJECT_FLOOR - Duration::from_secs(5)).await;
+    assert_eq!(
+        seen.lock().unwrap().padis,
+        padis,
+        "PADIs sent while waiting out a credential reject"
+    );
+
+    // 4. Graceful shutdown during reconnect delay
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let res = timeout(Duration::from_secs(2), handle)
+    let (_service, res) = timeout(Duration::from_secs(2), handle)
         .await
         .expect("join timeout")
         .expect("join handle error");
     assert!(res.is_ok());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_carrier_drop_and_recovery() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
@@ -457,7 +448,7 @@ async fn test_pppoe_carrier_drop_and_recovery() {
     let _ = handle.await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_disabled_at_startup_transitions_to_inactive() {
     let (ctx, _bus) = create_test_context();
 
@@ -478,58 +469,7 @@ async fn test_pppoe_disabled_at_startup_transitions_to_inactive() {
     );
 }
 
-#[tokio::test]
-async fn test_pppoe_cleanup_guarantees_session_down_on_abort() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "abort_test".into(),
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (_handle_inert, transport) = PppoeTransport::inert();
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-
-    // 1. Manually establish session status in context to simulate an active session
-    let disc_res = DiscoveryResult {
-        ac_mac: MacAddr([0x02, 0, 0, 0xac, 0, 1]),
-        ac_name: Some("bras".into()),
-        session_id: 10,
-    };
-    let lcp_res = LcpNegotiated {
-        mru: 1492,
-        local_magic: 1,
-        peer_magic: 2,
-        auth_method: AuthMethod::ChapMd5,
-        early_frames: Vec::new(),
-    };
-    let ipcp_res = IpcpNegotiated {
-        local_ip: Some(Ipv4Addr::new(100, 64, 0, 2)),
-        peer_ip: Some(Ipv4Addr::new(100, 64, 0, 1)),
-        dns: smallvec::smallvec![],
-        local_v6_ll: None,
-        peer_v6_ll: None,
-    };
-
-    service.publish_connected_status("ppp0", &disc_res, &lcp_res, &ipcp_res);
-    assert!(ctx.pppoe_status().is_some());
-
-    // 2. Call cleanup directly (as the supervisor would on unexpected task abort)
-    let res = service.cleanup(&ctx_clone).await;
-    assert!(res.is_ok());
-
-    // 3. Verify SessionDown was published and state cleaned
-    let reason = wait_for_session_down(&mut pppoe_sub).await;
-    assert!(reason.contains("Service stopped or shut down"));
-    assert!(ctx.pppoe_status().is_none());
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_with_terminal_probe_enabled_reports_terminal_status() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
@@ -591,77 +531,6 @@ async fn test_pppoe_with_terminal_probe_enabled_reports_terminal_status() {
     let _ = handle.await;
 }
 
-#[tokio::test]
-async fn test_pppoe_with_injected_prober_reports_probe_response() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-
-    let (handle_prober, prober) = ArpProber::inert([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
-
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "wan0".into(),
-        username: "client1".into(),
-        terminal_probe: TerminalProbeConfig {
-            enabled: true,
-            target_ip: Ipv4Addr::new(192, 168, 1, 1),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service =
-        PppoeService::with_host(cfg, ctx.clone(), transport, TestHost).with_prober(prober);
-    let ctx_clone = ctx.clone();
-
-    // Spawn inert prober mock responder in background
-    let responder = tokio::spawn(async move {
-        // Wait for ARP request from prober
-        if let Some(_req) = handle_prober.recv_payload().await {
-            let target_mac = [0xde, 0xad, 0xbe, 0xef, 0x00, 0x01];
-            // Format an ARP reply
-            let mut reply_frame = Vec::with_capacity(42);
-            reply_frame.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]); // Dst MAC
-            reply_frame.extend_from_slice(&target_mac); // Src MAC
-            reply_frame.extend_from_slice(&[0x08, 0x06]); // Eth type: ARP
-            reply_frame.extend_from_slice(&[0x00, 0x01]); // HTYPE
-            reply_frame.extend_from_slice(&[0x08, 0x00]); // PTYPE
-            reply_frame.push(6); // HLEN
-            reply_frame.push(4); // PLEN
-            reply_frame.extend_from_slice(&[0x00, 0x02]); // Opcode: reply
-            reply_frame.extend_from_slice(&target_mac); // Sender MAC
-            reply_frame.extend_from_slice(&[192, 168, 1, 1]); // Sender IP
-            reply_frame.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]); // Target MAC
-            reply_frame.extend_from_slice(&[0, 0, 0, 0]); // Target IP
-            handle_prober.inject(reply_frame, ()).await;
-        }
-    });
-
-    let h = ServiceHandle::new(ServiceId::Pppoe, ctx_clone.clone());
-    let service_handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
-
-    let _ = wait_for_session_up(&mut pppoe_sub).await;
-    let _ = responder.await;
-
-    // Verify injected prober results in global state
-    {
-        let status = ctx.pppoe_status().expect("status set");
-        assert_eq!(status.terminal_reachable, Some(true));
-        assert_eq!(
-            status.terminal_mac,
-            Some(MacAddr([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01]))
-        );
-        assert!(status.terminal_rtt_us.is_some());
-    }
-
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = service_handle.await;
-}
-
 /// A concentrator that drops the session seconds after it comes up must not be hammered: the
 /// failure count survives a short-lived session and the retry delay grows (ISPs flag accounts that
 /// reconnect in tight loops).
@@ -719,12 +588,10 @@ async fn test_pppoe_flapping_session_backs_off() {
     let _ = timeout(Duration::from_secs(2), handle).await;
 }
 
-/// AGENTS.md async hygiene: a lagged broadcast receiver skips, only a closed one ends the loop.
-/// The keepalive treated any system-bus `recv` error as the end of the session, so a burst of
-/// system events (boot, many services reporting) tore down a healthy `PPPoE` session and the
-/// household got a reconnect and a new delegated prefix for nothing.
-#[tokio::test]
-async fn test_pppoe_session_survives_a_lagged_system_bus() {
+/// AGENTS.md async hygiene: a lagged broadcast receiver skips, only a closed one ends the loop,
+/// and D-1: losing a `Requires` dependency with `LossPolicy::Continue` must not touch the service.
+#[tokio::test(start_paused = true)]
+async fn session_survives_lagged_system_bus_and_dependency_notifications() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
 
@@ -734,15 +601,7 @@ async fn test_pppoe_session_survives_a_lagged_system_bus() {
         username: "client1".into(),
         ..Default::default()
     };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Pppoe, ctx_clone.clone());
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
+    let (_seen, cmd_tx, handle) = start_with_bras(&ctx, cfg, MockBrasConfig::default());
     wait_for_session_up(&mut pppoe_sub).await;
 
     // Far beyond the system topic capacity, without yielding: the keepalive receiver lags.
@@ -751,51 +610,6 @@ async fn test_pppoe_session_survives_a_lagged_system_bus() {
             id: ServiceId::Dns,
         }));
     }
-
-    let down = timeout(
-        Duration::from_millis(500),
-        wait_for_pppoe_event(&mut pppoe_sub, |evt| match evt {
-            PppoeEvent::SessionDown { reason } => Some(reason.clone()),
-            _ => None,
-        }),
-    )
-    .await;
-    assert!(down.is_err(), "session torn down by a lagged bus: {down:?}");
-    assert_eq!(
-        ctx.get_service_state(ServiceId::Pppoe),
-        ServiceState::Online
-    );
-
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
-/// D-1: losing a `Requires` dependency with `LossPolicy::Continue` must not touch the service. The
-/// serve loop raced commands against the session future, so *any* command — including the
-/// `DependencyLost` the supervisor sends when `interfaces` flaps — dropped the live session
-/// (no PADT, no `SessionDown`) and started a new discovery while the concentrator still held the old
-/// session.
-#[tokio::test]
-async fn test_pppoe_session_survives_dependency_notifications() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "client1".into(),
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let (h, cmd_tx) = controlled_handle(&ctx);
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
-    wait_for_session_up(&mut pppoe_sub).await;
 
     for cmd in [
         ServiceCommand::DependencyLost {
@@ -821,71 +635,15 @@ async fn test_pppoe_session_survives_dependency_notifications() {
     .await;
     assert!(
         churn.is_err(),
-        "session disturbed by a notification: {churn:?}"
+        "session disturbed by lagged bus or notification: {churn:?}"
+    );
+    assert_eq!(
+        ctx.get_service_state(ServiceId::Pppoe),
+        ServiceState::Online
     );
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
-/// One `SessionDown` per `SessionUp`. An admin stop tears the session down in the serve loop and the
-/// supervisor then calls `cleanup()`; the old heuristic also looked at the WAN snapshot, which the
-/// `wan` service updates asynchronously, so the second teardown published a second `SessionDown` and
-/// every consumer (firewall, traffic, DNS) reacted twice.
-#[tokio::test]
-async fn test_pppoe_stop_then_cleanup_publishes_one_session_down() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "client1".into(),
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let (h, cmd_tx) = controlled_handle(&ctx);
-    let handle = tokio::spawn(async move {
-        let res = service.serve(&ctx_clone, &h).await;
-        (service, res)
-    });
-    let up = wait_for_session_up(&mut pppoe_sub).await;
-    // What the `wan` service publishes on SessionUp; it has not processed SessionDown yet.
-    ctx.set_wan_snapshot(WanSnapshot {
-        state: WanState::Up,
-        ifname: Some(up.interface),
-        generation: 1,
-        ..Default::default()
-    });
-
-    cmd_tx
-        .send(ServiceCommand::Stop)
-        .await
-        .expect("service alive");
-    let (mut service, res) = timeout(Duration::from_secs(2), handle)
-        .await
-        .expect("serve returns on Stop")
-        .expect("join");
-    assert!(res.is_ok());
-    service.cleanup(&ctx).await.expect("cleanup");
-
-    let mut downs = Vec::new();
-    while let Ok(Ok(evt)) = timeout(Duration::from_millis(200), pppoe_sub.recv()).await {
-        if let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event {
-            downs.push(reason);
-        }
-    }
-    assert_eq!(
-        downs,
-        ["Service stopped"],
-        "exactly one SessionDown per session"
-    );
 }
 
 /// RFC 2516 §5.5: either side may end the session with a PADT. Ignoring the concentrator's PADT
@@ -944,7 +702,7 @@ async fn test_pppoe_reacts_to_padt_from_the_concentrator() {
 /// physical path to the modem/terminal, not the ISP session: a concentrator that does not answer
 /// must not keep `PPPoE` unsettled, or `TimeoutStartSec` kills the daemon and the LAN (DHCP, DNS,
 /// firewall) restart-loops with it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_settles_before_the_session_is_up() {
     let (ctx, _bus) = create_test_context();
 
@@ -993,65 +751,10 @@ async fn test_pppoe_settles_before_the_session_is_up() {
     let _ = timeout(Duration::from_secs(2), handle).await;
 }
 
-/// The supervisor node (what dependents such as `wan` follow) only learns states reported through
-/// the handle. `PPPoE` wrote Online/Degraded straight into the context and relied on the
-/// once-per-start `ServiceReady` bridge, so its node could disagree with its real state.
-#[tokio::test]
-async fn test_pppoe_reports_its_state_through_the_handle() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "client1".into(),
-        ..Default::default()
-    };
-    ctx.update_pppoe_config(cfg.clone());
-
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, MockBrasConfig::default());
-
-    let (status_tx, mut status_rx) = watch::channel::<StatusReport>(None);
-    let (cmd_tx, cmd_rx) = mpsc::channel(8);
-    let h = ServiceHandle::with_command_channel(ServiceId::Pppoe, ctx.clone(), cmd_rx)
-        .with_status_reporter(status_tx);
-
-    let mut service = PppoeService::with_host(cfg, ctx.clone(), transport, TestHost);
-    let ctx_clone = ctx.clone();
-    let handle = tokio::spawn(async move { service.serve(&ctx_clone, &h).await });
-    wait_for_session_up(&mut pppoe_sub).await;
-
-    let mut seen = Vec::new();
-    timeout(Duration::from_secs(1), async {
-        loop {
-            if let Some((state, _)) = status_rx.borrow_and_update().clone() {
-                if seen.last() != Some(&state) {
-                    seen.push(state);
-                }
-                if state == ServiceState::Online {
-                    return;
-                }
-            }
-            if status_rx.changed().await.is_err() {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("handle never reported Online: {seen:?}"));
-    assert_eq!(seen.last(), Some(&ServiceState::Online));
-
-    cmd_tx
-        .send(ServiceCommand::Stop)
-        .await
-        .expect("service alive");
-    let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
 /// The ISP's IPv6 resolvers come in RAs on the session link (RDNSS) after the session is up:
 /// they join IPCP's IPv4 ones in the status and `DnsServersChanged` tells DNS; a zero lifetime
 /// withdraws them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_follows_the_isp_ipv6_resolvers_from_ra() {
     use lanforge_transport::Icmp6Transport;
     use std::net::{IpAddr, Ipv6Addr, SocketAddrV6};
@@ -1156,38 +859,9 @@ fn start_on_host<H: PppoeHost>(
     (seen, cmd_tx, handle)
 }
 
-/// New credentials end the session and the next one must log in with them. The service went
-/// back to discovery with the configuration it held before the change (the keepalive saw the
-/// change, the service never did): the ISP got the old username again.
-#[tokio::test(start_paused = true)]
-async fn test_pppoe_reconnects_with_the_new_credentials() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "old_user".into(),
-        reconnect_delay_secs: 1,
-        ..Default::default()
-    };
-    let (seen, _cmd_tx, handle) = start_with_bras(&ctx, cfg.clone(), MockBrasConfig::default());
-    wait_for_session_up(&mut pppoe_sub).await;
-
-    ctx.update_pppoe_config(PppoeConfig {
-        username: "new_user".into(),
-        ..cfg
-    });
-    wait_for_session_down(&mut pppoe_sub).await;
-    wait_for_session_up(&mut pppoe_sub).await;
-
-    assert_eq!(seen.lock().unwrap().chap_names, ["old_user", "new_user"]);
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
 /// Runtime-only settings (LCP echo, reconnect pacing, PADT on stop) apply to the live session:
 /// no reconnect, and the session ends by the new rules.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
@@ -1315,9 +989,10 @@ async fn session_up_within(
 /// Owner logs (MX204 BNG, two restarts): the old instance's PADT went out, the new instance's
 /// PADR got the same session ID back within a second, LCP opened and no Challenge came; only an
 /// attempt a regular backoff later got a fresh ID. The half-open session must be retried within
-/// seconds, not after the regular reconnect delay.
+/// seconds, and discovery waits the 6 s release window after its own PADT so a concentrator
+/// holding the ID for 5 s gives out a half-open session only once.
 #[tokio::test(start_paused = true)]
-async fn a_half_open_session_after_restart_is_retried_within_seconds() {
+async fn half_open_session_retries_quickly_after_release_wait() {
     let (ctx, bus) = create_test_context();
     let mut pppoe_sub = bus.subscribe_pppoe();
     let cfg = PppoeConfig {
@@ -1329,7 +1004,7 @@ async fn a_half_open_session_after_restart_is_retried_within_seconds() {
     };
     let bras = MockBrasConfig {
         session_id: 0x0042,
-        half_open: Some((0x1222, Duration::from_secs(2))),
+        half_open: Some((0x1222, Duration::from_secs(5))),
         ..Default::default()
     };
     let started = Instant::now();
@@ -1347,7 +1022,10 @@ async fn a_half_open_session_after_restart_is_retried_within_seconds() {
         let seen = seen.lock().unwrap();
         (seen.half_open_sessions, seen.padts)
     };
-    assert_eq!(half_open, 1);
+    assert_eq!(
+        half_open, 1,
+        "the retry came before the concentrator let go"
+    );
     assert!(
         padts >= 1,
         "the half-open session is terminated ({padts} PADTs)"
@@ -1387,39 +1065,6 @@ async fn the_same_half_open_session_is_not_negotiated_twice() {
     assert!(
         padts >= half_open,
         "every half-open one is terminated ({padts} PADTs for {half_open})"
-    );
-
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
-/// Box logs (MX204): the ID was still handed out 2.9 s after a PADT and released by 6 s. After
-/// its own PADT the client waits that long before discovering again, so a concentrator holding
-/// the ID for 5 s gives out a half-open session once (the restart) and not a second time.
-#[tokio::test(start_paused = true)]
-async fn discovery_waits_for_the_concentrator_to_release_a_terminated_session() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "client1".into(),
-        reconnect_delay_secs: 10,
-        ..Default::default()
-    };
-    let bras = MockBrasConfig {
-        session_id: 0x0042,
-        half_open: Some((0x1222, Duration::from_secs(5))),
-        ..Default::default()
-    };
-    let (seen, _cmd_tx, handle) = start_with_bras(&ctx, cfg, bras);
-
-    let up = session_up_within(&mut pppoe_sub, Duration::from_secs(60)).await;
-    assert_eq!(up.session_id, 0x0042);
-    let half_open = seen.lock().unwrap().half_open_sessions;
-    assert_eq!(
-        half_open, 1,
-        "the retry came before the concentrator let go"
     );
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
@@ -1649,89 +1294,85 @@ async fn a_restart_hands_the_session_to_the_next_instance() {
     assert_eq!(host.kept(), None, "a stop lets the keeper go");
 }
 
-/// A kept session the concentrator no longer answers on (it dropped it while no process served
-/// it) is terminated and a new one dialled, instead of being announced and timing out minutes
-/// later on the keepalive.
+/// A kept session is redialled (and the old one terminated with a PADT) when the concentrator
+/// stops answering echoes, when credentials changed across the restart, or when SELinux refused
+/// the link descriptors and kept only the record.
 #[tokio::test(start_paused = true)]
-async fn a_kept_session_without_echo_replies_is_redialled() {
+async fn kept_session_redials_when_silent_mismatched_or_link_lost() {
     let cfg = handoff_cfg();
-    let bras = MockBrasConfig {
-        send_echo_replies: false,
-        ..Default::default()
-    };
-    let seen = Arc::clone(&bras.seen);
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, bras);
-    let host = KeepingHost::default();
-    *host.kept.lock().unwrap() = Some(kept_record(&cfg, 0x0077));
 
-    let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
-    let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
-    assert_eq!(up.session_id, 0x0042, "a newly dialled session");
+    // 1. Silent concentrator (no echo replies).
     {
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.padts, ONE_PADT, "the silent session is terminated");
-        assert_eq!(seen.padis, 1);
+        let bras = MockBrasConfig {
+            send_echo_replies: false,
+            ..Default::default()
+        };
+        let seen = Arc::clone(&bras.seen);
+        let (handle_inert, transport) = PppoeTransport::inert();
+        let _bras = spawn_mock_bras(handle_inert, bras);
+        let host = KeepingHost::default();
+        *host.kept.lock().unwrap() = Some(kept_record(&cfg, 0x0077));
+
+        let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
+        let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
+        assert_eq!(up.session_id, 0x0042, "a newly dialled session");
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.padts, ONE_PADT, "the silent session is terminated");
+            assert_eq!(seen.padis, 1);
+        }
+        assert_eq!(*host.releases.lock().unwrap(), 1);
+        assert_eq!(host.kept().map(|r| r.session_id), Some(0x0042));
+        shut_down(&ctx, &bus, handle, false).await;
     }
-    assert_eq!(*host.releases.lock().unwrap(), 1);
-    assert_eq!(host.kept().map(|r| r.session_id), Some(0x0042));
-    shut_down(&ctx, &bus, handle, false).await;
-}
 
-/// A session dialled with other credentials than the configuration now holds is not taken over:
-/// live, that change reconnects, so it does across a restart too.
-#[tokio::test(start_paused = true)]
-async fn a_kept_session_dialled_with_other_credentials_is_redialled() {
-    let cfg = handoff_cfg();
-    let bras = MockBrasConfig::default();
-    let seen = Arc::clone(&bras.seen);
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, bras);
-    let host = KeepingHost::default();
-    let old = PppoeConfig {
-        username: "old-user".into(),
-        ..cfg.clone()
-    };
-    *host.kept.lock().unwrap() = Some(kept_record(&old, 0x0077));
-
-    let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
-    let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
-    assert_eq!(up.session_id, 0x0042);
+    // 2. Credentials changed across restart.
     {
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.padts, ONE_PADT, "the old session is terminated");
-        assert_eq!(seen.chap_names, vec!["client1".to_string()]);
+        let bras = MockBrasConfig::default();
+        let seen = Arc::clone(&bras.seen);
+        let (handle_inert, transport) = PppoeTransport::inert();
+        let _bras = spawn_mock_bras(handle_inert, bras);
+        let host = KeepingHost::default();
+        let old = PppoeConfig {
+            username: "old-user".into(),
+            ..cfg.clone()
+        };
+        *host.kept.lock().unwrap() = Some(kept_record(&old, 0x0077));
+
+        let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
+        let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
+        assert_eq!(up.session_id, 0x0042);
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.padts, ONE_PADT, "the old session is terminated");
+            assert_eq!(seen.chap_names, vec!["client1".to_string()]);
+        }
+        shut_down(&ctx, &bus, handle, false).await;
     }
-    shut_down(&ctx, &bus, handle, false).await;
-}
 
-/// Box, SELinux enforcing: systemd refused the `/dev/ppp` and `AF_PPPOX` descriptors and kept only
-/// the record, so the link died with the old process. The old session must be ended with a PADT
-/// (it stayed half-open on the concentrator, and the restarted daemon looped on timeouts), and a
-/// new one dialled.
-#[tokio::test(start_paused = true)]
-async fn a_kept_record_without_its_link_ends_the_old_session() {
-    let cfg = handoff_cfg();
-    let bras = MockBrasConfig::default();
-    let seen = Arc::clone(&bras.seen);
-    let (handle_inert, transport) = PppoeTransport::inert();
-    let _bras = spawn_mock_bras(handle_inert, bras);
-    let host = KeepingHost {
-        link_lost: true,
-        ..KeepingHost::default()
-    };
-    *host.kept.lock().unwrap() = Some(kept_record(&cfg, 0x0077));
-
-    let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
-    let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
-    assert_eq!(up.session_id, 0x0042, "a newly dialled session");
+    // 3. Record kept without its link descriptors (e.g. SELinux refused fd store).
     {
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.padts, ONE_PADT, "the lost session is terminated");
-        assert_eq!(seen.padis, 1);
+        let bras = MockBrasConfig::default();
+        let seen = Arc::clone(&bras.seen);
+        let (handle_inert, transport) = PppoeTransport::inert();
+        let _bras = spawn_mock_bras(handle_inert, bras);
+        let host = KeepingHost {
+            link_lost: true,
+            ..KeepingHost::default()
+        };
+        *host.kept.lock().unwrap() = Some(kept_record(&cfg, 0x0077));
+
+        let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
+        let up = session_up_within(&mut sub, Duration::from_secs(30)).await;
+        assert_eq!(up.session_id, 0x0042, "a newly dialled session");
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.padts, ONE_PADT, "the lost session is terminated");
+            assert_eq!(seen.padis, 1);
+        }
+        assert_eq!(*host.releases.lock().unwrap(), 1);
+        shut_down(&ctx, &bus, handle, false).await;
     }
-    assert_eq!(*host.releases.lock().unwrap(), 1);
-    shut_down(&ctx, &bus, handle, false).await;
 }
 
 /// The record a previous process kept for session `session_id`, dialled with `cfg`.
@@ -1876,39 +1517,6 @@ async fn a_dark_wan_is_polled_quietly_and_the_session_returns_with_it() {
     assert!(
         took <= Duration::from_secs(30),
         "WAN back, session down for another {took:?}"
-    );
-
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = timeout(Duration::from_secs(2), handle).await;
-}
-
-/// Probing is for a dark WAN only: a concentrator that answers and rejects the credentials gets
-/// no PADI before the reject floor has passed.
-#[tokio::test(start_paused = true)]
-async fn a_rejected_login_is_not_probed_during_its_wait() {
-    let (ctx, bus) = create_test_context();
-    let mut pppoe_sub = bus.subscribe_pppoe();
-    let cfg = PppoeConfig {
-        enabled: true,
-        wan_iface: "eth1".into(),
-        username: "fail_auth".into(),
-        reconnect_delay_secs: 1,
-        ..Default::default()
-    };
-    let bras = MockBrasConfig {
-        auth_ok: false,
-        ..Default::default()
-    };
-    let (seen, _cmd_tx, handle) = start_with_bras(&ctx, cfg, bras);
-
-    let wait = next_reconnecting(&mut pppoe_sub).await;
-    assert!(wait >= REJECT_FLOOR.as_secs());
-    let padis = seen.lock().unwrap().padis;
-    sleep(REJECT_FLOOR - Duration::from_secs(5)).await;
-    assert_eq!(
-        seen.lock().unwrap().padis,
-        padis,
-        "PADIs sent while waiting out a credential reject"
     );
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));

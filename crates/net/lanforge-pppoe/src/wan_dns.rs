@@ -182,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn servers_come_with_an_ra_and_leave_with_their_lifetime() {
+    fn servers_follow_ra_lifetimes_and_infinite_never_expires() {
         let t0 = Instant::now();
         let mut r = Rdnss::default();
         assert!(r.apply_ra(&ra(600, &[DNS1, DNS2]), &ROUTER, t0));
@@ -204,12 +204,8 @@ mod tests {
         assert!(r.apply_ra(&ra(0, &[DNS1]), &ROUTER, t1));
         assert_eq!(r.addrs().count(), 0);
         assert_eq!(r.next_expiry(), None);
-    }
 
-    #[test]
-    fn infinite_lifetime_never_expires() {
-        let t0 = Instant::now();
-        let mut r = Rdnss::default();
+        // Infinite lifetime never expires.
         assert!(r.apply_ra(&ra(u32::MAX, &[DNS1]), &ROUTER, t0));
         assert_eq!(r.next_expiry(), None);
         assert!(!r.expire(t0 + Duration::from_hours(10 * 365 * 24)));

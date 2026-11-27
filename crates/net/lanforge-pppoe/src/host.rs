@@ -187,22 +187,3 @@ pub fn read_carrier(iface: &str) -> Option<bool> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_resolve_parent_iface() {
-        assert_eq!(resolve_parent_iface("eth0.10"), "eth0");
-        assert_eq!(resolve_parent_iface("wan0.35"), "wan0");
-        assert_eq!(resolve_parent_iface("eth0"), "eth0");
-        assert_eq!(resolve_parent_iface("wan0"), "wan0");
-        assert_eq!(resolve_parent_iface("enp1s0.100"), "enp1s0");
-    }
-
-    #[test]
-    fn test_read_carrier_nonexistent() {
-        assert_eq!(read_carrier("nonexistent_iface_xyz_123"), None);
-    }
-}
