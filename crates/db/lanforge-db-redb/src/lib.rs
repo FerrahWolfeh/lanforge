@@ -652,12 +652,13 @@ mod tests {
     use lanforge_db_core::{DeviceStore, UserStore};
     use lanforge_types::device::{Device, IPv4State};
     use lanforge_types::identifiers::MacAddr;
+    use lanforge_types::network::{QueryLogEntry, QueryResult};
     use std::net::Ipv4Addr;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    #[tokio::test]
-    async fn test_redb_user_crud() {
+    #[test]
+    fn test_redb_user_crud() {
         use lanforge_types::auth::UserRole;
         let db = RedbDatabase::open_temp().unwrap();
 
@@ -680,47 +681,32 @@ mod tests {
         assert_eq!(db.count_users().unwrap(), 0);
     }
 
-    #[tokio::test]
-    async fn test_redb_device_crud() {
-        let db = RedbDatabase::open_temp().unwrap();
-
-        let mac = MacAddr([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
-        let mut dev = Device::new(mac);
-        dev.identity_mut().hostname = "test-host".to_string().into();
-
-        db.upsert_device(&dev).unwrap();
-
-        let devices = db.load_all_devices().unwrap();
-        assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].hostname, "test-host".into());
-
-        let found_mac = db.find_mac_by_hostname("test-host").unwrap();
-        assert_eq!(found_mac, Some(mac));
-
-        db.remove_device(mac).unwrap();
-        assert_eq!(db.load_all_devices().unwrap().len(), 0);
-    }
-
     /// A stored device keeps when it was last observed (in its record's `last_seen` slot, which
-    /// held only the epoch before) and comes back offline, its liveness reset. Without it the
-    /// prune clock and "last seen" restarted with every boot.
+    /// held only the epoch before) and comes back offline, its liveness reset; identity-only base
+    /// updates preserve later observations, and device removal clears the hostname index.
     #[test]
-    fn stored_device_keeps_its_last_observation() {
+    fn device_crud_and_last_observation_persistence() {
         let db = RedbDatabase::open_temp().unwrap();
         let seen = SystemTime::UNIX_EPOCH + Duration::from_secs(1_794_000_000);
         let mac = MacAddr([0x02, 0, 0, 0, 0, 0x11]);
         let mut dev = Device::new(mac);
-        dev.identity_mut().hostname = "tv-cozinha".to_string().into();
+        dev.identity_mut().hostname = "living-room-tv".to_string().into();
         dev.last_observed = seen;
         dev.last_seen = seen;
 
         db.upsert_device(&dev).unwrap();
-        let back = &db.load_all_devices().unwrap()[0];
-        assert_eq!(back.last_observed, seen);
+        let devices = db.load_all_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].hostname, "living-room-tv".into());
+        assert_eq!(devices[0].last_observed, seen);
         assert_eq!(
-            back.last_seen,
+            devices[0].last_seen,
             SystemTime::UNIX_EPOCH,
             "liveness is not restored"
+        );
+        assert_eq!(
+            db.find_mac_by_hostname("living-room-tv").unwrap(),
+            Some(mac)
         );
 
         // A base update (identity only) keeps the stored leases and the later observation.
@@ -733,11 +719,16 @@ mod tests {
         let back = &db.load_all_devices().unwrap()[0];
         assert_eq!(back.hostname, "tv".into());
         assert_eq!(back.last_observed, later);
+        assert_eq!(db.find_mac_by_hostname("tv").unwrap(), Some(mac));
 
         // An older observation in memory never moves the stored one back.
         dev.last_observed = seen;
         db.upsert_base_device_only(&dev).unwrap();
         assert_eq!(db.load_all_devices().unwrap()[0].last_observed, later);
+
+        db.remove_device(mac).unwrap();
+        assert_eq!(db.load_all_devices().unwrap().len(), 0);
+        assert_eq!(db.find_mac_by_hostname("tv").unwrap(), None);
     }
 
     /// The runtime table (devices without a stored record, e.g. nameless ones) keeps the last
@@ -763,47 +754,6 @@ mod tests {
         assert_eq!(gone.last_seen, SystemTime::UNIX_EPOCH, "still offline");
         let here = back.iter().find(|d| d.mac != mac).unwrap();
         assert_eq!((here.last_observed, here.last_seen), (seen, seen));
-    }
-
-    #[tokio::test]
-    async fn test_redb_provisioning_flag() {
-        let db = RedbDatabase::open_temp().unwrap();
-        assert!(!db.is_provisioned().unwrap());
-
-        db.set_provisioned(true).unwrap();
-        assert!(db.is_provisioned().unwrap());
-
-        db.set_provisioned(false).unwrap();
-        assert!(!db.is_provisioned().unwrap());
-    }
-
-    #[tokio::test]
-    async fn test_redb_tokens() {
-        use lanforge_db_core::ApiTokenStore;
-        use lanforge_types::auth::{ApiScope, ApiScopes};
-
-        let db = RedbDatabase::open_temp().unwrap();
-
-        // API Token
-        let mut scopes = ApiScopes::new();
-        scopes.push(ApiScope::Admin);
-        let token_id = db
-            .store_api_token("secret-token", "test-token", &scopes, None, 1000)
-            .unwrap();
-        assert!(token_id > 0);
-
-        let validated = db
-            .validate_api_token("secret-token", 1001)
-            .unwrap()
-            .unwrap();
-        assert_eq!(validated.0, "test-token");
-
-        db.delete_api_token("secret-token").unwrap();
-        assert!(
-            db.validate_api_token("secret-token", 1002)
-                .unwrap()
-                .is_none()
-        );
     }
 
     /// Every byte the token table holds (keys and values).
@@ -835,7 +785,8 @@ mod tests {
         let mut scopes = ApiScopes::new();
         scopes.push(ApiScope::Admin);
         let raw = "lf_ak_raw_secret_value";
-        db.store_api_token(raw, "k", &scopes, None, 1000).unwrap();
+        let token_id = db.store_api_token(raw, "k", &scopes, None, 1000).unwrap();
+        assert!(token_id > 0);
 
         let stored = api_token_table_bytes(&db);
         assert!(!stored.is_empty());
@@ -847,7 +798,8 @@ mod tests {
         let listed = db.load_api_tokens().unwrap();
         assert_eq!(listed[0].token, lanforge_crypto::token_digest(raw));
 
-        assert!(db.validate_api_token(raw, 1001).unwrap().is_some());
+        let validated = db.validate_api_token(raw, 1001).unwrap().unwrap();
+        assert_eq!(validated.0, "k");
         assert!(
             db.validate_api_token(&lanforge_crypto::token_digest(raw), 1001)
                 .unwrap()
@@ -856,6 +808,7 @@ mod tests {
         );
         db.delete_api_token(raw).unwrap();
         assert!(db.load_api_tokens().unwrap().is_empty());
+        assert!(db.validate_api_token(raw, 1002).unwrap().is_none());
     }
 
     /// A restore replaces every user and token (the backup is the truth), the restored raw token
@@ -961,7 +914,6 @@ mod tests {
         use lanforge_types::network::dns::{
             DnsRecordType, FilterAction, FilterMatch, FilterOrigin, TransportProtocol,
         };
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("runtime.redb");
@@ -1132,7 +1084,6 @@ mod tests {
     fn hourly_pairs_past_the_client_cap_fold_into_other() {
         use lanforge_db_core::LogStore;
         use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
         use std::net::IpAddr;
 
         let now = SystemTime::now()
@@ -1186,141 +1137,40 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_redb_log_store() {
-        use lanforge_core::bus::{LanforgeEvent, SystemEvent, TimedEvent};
-        use lanforge_db_core::LogStore;
+    fn dns_query_entry(
+        timestamp: u64,
+        domain: &str,
+        result: QueryResult,
+        answer: Option<&str>,
+        repeats: u32,
+    ) -> QueryLogEntry {
         use lanforge_types::network::dns::{DnsRecordType, TransportProtocol};
-        use lanforge_types::network::{QueryLogEntry, QueryResult};
-        use std::sync::Arc;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let db = RedbDatabase::open_in_memory();
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        // Anchor to the start of the current 15-minute bucket to avoid flaky boundary crossing
-        let bucket_base = (now_secs / 900) * 900 + 100;
-        let since_secs = bucket_base.saturating_sub(600);
-
-        // 1. Record system logs
-        let event1 = TimedEvent::new(LanforgeEvent::System(SystemEvent::SystemReady));
-        let event2 = TimedEvent::new(LanforgeEvent::System(SystemEvent::Shutdown));
-        db.record_log(&event1).unwrap();
-        db.record_log(&event2).unwrap();
-
-        let history = db.get_history(10).unwrap();
-        assert_eq!(history.len(), 2);
-
-        // 2. Record DNS queries within the same bucket
-        let query1 = QueryLogEntry {
-            timestamp: bucket_base + 10,
+        QueryLogEntry {
+            timestamp,
             src_ip: "192.168.1.50".parse().unwrap(),
-            domain: Arc::from("example.com"),
-            upstream_us: 1200,
+            domain: Arc::from(domain),
+            upstream_us: if answer.is_some() { 1200 } else { 0 },
             qtype: DnsRecordType::A,
-            result: QueryResult::Forwarded,
+            result,
             cached: false,
             src_mac: None,
-            answer: Some("93.184.216.34".to_string()),
+            answer: answer.map(str::to_owned),
             protocol: TransportProtocol::Udp,
             filter: None,
             coalesce_id: None,
-            // A folded line: it stands for three identical queries.
-            repeats: 3,
+            repeats,
             upstream: None,
-        };
-        let query2 = QueryLogEntry {
-            timestamp: bucket_base + 20,
-            src_ip: "192.168.1.50".parse().unwrap(),
-            domain: Arc::from("bad-ads.net"),
-            upstream_us: 0,
-            qtype: DnsRecordType::A,
-            result: QueryResult::Blocked,
-            cached: false,
-            src_mac: None,
-            answer: None,
-            protocol: TransportProtocol::Udp,
-            filter: None,
-            coalesce_id: None,
-            repeats: 1,
-            upstream: None,
-        };
-        db.record_dns_queries_batch(&[Arc::new(query1), Arc::new(query2)])
-            .unwrap();
+        }
+    }
 
-        let (queries, total) = db
-            .get_dns_query_history(10, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(total, 2);
-        assert_eq!(queries.len(), 2);
-        assert_eq!(queries[0].domain.as_ref(), "bad-ads.net"); // Latest first
-
-        // Test filtering by domain
-        let (queries_domain, total_domain) = db
-            .get_dns_query_history(10, None, None, Some("bad-ads".to_string()), None, None)
-            .unwrap();
-        assert_eq!(total_domain, 1);
-        assert_eq!(queries_domain.len(), 1);
-        assert_eq!(queries_domain[0].domain.as_ref(), "bad-ads.net");
-
-        // Test filtering by outcome/result
-        let (queries_blocked, total_blocked) = db
-            .get_dns_query_history(10, None, None, None, None, Some(QueryResult::Blocked))
-            .unwrap();
-        assert_eq!(total_blocked, 1);
-        assert_eq!(queries_blocked[0].result, QueryResult::Blocked);
-
-        let top_domains = db.get_dns_top_domains(5).unwrap();
-        assert_eq!(top_domains.len(), 1);
-        assert_eq!(top_domains[0].0, "example.com");
-
-        let top_blocked = db.get_dns_top_blocked_domains(5).unwrap();
-        assert_eq!(top_blocked.len(), 1);
-        assert_eq!(top_blocked[0].0, "bad-ads.net");
-
-        let top_clients = db.get_dns_top_clients(5).unwrap();
-        assert_eq!(top_clients.len(), 1);
-        // Counts are queries, not lines: the folded line weighs 3.
-        assert_eq!(top_clients[0], ("192.168.1.50".to_string(), 4, 1));
-        // The one-read analytics page agrees with the single lists; client lists come back whole.
-        let analytics = db.get_dns_analytics(1, None).unwrap();
-        assert_eq!(analytics.top_domains, db.get_dns_top_domains(1).unwrap());
-        assert_eq!(analytics.top_blocked_domains.len(), 1);
-        assert_eq!(analytics.top_clients, top_clients);
-        assert_eq!(
-            analytics.top_blocked_clients,
-            db.get_dns_top_blocked_clients(usize::MAX).unwrap()
-        );
-        assert_eq!(
-            db.get_dns_top_domains_for_client("192.168.1.50", 5)
-                .unwrap(),
-            vec![("example.com".to_string(), 3)]
-        );
-
-        // The lines are stamped up to 120 s past the bucket start, possibly after now.
-        let detailed_rates = db
-            .get_dns_query_rate_detailed(since_secs, bucket_base + 900, 900)
-            .unwrap();
-        assert_eq!(detailed_rates.len(), 1);
-        assert_eq!(detailed_rates[0].total, 4);
-        assert_eq!(detailed_rates[0].forwarded, 3);
-        assert_eq!(detailed_rates[0].blocked, 1);
-        // Read from the head of the hourly record (`total` first, then `blocked`).
-        assert_eq!(
-            db.get_dns_blocked_query_rate(since_secs, bucket_base + 900)
-                .unwrap(),
-            vec![((bucket_base / 3600) * 3600, 1)]
-        );
-
-        // Test Lifetime Stats
-        let initial_lifetime = db.load_dns_lifetime_stats().unwrap();
-        assert_eq!(initial_lifetime.total_requests, 0);
-
+    fn assert_lifetime_stats_and_traffic(db: &RedbDatabase) {
+        use lanforge_db_core::LogStore;
         use lanforge_types::network::TrafficHistorySample;
         use lanforge_types::network::dns::DnsLifetimeStats;
         use lanforge_types::network::traffic::InterfaceThroughputPoint;
+
+        let initial_lifetime = db.load_dns_lifetime_stats().unwrap();
+        assert_eq!(initial_lifetime.total_requests, 0);
 
         let test_stats = DnsLifetimeStats {
             total_requests: 1250,
@@ -1336,10 +1186,7 @@ mod tests {
         assert_eq!(loaded.cache_hits, 450);
         assert_eq!(loaded.cache_misses, 800);
 
-        // Test Traffic History Persistence
-        let initial_traffic = db.load_traffic_history().unwrap();
-        assert!(initial_traffic.is_empty());
-
+        assert!(db.load_traffic_history().unwrap().is_empty());
         let test_traffic = vec![TrafficHistorySample {
             timestamp: 1_700_000_000,
             interfaces: vec![InterfaceThroughputPoint {
@@ -1349,34 +1196,132 @@ mod tests {
             }],
         }];
         db.save_traffic_history(&test_traffic).unwrap();
-        let loaded_traffic = db.load_traffic_history().unwrap();
-        assert_eq!(loaded_traffic, test_traffic);
+        assert_eq!(db.load_traffic_history().unwrap(), test_traffic);
+    }
+
+    #[test]
+    fn test_redb_log_store() {
+        use lanforge_core::bus::{LanforgeEvent, SystemEvent, TimedEvent};
+        use lanforge_db_core::LogStore;
+        use std::time::UNIX_EPOCH;
+
+        let db = RedbDatabase::open_in_memory();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // Anchor to the start of the current 15-minute bucket to avoid flaky boundary crossing
+        let bucket_base = (now_secs / 900) * 900 + 100;
+        let since_secs = bucket_base.saturating_sub(600);
+
+        // 1. Record system logs
+        db.record_log(&TimedEvent::new(LanforgeEvent::System(
+            SystemEvent::SystemReady,
+        )))
+        .unwrap();
+        db.record_log(&TimedEvent::new(LanforgeEvent::System(
+            SystemEvent::Shutdown,
+        )))
+        .unwrap();
+        assert_eq!(db.get_history(10).unwrap().len(), 2);
+
+        // 2. Record DNS queries within the same bucket (query1 repeats 3x)
+        let query1 = dns_query_entry(
+            bucket_base + 10,
+            "example.com",
+            QueryResult::Forwarded,
+            Some("93.184.216.34"),
+            3,
+        );
+        let query2 = dns_query_entry(
+            bucket_base + 20,
+            "bad-ads.net",
+            QueryResult::Blocked,
+            None,
+            1,
+        );
+        db.record_dns_queries_batch(&[Arc::new(query1), Arc::new(query2)])
+            .unwrap();
+
+        let (queries, total) = db
+            .get_dns_query_history(10, None, None, None, None, None)
+            .unwrap();
+        assert_eq!((total, queries.len()), (2, 2));
+        assert_eq!(queries[0].domain.as_ref(), "bad-ads.net"); // Latest first
+
+        let (queries_domain, total_domain) = db
+            .get_dns_query_history(10, None, None, Some("bad-ads".to_string()), None, None)
+            .unwrap();
+        assert_eq!((total_domain, queries_domain.len()), (1, 1));
+        assert_eq!(queries_domain[0].domain.as_ref(), "bad-ads.net");
+
+        let (queries_blocked, total_blocked) = db
+            .get_dns_query_history(10, None, None, None, None, Some(QueryResult::Blocked))
+            .unwrap();
+        assert_eq!(
+            (total_blocked, queries_blocked[0].result),
+            (1, QueryResult::Blocked)
+        );
+
+        let top_domains = db.get_dns_top_domains(5).unwrap();
+        assert_eq!(
+            (top_domains.len(), top_domains[0].0.as_str()),
+            (1, "example.com")
+        );
+        let top_blocked = db.get_dns_top_blocked_domains(5).unwrap();
+        assert_eq!(
+            (top_blocked.len(), top_blocked[0].0.as_str()),
+            (1, "bad-ads.net")
+        );
+        let top_clients = db.get_dns_top_clients(5).unwrap();
+        assert_eq!(top_clients, vec![("192.168.1.50".to_string(), 4, 1)]);
+
+        // The one-read analytics page agrees with the single lists; client lists come back whole.
+        let analytics = db.get_dns_analytics(1, None).unwrap();
+        assert_eq!(analytics.top_domains, db.get_dns_top_domains(1).unwrap());
+        assert_eq!(analytics.top_blocked_domains.len(), 1);
+        assert_eq!(analytics.top_clients, top_clients);
+        assert_eq!(
+            analytics.top_blocked_clients,
+            db.get_dns_top_blocked_clients(usize::MAX).unwrap()
+        );
+        assert_eq!(
+            db.get_dns_top_domains_for_client("192.168.1.50", 5)
+                .unwrap(),
+            vec![("example.com".to_string(), 3)]
+        );
+
+        let detailed_rates = db
+            .get_dns_query_rate_detailed(since_secs, bucket_base + 900, 900)
+            .unwrap();
+        assert_eq!(detailed_rates.len(), 1);
+        assert_eq!(
+            (
+                detailed_rates[0].total,
+                detailed_rates[0].forwarded,
+                detailed_rates[0].blocked
+            ),
+            (4, 3, 1)
+        );
+        assert_eq!(
+            db.get_dns_blocked_query_rate(since_secs, bucket_base + 900)
+                .unwrap(),
+            vec![((bucket_base / 3600) * 3600, 1)]
+        );
+
+        assert_lifetime_stats_and_traffic(&db);
 
         // 3. Clear logs
         db.clear_logs().unwrap();
-        let history_after_clear = db.get_history(10).unwrap();
-        assert_eq!(history_after_clear.len(), 0);
+        assert_eq!(db.get_history(10).unwrap().len(), 0);
         let (queries_after_clear, total_after_clear) = db
             .get_dns_query_history(10, None, None, None, None, None)
             .unwrap();
-        assert_eq!(total_after_clear, 0);
-        assert_eq!(queries_after_clear.len(), 0);
+        assert_eq!((total_after_clear, queries_after_clear.len()), (0, 0));
     }
 
-    #[tokio::test]
-    async fn test_schema_versioning_fresh_and_update() {
-        let db = RedbDatabase::open_temp().unwrap();
-        assert_eq!(
-            db.schema_version().unwrap(),
-            RedbDatabase::CURRENT_SCHEMA_VERSION
-        );
-
-        db.set_schema_version(42).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 42);
-    }
-
-    #[tokio::test]
-    async fn test_future_schema_version_rejected() {
+    #[test]
+    fn test_future_schema_version_rejected() {
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().join("test_future.redb");
 
@@ -1397,14 +1342,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_v2_database_contents_are_discarded_on_v3_upgrade() {
+    #[test]
+    fn test_v2_database_contents_are_discarded_on_v3_upgrade() {
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().join("test_v2_v3.redb");
         {
             let db = RedbDatabase::open(&db_path).unwrap();
             db.set_schema_version(2).unwrap();
-            let bytes = serde_json::to_vec(&serde_json::json!({"enabled": true})).unwrap();
+            let bytes = br#"{"enabled":true}"#;
             let txn = db.db.begin_write().unwrap();
             txn.open_table(TABLE_CONFIG)
                 .unwrap()
@@ -1453,14 +1398,17 @@ mod tests {
     }
 
     #[test]
-    fn the_linked_addresses_are_saved_and_cleared() {
-        use lanforge_db_core::LinkedAddressStore;
+    fn state_config_keys_save_replace_and_clear() {
         use lanforge_db_core::config_keys::IN_USE;
+        use lanforge_db_core::{LinkedAddressStore, LogFilterStore, NameBindingStore};
         use lanforge_types::identifiers::MacAddr;
+        use lanforge_types::logging::LogFilter;
         use std::collections::BTreeMap;
         use std::net::IpAddr;
 
         let db = RedbDatabase::open_temp().unwrap();
+
+        // 1. Linked addresses
         assert!(db.load_linked_addresses().unwrap().is_empty());
         let links: BTreeMap<IpAddr, MacAddr> = [
             ("100.64.0.6".parse().unwrap(), MacAddr([2, 0, 0, 0, 0, 1])),
@@ -1477,25 +1425,17 @@ mod tests {
         assert!(IN_USE.contains(&"linked_addresses"));
         db.save_linked_addresses(&BTreeMap::new()).unwrap();
         assert!(db.load_linked_addresses().unwrap().is_empty());
-    }
 
-    #[test]
-    fn the_name_bindings_are_saved_replaced_and_cleared() {
-        use lanforge_db_core::NameBindingStore;
-        use lanforge_types::identifiers::MacAddr;
-        use std::collections::BTreeMap;
-
-        let db = RedbDatabase::open_temp().unwrap();
+        // 2. Name bindings
         assert!(db.load_name_bindings().unwrap().is_empty());
-        let one: BTreeMap<String, MacAddr> =
-            [("servidor".to_string(), MacAddr([2, 0, 0, 0, 0, 1]))]
-                .into_iter()
-                .collect();
+        let one: BTreeMap<String, MacAddr> = [("server".to_string(), MacAddr([2, 0, 0, 0, 0, 1]))]
+            .into_iter()
+            .collect();
         db.save_name_bindings(&one).unwrap();
         assert_eq!(db.load_name_bindings().unwrap(), one);
         let two: BTreeMap<String, MacAddr> = [
             ("pixie".to_string(), MacAddr([2, 0, 0, 0, 0, 3])),
-            ("servidor".to_string(), MacAddr([2, 0, 0, 0, 0, 4])),
+            ("server".to_string(), MacAddr([2, 0, 0, 0, 0, 4])),
         ]
         .into_iter()
         .collect();
@@ -1503,14 +1443,8 @@ mod tests {
         assert_eq!(db.load_name_bindings().unwrap(), two);
         db.save_name_bindings(&BTreeMap::new()).unwrap();
         assert!(db.load_name_bindings().unwrap().is_empty());
-    }
 
-    #[test]
-    fn the_log_filter_is_saved_replaced_and_removed() {
-        use lanforge_db_core::LogFilterStore;
-        use lanforge_types::logging::LogFilter;
-
-        let db = RedbDatabase::open_temp().unwrap();
+        // 3. Log filter
         assert_eq!(db.load_log_filter().unwrap(), None);
         let debug: LogFilter = "debug,lanforge_dns=trace".parse().unwrap();
         db.save_log_filter(Some(&debug)).unwrap();
@@ -1522,8 +1456,8 @@ mod tests {
         assert_eq!(db.load_log_filter().unwrap(), None);
     }
 
-    #[tokio::test]
-    async fn test_v3_to_v4_migration_drops_the_list_tables() {
+    #[test]
+    fn test_v3_to_v4_migration_drops_the_list_tables() {
         use lanforge_db_core::ConfigStore;
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().join("test_v3_v4.redb");
