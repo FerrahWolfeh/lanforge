@@ -289,9 +289,11 @@
 			value: "rxBps",
 			color: trafficChartConfig.rxBps.color,
 			props: {
-				line: { stroke: "url(#lf-rx-stroke)" },
+				// layerchart spreads the series props onto the line path too, so the area
+				// fill below would also fill the open line path (closed by a chord from the
+				// last point to the first). `fillOpacity` on the line wins over that spread.
+				line: { stroke: "url(#lf-rx-stroke)", fillOpacity: 0 },
 				fill: "url(#lf-rx-fill)",
-				"fill-opacity": 1,
 			},
 		},
 		{
@@ -570,7 +572,7 @@
 						onclick={() => (selectedIface = detectedWan)}
 						title="Active Gateway WAN interface"
 					>
-						<GlobeIcon class="size-3 text-muted-foreground" />
+						<GlobeIcon class="size-3" />
 						<span>WAN ({detectedWan})</span>
 					</button>
 				{/if}
@@ -584,7 +586,7 @@
 						onclick={() => (selectedIface = detectedLan)}
 						title="Local Network interface"
 					>
-						<NetworkIcon class="size-3 text-muted-foreground" />
+						<NetworkIcon class="size-3" />
 						<span>LAN ({detectedLan})</span>
 					</button>
 				{/if}
@@ -598,7 +600,7 @@
 						onclick={() => (selectedIface = vpn)}
 						title="Virtual Private Network overlay"
 					>
-						<ShieldCheckIcon class="size-3 text-muted-foreground" />
+						<ShieldCheckIcon class="size-3" />
 						<span>{vpn} (VPN)</span>
 					</button>
 				{/each}
@@ -612,7 +614,7 @@
 						onclick={() => (selectedIface = detectedIngress)}
 						title="Kernel IFB queue redirect mirror for SQM ingress traffic shaping"
 					>
-						<GaugeIcon class="size-3 text-muted-foreground" />
+						<GaugeIcon class="size-3" />
 						<span>SQM Ingress ({detectedIngress})</span>
 					</button>
 				{/if}
@@ -624,7 +626,7 @@
 							class={ifaceChipClass(isContainerOrOtherSelected, "flex items-center gap-1 cursor-pointer border border-border/40")}
 							title="Container virtual devices (Podman/Docker) and secondary interfaces"
 						>
-							<BoxesIcon class="size-3 text-muted-foreground" />
+							<BoxesIcon class="size-3" />
 							<span>{isContainerOrOtherSelected ? effectiveSelectedIface : `Containers & Others (${containerInterfaces.length + otherInterfaces.length})`}</span>
 							<ChevronDownIcon class="size-3 opacity-60" />
 						</DropdownMenu.Trigger>
