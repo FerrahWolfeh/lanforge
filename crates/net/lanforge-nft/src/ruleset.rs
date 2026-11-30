@@ -211,6 +211,16 @@ impl<'a> RulesetBuilder<'a> {
         })
     }
 
+    fn oifname_is(iface: &str) -> Statement<'static> {
+        Statement::Match(Match {
+            left: Expression::Named(NamedExpression::Meta(Meta {
+                key: MetaKey::Oifname,
+            })),
+            right: Expression::String(iface.to_string().into()),
+            op: Operator::EQ,
+        })
+    }
+
     fn udp_dport_is(port: u32) -> Statement<'static> {
         Statement::Match(Match {
             left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
@@ -760,33 +770,6 @@ impl<'a> RulesetBuilder<'a> {
             ],
         ));
 
-        // Rule: ct status dnat accept ONLY from internal/trusted interfaces (local reflections & container access)
-        for iface in internal_ifaces {
-            batch.add(Self::make_rule(
-                table,
-                "input",
-                vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Meta(Meta {
-                            key: MetaKey::Iifname,
-                        })),
-                        right: Expression::String(iface.clone().into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::CT(CT {
-                            key: "status".into(),
-                            family: None,
-                            dir: None,
-                        })),
-                        right: Expression::String("dnat".into()),
-                        op: Operator::IN,
-                    }),
-                    Statement::Accept(None),
-                ],
-            ));
-        }
-
         // Rule: ct state invalid drop
         batch.add(Self::make_rule(
             table,
@@ -817,36 +800,21 @@ impl<'a> RulesetBuilder<'a> {
         table: &Cow<'static, str>,
         internal_ifaces: &[String],
     ) {
-        // Rule: Accept DNAT originating from internal/trusted interfaces (LAN <-> Podman / Tailscale)
-        for iface in internal_ifaces {
-            batch.add(Self::make_rule(
-                table,
-                "forward",
-                vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Meta(Meta {
-                            key: MetaKey::Iifname,
-                        })),
-                        right: Expression::String(iface.clone().into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::CT(CT {
-                            key: "status".into(),
-                            family: None,
-                            dir: None,
-                        })),
-                        right: Expression::String("dnat".into()),
-                        op: Operator::IN,
-                    }),
-                    Statement::Accept(None),
-                ],
-            ));
-        }
-
-        // Rule: Accept DNAT / Pinholes from external/other zones ONLY when matching explicit Port Forward rules
+        // A forward lets its source zone through to its target and port only. DNAT'd traffic
+        // between internal zones needs nothing more: the zone matrix decides it like any other
+        // (an accept for every DNAT'd connection let an isolated zone reach whatever another
+        // table, such as a container runtime's, DNATs to).
         for (pf, target) in self.concrete_forwards() {
-            let src_ifaces = self.resolve_zone_interfaces(&pf.src_zone);
+            let mut src_ifaces = self.resolve_zone_interfaces(&pf.src_zone);
+            // Hairpin: internal clients reach the IPv4 forward through the router's address, as
+            // the WAN does (`build_prerouting_nat`), whatever their zone may forward to.
+            if pf.enable_hairpin && target.is_ipv4() {
+                for iface in internal_ifaces {
+                    if !src_ifaces.contains(iface) {
+                        src_ifaces.push(iface.clone());
+                    }
+                }
+            }
             let protos = protocol_l4_names(pf.protocol);
 
             for src in &src_ifaces {
@@ -1053,6 +1021,44 @@ impl<'a> RulesetBuilder<'a> {
         }
     }
 
+    /// `VoWiFi` forward bypass: LAN phones reaching the carrier ePDG, out of the WAN only (to
+    /// any destination it let an isolated zone reach IKE ports on every other zone). Replies
+    /// are `established`; nothing from the WAN may open IKE towards the LAN.
+    #[allow(clippy::ptr_arg)]
+    fn build_forward_vowifi_bypass(
+        &self,
+        batch: &mut Batch<'static>,
+        table: &Cow<'static, str>,
+        internal_ifaces: &[String],
+    ) {
+        if !self.cfg.bypass_vowifi {
+            return;
+        }
+        let wan_ifaces: Vec<String> = self
+            .cfg
+            .zones
+            .iter()
+            .filter(|z| z.faces_wan())
+            .flat_map(|z| self.resolve_zone_interfaces(&z.name))
+            .collect();
+        for iface in internal_ifaces {
+            for wan in &wan_ifaces {
+                for port in [500, 4500] {
+                    batch.add(Self::make_rule(
+                        table,
+                        "forward",
+                        vec![
+                            Self::iifname_is(iface),
+                            Self::oifname_is(wan),
+                            Self::udp_dport_is(port),
+                            Statement::Accept(None),
+                        ],
+                    ));
+                }
+            }
+        }
+    }
+
     #[allow(clippy::ptr_arg)]
     fn build_forward_chain(
         &self,
@@ -1146,23 +1152,7 @@ impl<'a> RulesetBuilder<'a> {
             }
         }
 
-        // VoWiFi Forward bypass: LAN phones reaching the carrier ePDG. Replies are `established`;
-        // nothing from the WAN may open IKE towards the LAN.
-        if self.cfg.bypass_vowifi {
-            for iface in internal_ifaces {
-                for port in [500, 4500] {
-                    batch.add(Self::make_rule(
-                        table,
-                        "forward",
-                        vec![
-                            Self::iifname_is(iface),
-                            Self::udp_dport_is(port),
-                            Statement::Accept(None),
-                        ],
-                    ));
-                }
-            }
-        }
+        self.build_forward_vowifi_bypass(batch, table, internal_ifaces);
 
         // ICMP / ICMPv6
         Self::build_forward_icmp(batch, table);

@@ -171,27 +171,58 @@ fn nas_forwards_config() -> FirewallConfig {
     cfg
 }
 
-/// `ct status dnat accept` is unconditional only for the internal and trusted interfaces. The WAN
-/// gets an accept for DNAT'd traffic only through an explicit forward (target address and port),
-/// and an IPv6 pinhole matches the target directly, with no DNAT involved.
+/// DNAT'd traffic is let through only to a forward's target and port: from the forward's source
+/// zone, and with hairpin from the internal zones. It used to be accepted unconditionally from
+/// every non-WAN interface, so an isolated zone (a guest network that may only reach the
+/// internet) reached whatever any table DNATed to, such as a container runtime's published ports.
+/// Between zones that may forward, the zone matrix lets it through like any other traffic. An
+/// IPv6 pinhole matches the target directly, with no DNAT involved.
 #[test]
-fn test_ct_dnat_accept_is_scoped_to_internal_and_trusted() {
-    let rs = rules(&build(&nas_forwards_config()));
+fn test_dnat_is_accepted_only_to_forward_targets() {
+    let mut cfg = nas_forwards_config();
+    cfg.zones.push(zone("guest", "guest0"));
+    cfg.forwardings.push(ZoneForwarding {
+        from: "guest".into(),
+        to: "external".into(),
+    });
+    let rs = rules(&build(&cfg));
 
     for chain in ["input", "forward"] {
-        let open: BTreeSet<&str> = in_chain(&rs, chain)
-            .filter(|r| r.ct_dnat() && r.verdict() == Some("accept") && r.expr.len() == 3)
-            .filter_map(Rule::iifname)
+        let blanket: Vec<&Rule> = in_chain(&rs, chain)
+            .filter(|r| r.ct_dnat() && r.verdict() == Some("accept"))
+            .filter(|r| !(r.any_payload_field("daddr") && r.dport(6881)))
             .collect();
-        assert_eq!(
-            open,
-            BTreeSet::from(["lan0", "tailscale0", "podman*"]),
-            "{chain}: unconditional dnat accept"
+        assert!(
+            blanket.is_empty(),
+            "{chain}: dnat accept beyond a forward: {blanket:?}"
+        );
+    }
+
+    let forwarded: Vec<&Rule> = in_chain(&rs, "forward")
+        .filter(|r| r.verdict() == Some("accept") && r.any_payload_field("daddr"))
+        .collect();
+    for iface in ["ppp0", "guest0", "lan0", "tailscale0", "podman*"] {
+        assert!(
+            forwarded
+                .iter()
+                .any(|r| r.iif(iface) && r.ct_dnat() && r.payload("ip", "daddr", "192.168.0.128")),
+            "{iface}: the IPv4 forward (hairpin from internal zones) reaches its target"
+        );
+    }
+    // The guest's only ways out: its forwarding to the WAN and the hairpin to the forward.
+    let guest: Vec<&Rule> = in_chain(&rs, "forward")
+        .filter(|r| r.iif("guest0") && r.verdict() == Some("accept"))
+        .collect();
+    for r in &guest {
+        assert!(
+            r.meta("oifname", "ppp0") || (r.ct_dnat() && r.dport(6881)),
+            "guest0 forwards only to the WAN and the forward target: {:?}",
+            r.expr
         );
     }
     assert!(
-        !in_chain(&rs, "input").any(|r| r.iif("ppp0") && r.ct_dnat()),
-        "a WAN packet carrying dnat flags must not be accepted by the host"
+        guest.iter().any(|r| r.meta("oifname", "ppp0")),
+        "guest0 reaches the WAN"
     );
 
     let wan: Vec<&Rule> = in_chain(&rs, "forward")
@@ -204,11 +235,6 @@ fn test_ct_dnat_accept_is_scoped_to_internal_and_trusted() {
             r.expr
         );
     }
-    assert!(
-        wan.iter()
-            .any(|r| r.ct_dnat() && r.payload("ip", "daddr", "192.168.0.128")),
-        "IPv4 forward: DNAT'd traffic to the target"
-    );
     assert!(
         wan.iter()
             .any(|r| !r.ct_dnat() && r.payload("ip6", "daddr", "2001:db8:cafe:3731::501")),
@@ -339,10 +365,14 @@ fn test_sanity_dns_and_vowifi_bypasses_follow_their_toggles() {
         assert!(input_opens(&on, iface, "tcp", 53), "{iface}: dns tcp");
         for port in [500, 4500] {
             assert!(input_opens(&on, iface, "udp", port), "{iface}: ike {port}");
-            // LAN phones reaching the carrier's ePDG.
+            // LAN phones reaching the carrier's ePDG, through the WAN only.
+            let ike: Vec<&Rule> = in_chain(&on, "forward")
+                .filter(|r| r.iif(iface) && r.payload("udp", "dport", port))
+                .collect();
+            assert!(!ike.is_empty(), "{iface}: forwarded ike {port}");
             assert!(
-                in_chain(&on, "forward").any(|r| r.iif(iface) && r.payload("udp", "dport", port)),
-                "{iface}: forwarded ike {port}"
+                ike.iter().all(|r| r.meta("oifname", "ppp0")),
+                "{iface}: ike {port} forwarded beyond the WAN: {ike:?}"
             );
         }
     }
