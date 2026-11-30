@@ -42,8 +42,15 @@
 	const currentPath = $derived(page.url.pathname as string);
 	const isCollapsed = $derived(onNavigate ? false : sidebarState.isCollapsed);
 	const shortVersion = $derived(capabilitiesState.version?.split("+", 1)[0] ?? null);
+	// A name shows its first label (`lanforge.example.org` behind a reverse proxy filled the
+	// sidebar); an IP address shows whole. The tooltip keeps the full host.
+	const shortHost = $derived.by(() => {
+		const host = page.url.hostname;
+		const isIp = host.startsWith("[") || /^[\d.]+$/.test(host);
+		return isIp ? host : host.split(".", 1)[0];
+	});
 	const subtitle = $derived(
-		[page.url.hostname, shortVersion ? `v${shortVersion}` : null]
+		[shortHost, shortVersion ? `v${shortVersion}` : null]
 			.filter(Boolean)
 			.join(" · ") || "Router"
 	);
