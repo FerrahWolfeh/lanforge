@@ -216,6 +216,7 @@ import { errorMessage } from "$lib/utils";
 			</Dialog.Title>
 			<Dialog.Description>
 				Update the authentication password for user <strong class="text-foreground">{username}</strong>.
+				Your other sessions are signed out; this one stays.
 			</Dialog.Description>
 		</Dialog.Header>
 
