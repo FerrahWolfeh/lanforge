@@ -546,7 +546,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sqm_turns_offload_off_and_lan_joins_internal() {
+    fn firewall_effective_adjustments() {
         let fw = FirewallConfig {
             flow_offload: true,
             ..FirewallConfig::default()
@@ -556,19 +556,9 @@ mod tests {
         let internal = out.zones.iter().find(|z| z.name == "internal").unwrap();
         assert_eq!(internal.interfaces, vec!["lan0".to_string()]);
         assert!(fw.flow_offload, "the configured firewall is left as it is");
-    }
 
-    #[test]
-    fn without_sqm_the_admins_offload_stands() {
-        let fw = FirewallConfig {
-            flow_offload: true,
-            ..FirewallConfig::default()
-        };
         assert!(fw.effective(None, false, "lan0").flow_offload);
-    }
 
-    #[test]
-    fn the_pppoe_dataplane_turns_offload_and_bypasses_off() {
         let nft = PppoeNftablesConfig {
             flow_offload: false,
             bypass_dns: false,
@@ -578,15 +568,12 @@ mod tests {
         assert!(!out.flow_offload);
         assert!(!out.bypass_dns);
         assert!(out.bypass_vowifi);
-    }
 
-    #[test]
-    fn an_already_adjusted_firewall_is_unchanged() {
-        let mut fw = FirewallConfig {
+        let mut adjusted = FirewallConfig {
             flow_offload: false,
             ..FirewallConfig::default()
         };
-        fw.zones[0].interfaces = vec!["lan0".into()];
-        assert_eq!(fw.effective(None, true, "lan0"), fw);
+        adjusted.zones[0].interfaces = vec!["lan0".into()];
+        assert_eq!(adjusted.effective(None, true, "lan0"), adjusted);
     }
 }

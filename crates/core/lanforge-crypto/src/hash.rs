@@ -20,12 +20,6 @@ pub fn content_hash128(bytes: &[u8]) -> u128 {
     xxh3_128(bytes)
 }
 
-/// Computes a deterministic 16-character hexadecimal representation of the 64-bit content hash.
-#[must_use]
-pub fn content_hash_hex(bytes: &[u8]) -> String {
-    format!("{:016x}", content_hash64(bytes))
-}
-
 /// Computes a deterministic 8-character hexadecimal representation (lower 32 bits) of the content hash.
 #[must_use]
 pub fn content_hash_short_hex(bytes: &[u8]) -> String {
@@ -106,26 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_content_hash64_deterministic() {
-        let data = b"https://v.firebog.net/hosts/AdguardDNS.txt";
-        let h1 = content_hash64(data);
-        let h2 = content_hash64(data);
-        assert_eq!(h1, h2);
-        assert_ne!(h1, 0);
-    }
-
-    #[test]
-    fn test_content_hash_hex() {
-        let data = b"domain.test:A:1.2.3.4";
-        let hex = content_hash_hex(data);
-        assert_eq!(hex.len(), 16);
-        let short = content_hash_short_hex(data);
-        assert_eq!(short.len(), 8);
-        assert_eq!(&hex[8..], short);
-    }
-
-    #[test]
-    fn test_slugify() {
+    fn slugify_and_stable_id_or_hash() {
         assert_eq!(
             slugify("Steven Black's Ad-block!"),
             "steven-black-s-ad-block"
@@ -137,10 +112,7 @@ mod tests {
             "1-1-1-1-cloudflare-dns"
         );
         assert_eq!(slugify(""), "");
-    }
 
-    #[test]
-    fn test_stable_id_or_hash() {
         let data = b"rule:block:analytics.google.com";
         assert_eq!(
             stable_id_or_hash(Some("my-custom-rule"), data, "rule"),

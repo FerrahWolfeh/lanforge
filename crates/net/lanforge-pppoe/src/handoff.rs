@@ -219,14 +219,10 @@ mod tests {
     }
 
     #[test]
-    fn a_record_survives_its_encoding() {
+    fn record_roundtrip_and_rejection_of_damaged_or_wrong_version() {
         let rec = record();
-        assert_eq!(SessionRecord::decode(&rec.encode()), Some(rec));
-    }
-
-    #[test]
-    fn a_record_of_another_version_or_damaged_is_refused() {
-        let mut bytes = record().encode();
+        let mut bytes = rec.encode();
+        assert_eq!(SessionRecord::decode(&bytes), Some(rec));
         assert_eq!(SessionRecord::decode(&bytes[..bytes.len() / 2]), None);
         bytes[0] = RECORD_VERSION + 1;
         assert_eq!(SessionRecord::decode(&bytes), None);

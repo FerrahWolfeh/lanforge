@@ -894,14 +894,11 @@ addresses = ["udp://1.1.1.1:53", "udp://1.0.0.1:53",
 "#;
 
     #[test]
-    fn owner_file_reads_as_the_live_settings() {
+    fn owner_dns_file_roundtrips_as_live_settings() {
         let (dns, issues) = parse(OWNER_FILE).to_config();
         assert_eq!(issues, Vec::<String>::new());
         assert_eq!(dns, owner_settings());
-    }
 
-    #[test]
-    fn owner_settings_survive_the_file_exactly() {
         let (back, issues, text) = through_file(&owner_settings());
         assert_eq!(issues, Vec::<String>::new(), "{text}");
         assert_eq!(back, owner_settings(), "{text}");
@@ -932,7 +929,15 @@ addresses = ["udp://1.1.1.1:53", "udp://1.0.0.1:53",
     }
 
     #[test]
-    fn every_setting_survives_the_file_exactly() {
+    fn every_setting_and_defaults_survive_the_file_exactly() {
+        let (back_def, issues_def, text_def) = through_file(&DnsSettings::default());
+        assert_eq!(issues_def, Vec::<String>::new(), "{text_def}");
+        assert_eq!(back_def, DnsSettings::default(), "{text_def}");
+        assert_eq!(
+            parse("[dns]\n").to_config(),
+            (DnsSettings::default(), Vec::new())
+        );
+
         let dns = DnsSettings {
             enabled: false,
             listen: Some("192.168.1.1:53, [fd00::1]:53".parse().unwrap()),
@@ -1001,51 +1006,18 @@ addresses = ["udp://1.1.1.1:53", "udp://1.0.0.1:53",
     }
 
     #[test]
-    fn defaults_survive_the_file_exactly() {
-        let (back, issues, text) = through_file(&DnsSettings::default());
-        assert_eq!(issues, Vec::<String>::new(), "{text}");
-        assert_eq!(back, DnsSettings::default(), "{text}");
-        assert_eq!(
-            parse("[dns]\n").to_config(),
-            (DnsSettings::default(), Vec::new())
-        );
-    }
-
-    #[test]
-    fn rewrite_value_forms_read_as_rules() {
+    fn rewrite_value_forms_and_default_upstream_ports() {
         let file = parse(
             r#"
+[dns.upstreams.x]
+addresses = ["1.1.1.1", "udp://[2606:4700:4700::1111]", "tls://one.one.one.one@1.1.1.1", "https://1.1.1.1#lan"]
+
 [dns.rewrites]
 "one.lan" = "192.168.1.10"
 "two.lan" = ["192.168.1.11", "fd00::11"]
 "pixie.lan" = { answer = "dev:pixie", fallback = ["192.168.1.50", "fd00::50"] }
 "v4.lan" = { answer = "dev:pixie", rtype = "a" }
 "mixed.lan" = ["192.168.1.12", { answer = "dev:pixie", rtype = "AAAA" }]
-"#,
-        );
-        let (dns, issues) = file.to_config();
-        assert_eq!(issues, Vec::<String>::new());
-        assert_eq!(
-            dns.rewrites,
-            vec![
-                rule("one.lan", DnsRecordType::A, "192.168.1.10"),
-                rule("two.lan", DnsRecordType::A, "192.168.1.11"),
-                rule("two.lan", DnsRecordType::AAAA, "fd00::11"),
-                rule("pixie.lan", DnsRecordType::Device, "dev:pixie|192.168.1.50"),
-                rule("pixie.lan", DnsRecordType::Device, "dev:pixie|fd00::50"),
-                rule("v4.lan", DnsRecordType::A, "dev:pixie"),
-                rule("mixed.lan", DnsRecordType::A, "192.168.1.12"),
-                rule("mixed.lan", DnsRecordType::AAAA, "dev:pixie"),
-            ]
-        );
-    }
-
-    #[test]
-    fn upstream_without_a_port_takes_the_protocols_own() {
-        let file = parse(
-            r#"
-[dns.upstreams.x]
-addresses = ["1.1.1.1", "udp://[2606:4700:4700::1111]", "tls://one.one.one.one@1.1.1.1", "https://1.1.1.1#lan"]
 "#,
         );
         let (dns, issues) = file.to_config();
@@ -1058,6 +1030,19 @@ addresses = ["1.1.1.1", "udp://[2606:4700:4700::1111]", "tls://one.one.one.one@1
                 "udp://[2606:4700:4700::1111]:53",
                 "tls://one.one.one.one@1.1.1.1:853",
                 "https://1.1.1.1:443#lan",
+            ]
+        );
+        assert_eq!(
+            dns.rewrites,
+            vec![
+                rule("one.lan", DnsRecordType::A, "192.168.1.10"),
+                rule("two.lan", DnsRecordType::A, "192.168.1.11"),
+                rule("two.lan", DnsRecordType::AAAA, "fd00::11"),
+                rule("pixie.lan", DnsRecordType::Device, "dev:pixie|192.168.1.50"),
+                rule("pixie.lan", DnsRecordType::Device, "dev:pixie|fd00::50"),
+                rule("v4.lan", DnsRecordType::A, "dev:pixie"),
+                rule("mixed.lan", DnsRecordType::A, "192.168.1.12"),
+                rule("mixed.lan", DnsRecordType::AAAA, "dev:pixie"),
             ]
         );
     }

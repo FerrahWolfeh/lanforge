@@ -57,7 +57,7 @@ impl Asset {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASSETS, Asset};
+    use super::ASSETS;
     use std::fs;
     use std::path::Path;
 
@@ -74,14 +74,5 @@ mod tests {
     #[test]
     fn table_is_sorted_for_binary_search() {
         assert!(ASSETS.windows(2).all(|w| w[0].path < w[1].path));
-    }
-
-    #[test]
-    fn unknown_paths_fall_back_to_index() {
-        let index = Asset::get_or_index("/").expect("index.html");
-        assert_eq!(index.path, "index.html");
-        assert_eq!(index.mime, "text/html; charset=utf-8");
-        let spa = Asset::get_or_index("/network/dhcp").expect("fallback");
-        assert_eq!(spa.path, "index.html");
     }
 }

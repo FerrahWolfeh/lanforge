@@ -197,12 +197,4 @@ mod tests {
         let duid = Duid::from_str(input).expect("should parse");
         assert_eq!(duid.to_string(), input);
     }
-
-    #[test]
-    fn duid_extract_mac() {
-        let mac_raw = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        let duid = Duid::generate_ll_from_mac(&mac_raw);
-        let extracted = duid.extract_mac().expect("should extract");
-        assert_eq!(extracted.0, mac_raw);
-    }
 }

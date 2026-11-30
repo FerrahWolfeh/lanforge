@@ -42,10 +42,12 @@
 - **Every bug fix needs a regression test failing on the old code.** Prove via `git worktree add --detach <dir> <hash>` with its own `CARGO_TARGET_DIR`, watch it fail, then remove worktree and `cargo clean -p <touched crates>`.
 - Test the **real entry point** (`serve`, API handlers); reproduce hardware bugs with `::inert()` / `with_transport`. Scope script edits in tests to the target function.
 - **One test binary per crate:** Integration tests live in `src/integration_tests/` (shared helpers in `common/`), not `tests/` (except `CARGO_BIN_EXE_*` or `#[global_allocator]`); run one module via `cargo test -p <crate> integration_tests::<mod>::`.
-- **Write tests that earn their keep (no test bloat):** Add tests only where real regressions hide (RFC/wire edges, security boundaries, state machines, concurrency/shutdown/rebind races, serialization/migration/set-aside contracts, hardware bugs).
-  - Never test trivial `Default`/constructors/getters/setters, `Display`/`FromStr` on small enums, zero-assertion stdout `render_*` smoke tests, `clap` derives, stdlib/crate mechanics (`serde`, `AtomicU64`, `broadcast`, `Vec::push`), or the `inert()` channel harness itself.
-  - Test once at the owning layer (never re-test `lanforge-api-dispatch` CRUD via `lanforge-http`, or spawn service crates in `bin/lanforge` without the supervisor).
-  - Extend existing scenarios or table-driven tests instead of adding single-test files or duplicating harnesses; use `#[tokio::test(start_paused = true)]` over wall-clock `sleep`s; skip `DbWorker`/Argon2id when unneeded.
+- **Write tests that earn their keep (anti-bloat gates):**
+  - **Zero new tests is valid** for refactors, wiring, or code already covered by existing tests — never add tests just to pad a PR.
+  - **Extend before adding (budget):** default to adding a case/row to an existing test rather than a new `#[test]` (and never a new file for 1–2 tests). Budget: 1 regression test per bug fix; 1–2 invariant tests per feature (group by lifecycle/invariant, never 1 `#[test]` per field, flag, or enum variant).
+  - **Prove falsifiability:** every test must call real production code and be able to fail for a specific regression. Every negative assertion (`is_none`, `is_empty`, `!contains`) must prove the positive precondition first (e.g., seed before delete; assert the exact format appears when enabled). Never inline-mirror production logic inside a test.
+  - **No dead-code life support:** when deleting or replacing production callers, delete their tests too — never keep production methods alive solely for tests.
+  - **Skip noise:** never test `Default`/constructors/getters/setters, trivial `Display`/`FromStr`, zero-assertion stdout `render_*` smoke tests, `clap` derives, stdlib/crate mechanics (`serde`, `AtomicU64`, `broadcast`, `Vec`), or `inert()` channel plumbing. Test once at the owning layer; use `#[tokio::test(start_paused = true)]` over wall-clock `sleep`s; skip `DbWorker`/Argon2id when unneeded.
 
 ## Commits, Releases & Commands
 - Work on a branch, never `main`; never push/rewrite published history unless asked; never bypass commit signing/hooks. One coherent, revertible Conventional Commit per fix/feature (must build & pass tests).

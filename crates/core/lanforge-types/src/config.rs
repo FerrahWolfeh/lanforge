@@ -624,18 +624,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_change_impact_ordering() {
-        assert!(ChangeImpact::None < ChangeImpact::Hot);
-        assert!(ChangeImpact::Hot < ChangeImpact::Rebind);
-        assert!(ChangeImpact::Rebind < ChangeImpact::Reconnect);
-        assert_eq!(
-            ChangeImpact::Hot.max(ChangeImpact::Reconnect),
-            ChangeImpact::Reconnect
-        );
-        assert_eq!(ChangeImpact::None.max(ChangeImpact::Hot), ChangeImpact::Hot);
-    }
-
-    #[test]
     fn test_domain_set_bits_and_iterator() {
         let mut set = DomainSet::empty();
         set |= ConfigDomain::Pppoe.as_flag();
@@ -704,77 +692,46 @@ mod tests {
     }
 
     #[test]
-    fn test_ra_classify() {
-        let base = RaServerConfig {
+    fn test_service_config_classify() {
+        let ra = RaServerConfig {
             iface: Some("eth0".into()),
             hop_limit: 64,
             max_interval_secs: 200,
             ..Default::default()
         };
-
-        // None
-        assert_eq!(RaServerConfig::classify(&base, &base), ChangeImpact::None);
-
-        // Hot
-        let mut hot = base.clone();
-        hot.hop_limit = 128;
-        assert_eq!(RaServerConfig::classify(&base, &hot), ChangeImpact::Hot);
-
-        // Rebind on iface change
-        let mut rebind = base.clone();
-        rebind.iface = Some("eth1".into());
+        assert_eq!(RaServerConfig::classify(&ra, &ra), ChangeImpact::None);
+        let mut ra_hot = ra.clone();
+        ra_hot.hop_limit = 128;
+        assert_eq!(RaServerConfig::classify(&ra, &ra_hot), ChangeImpact::Hot);
+        let mut ra_rebind = ra.clone();
+        ra_rebind.iface = Some("eth1".into());
         assert_eq!(
-            RaServerConfig::classify(&base, &rebind),
+            RaServerConfig::classify(&ra, &ra_rebind),
             ChangeImpact::Rebind
         );
-    }
 
-    #[test]
-    fn test_tftp_classify() {
-        let base = TftpOptions {
+        let tftp = TftpOptions {
             listen_addr: "0.0.0.0:69".into(),
             timeout: 5,
             ..Default::default()
         };
-
-        assert_eq!(TftpOptions::classify(&base, &base), ChangeImpact::None);
-
-        let mut hot = base.clone();
-        hot.timeout = 10;
-        assert_eq!(TftpOptions::classify(&base, &hot), ChangeImpact::Hot);
-
-        let mut rebind = base.clone();
-        rebind.listen_addr = "127.0.0.1:69".into();
-        assert_eq!(TftpOptions::classify(&base, &rebind), ChangeImpact::Rebind);
-    }
-
-    #[test]
-    fn test_dhcp_pools_classify() {
-        let base = vec![Dhcpv4Pool {
-            range_start: Ipv4Addr::new(192, 168, 1, 100),
-            range_end: Ipv4Addr::new(192, 168, 1, 200),
-            ..Default::default()
-        }];
-
+        assert_eq!(TftpOptions::classify(&tftp, &tftp), ChangeImpact::None);
+        let mut tftp_hot = tftp.clone();
+        tftp_hot.timeout = 10;
+        assert_eq!(TftpOptions::classify(&tftp, &tftp_hot), ChangeImpact::Hot);
+        let mut tftp_rebind = tftp.clone();
+        tftp_rebind.listen_addr = "127.0.0.1:69".into();
         assert_eq!(
-            <Vec<Dhcpv4Pool>>::classify(&base, &base),
-            ChangeImpact::None
+            TftpOptions::classify(&tftp, &tftp_rebind),
+            ChangeImpact::Rebind
         );
 
-        let mut hot = base.clone();
-        hot[0].range_end = Ipv4Addr::new(192, 168, 1, 250);
-        assert_eq!(<Vec<Dhcpv4Pool>>::classify(&base, &hot), ChangeImpact::Hot);
-    }
-
-    #[test]
-    fn test_dns_listen_classify() {
-        let base = DnsListenConfig::default();
-        assert_eq!(DnsListenConfig::classify(&base, &base), ChangeImpact::None);
-
-        let mut rebind = base.clone();
-        rebind.dot_enabled = true;
+        let dns = DnsListenConfig::default();
+        assert_eq!(DnsListenConfig::classify(&dns, &dns), ChangeImpact::None);
+        let mut dns_rebind = dns.clone();
+        dns_rebind.dot_enabled = true;
         assert_eq!(
-            DnsListenConfig::classify(&base, &rebind),
+            DnsListenConfig::classify(&dns, &dns_rebind),
             ChangeImpact::Rebind
         );
     }

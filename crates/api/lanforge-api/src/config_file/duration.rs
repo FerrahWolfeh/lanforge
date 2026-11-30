@@ -162,7 +162,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_human_duration_parsing() {
+    fn test_human_duration_parse_display_and_serde() {
         assert_eq!(
             HumanDuration::from_str("12h").unwrap(),
             HumanDuration(43200)
@@ -177,19 +177,13 @@ mod tests {
             HumanDuration::from_str("86400").unwrap(),
             HumanDuration(86400)
         );
-    }
 
-    #[test]
-    fn test_human_duration_display() {
         assert_eq!(HumanDuration(43200).to_string(), "12h");
         assert_eq!(HumanDuration(1800).to_string(), "30m");
         assert_eq!(HumanDuration(172800).to_string(), "2d");
         assert_eq!(HumanDuration(45).to_string(), "45s");
         assert_eq!(HumanDuration(0).to_string(), "0s");
-    }
 
-    #[test]
-    fn test_human_duration_serde() {
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
         struct S {
             lease: HumanDuration,

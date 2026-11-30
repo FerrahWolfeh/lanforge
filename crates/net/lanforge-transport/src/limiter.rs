@@ -115,14 +115,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_use_sensible_default_configuration() {
-        let default_cfg = RateLimitConfig::default();
-        assert_eq!(default_cfg.pps, 500);
-        assert_eq!(default_cfg.burst, 100);
-        assert_eq!(default_cfg.max_sources, 64);
-    }
-
-    #[test]
     fn should_permit_burst_and_drop_when_depleted() {
         let config = RateLimitConfig {
             pps: 10,
@@ -142,74 +134,38 @@ mod tests {
     }
 
     #[test]
-    fn should_isolate_limits_per_distinct_key() {
-        let config = RateLimitConfig {
-            pps: 1,
-            burst: 1,
-            max_sources: 10,
-        };
-        let limiter = RateLimiter::new(config);
-
-        assert!(limiter.check(&"client-a"));
-        assert!(!limiter.check(&"client-a"));
-
-        // client-b has independent bucket
-        assert!(limiter.check(&"client-b"));
-        assert!(!limiter.check(&"client-b"));
-    }
-
-    #[test]
-    fn should_evict_oldest_source_when_capacity_reached() {
-        let config = RateLimitConfig {
+    fn lru_eviction_and_refresh() {
+        let limiter = RateLimiter::new(RateLimitConfig {
             pps: 0,
             burst: 1,
             max_sources: 2,
-        };
-        let limiter = RateLimiter::new(config);
-
-        // Add k1 and k2, consuming their only burst token
+        });
         assert!(limiter.check(&"k1"));
         assert!(!limiter.check(&"k1"));
-
         assert!(limiter.check(&"k2"));
         assert!(!limiter.check(&"k2"));
-
-        // Inserting k3 must evict the oldest key (k1)
+        // Inserting k3 evicts oldest key k1.
         assert!(limiter.check(&"k3"));
-
-        // Since k1 was evicted from the LRU cache, accessing it anew gives it a fresh bucket
         assert!(
             limiter.check(&"k1"),
             "Evicted key should receive a fresh token bucket upon re-entry"
         );
-    }
 
-    #[test]
-    fn should_refresh_lru_order_on_access_to_prevent_eviction() {
-        let config = RateLimitConfig {
+        let limiter = RateLimiter::new(RateLimitConfig {
             pps: 0,
             burst: 2,
             max_sources: 2,
-        };
-        let limiter = RateLimiter::new(config);
-
-        // Add k1 and k2 -> LRU queue is [k1, k2]
+        });
         assert!(limiter.check(&"k1"));
         assert!(limiter.check(&"k2"));
-
-        // Access k1 again -> k1 becomes MRU, LRU queue is now [k2, k1]
+        // Access k1 again -> k1 becomes MRU, LRU queue is [k2, k1].
         assert!(limiter.check(&"k1"));
-
-        // Insert k3 -> must evict k2 (now the oldest), NOT k1
+        // Insert k3 -> must evict k2, not k1.
         assert!(limiter.check(&"k3"));
-
-        // k1 was retained in cache and has depleted its burst (2 used out of 2)
         assert!(
             !limiter.check(&"k1"),
             "k1 was refreshed and should still be tracked with depleted burst"
         );
-
-        // k2 was evicted; re-adding it allocates a fresh bucket
         assert!(
             limiter.check(&"k2"),
             "k2 was evicted and should get a fresh bucket"

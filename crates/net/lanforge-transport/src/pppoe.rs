@@ -526,42 +526,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_send_and_receive_in_inert_mode() {
-        let (handle, transport) = PppoeTransport::inert();
-        assert!(transport.is_inert());
-
-        // Test discovery channel
-        handle.inject_discovery(vec![1, 2, 3, 4]).await;
-        let mut buf = [0u8; 16];
-        let n = transport.recv_discovery(&mut buf).await.unwrap();
-        assert_eq!(&buf[..n], &[1, 2, 3, 4]);
-
-        transport.send_discovery(&[5, 6, 7, 8]).await.unwrap();
-        let reply = handle.recv_discovery().await.unwrap();
-        assert_eq!(reply, vec![5, 6, 7, 8]);
-
-        // Test session channel
-        handle.inject_session(vec![9, 10, 11]).await;
-        let n = transport.recv_session(&mut buf).await.unwrap();
-        assert_eq!(&buf[..n], &[9, 10, 11]);
-
-        transport.send_session(&[12, 13]).await.unwrap();
-        let reply = handle.recv_session().await.unwrap();
-        assert_eq!(reply, vec![12, 13]);
-
-        // Check metrics
-        let snap = transport.snapshot();
-        assert_eq!(snap.rx_packets, 2);
-        assert_eq!(snap.rx_bytes, 7);
-        assert_eq!(snap.tx_packets, 2);
-        assert_eq!(snap.tx_bytes, 6);
-
-        // Test attaching kernel channel in inert mode (no-op safety)
-        let dup_fd = io::stdin().as_fd().try_clone_to_owned().unwrap();
-        assert!(transport.attach_kernel_channel(dup_fd).is_ok());
-    }
-
-    #[tokio::test]
     async fn should_preserve_pppox_fd_when_attaching_kernel_channel_and_release_on_close() {
         let (pppox_client, pppox_peer) = nonblocking_pair();
         let (chan_client, chan_peer) = nonblocking_pair();

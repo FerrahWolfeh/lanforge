@@ -636,7 +636,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_ipcp_nak() {
+    fn ipcp_request_build_and_option_parsing() {
         // IPCP Configure-Nak:
         // 0x80 0x21 (Proto)
         // 0x03 (Code: Nak)
@@ -645,7 +645,7 @@ mod tests {
         // Opt 3 (Len 6): 192.168.100.50
         // Opt 129 (Len 6): 1.1.1.1
         // Opt 131 (Len 6): 1.0.0.1
-        let packet = vec![
+        let nak_packet = vec![
             0x80, 0x21, // Proto
             0x03, // Code: Nak
             0x01, // ID
@@ -659,48 +659,24 @@ mod tests {
         let mut dns1 = Ipv4Addr::UNSPECIFIED;
         let mut dns2 = Ipv4Addr::UNSPECIFIED;
 
-        parse_ipcp_nak(&packet, 22, &mut ip, &mut dns1, &mut dns2);
+        parse_ipcp_nak(&nak_packet, 22, &mut ip, &mut dns1, &mut dns2);
 
         assert_eq!(ip, Ipv4Addr::new(192, 168, 100, 50));
         assert_eq!(dns1, Ipv4Addr::new(1, 1, 1, 1));
         assert_eq!(dns2, Ipv4Addr::new(1, 0, 0, 1));
-    }
 
-    #[test]
-    fn test_parse_peer_ip() {
-        let packet = vec![
+        let req_packet = vec![
             0x80, 0x21, // Proto
             0x01, // Code: Req
             0x01, // ID
             0x00, 0x0a, // Len: 10
             0x03, 0x06, 10, 0, 0, 1, // IP
         ];
+        assert_eq!(
+            parse_peer_ip(&req_packet, 10),
+            Some(Ipv4Addr::new(10, 0, 0, 1))
+        );
 
-        let peer = parse_peer_ip(&packet, 10);
-        assert_eq!(peer, Some(Ipv4Addr::new(10, 0, 0, 1)));
-    }
-
-    #[test]
-    fn test_parse_peer_v6_ifid() {
-        let packet = vec![
-            0x80, 0x57, // Proto: IPv6CP
-            0x01, // Code: Req
-            0x01, // ID
-            0x00, 0x0e, // Len: 14
-            0x01, 0x0a, 0x02, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, // IFID
-        ];
-
-        let peer_v6 = parse_peer_v6_ifid(&packet, 14);
-        assert!(peer_v6.is_some());
-        let addr = peer_v6.unwrap();
-        assert_eq!(addr.octets()[0], 0xfe);
-        assert_eq!(addr.octets()[1], 0x80);
-        assert_eq!(addr.octets()[8], 0x02);
-        assert_eq!(addr.octets()[15], 0x77);
-    }
-
-    #[test]
-    fn test_build_ipcp_req_with_dns() {
         let ip = Ipv4Addr::new(192, 168, 1, 10);
         let dns1 = Ipv4Addr::new(1, 1, 1, 1);
         let dns2 = Ipv4Addr::new(8, 8, 8, 8);
@@ -722,7 +698,23 @@ mod tests {
     }
 
     #[test]
-    fn test_build_ipv6cp_req() {
+    fn ipv6cp_request_build_and_ifid_parsing() {
+        let packet = vec![
+            0x80, 0x57, // Proto: IPv6CP
+            0x01, // Code: Req
+            0x01, // ID
+            0x00, 0x0e, // Len: 14
+            0x01, 0x0a, 0x02, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, // IFID
+        ];
+
+        let peer_v6 = parse_peer_v6_ifid(&packet, 14);
+        assert!(peer_v6.is_some());
+        let addr = peer_v6.unwrap();
+        assert_eq!(addr.octets()[0], 0xfe);
+        assert_eq!(addr.octets()[1], 0x80);
+        assert_eq!(addr.octets()[8], 0x02);
+        assert_eq!(addr.octets()[15], 0x77);
+
         let ifid = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
         let pkt = build_ipv6cp_req(3, ifid);
         assert_eq!(pkt.len(), 16);

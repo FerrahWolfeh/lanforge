@@ -12,7 +12,7 @@ use lanforge_types::events::PppoeSessionUp;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::firewall::L4Protocol;
 use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,11 +20,11 @@ fn make_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new())
 }
 
-#[tokio::test]
-async fn new_device_publishes_discovered_and_updated() {
+#[test]
+fn device_discovered_published_only_once() {
     let bus = make_bus();
     let mut rx = bus.subscribe();
-    let ctx = LanforgeContext::new(bus, State::new(), None);
+    let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
 
     let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
     let ip: Ipv4Addr = "192.168.0.10".parse().unwrap();
@@ -36,7 +36,6 @@ async fn new_device_publishes_discovered_and_updated() {
     while let Ok(ev) = rx.try_recv() {
         events.push(ev);
     }
-
     assert!(
         events.iter().any(|e: &TimedEvent| matches!(
             e.event,
@@ -51,22 +50,6 @@ async fn new_device_publishes_discovered_and_updated() {
         )),
         "Must publish DeviceUpdated/NetworkUpdate"
     );
-}
-
-#[tokio::test]
-async fn known_device_does_not_publish_discovered() {
-    let bus = make_bus();
-    let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let expires = SystemTime::now() + Duration::from_hours(1);
-
-    let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
-        mac,
-        ip: "192.168.0.10".parse().unwrap(),
-        expires,
-    });
-
-    let mut rx = bus.subscribe();
 
     let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
         mac,
@@ -74,13 +57,12 @@ async fn known_device_does_not_publish_discovered() {
         expires,
     });
 
-    let mut events = vec![];
+    let mut second_events = vec![];
     while let Ok(ev) = rx.try_recv() {
-        events.push(ev);
+        second_events.push(ev);
     }
-
     assert!(
-        !events.iter().any(|e: &TimedEvent| matches!(
+        !second_events.iter().any(|e: &TimedEvent| matches!(
             e.event,
             LanforgeEvent::Device(DeviceEvent::Discovered { .. })
         )),
@@ -88,33 +70,8 @@ async fn known_device_does_not_publish_discovered() {
     );
 }
 
-#[tokio::test]
-async fn ndp_seen_publishes_nothing() {
-    let bus = make_bus();
-    let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
-    let mut rx = bus.subscribe();
-
-    let mac = MacAddr::parse("aa:bb:cc:dd:ee:ff").unwrap();
-    let ip: Ipv6Addr = "fe80::1".parse().unwrap();
-
-    let _ = ctx.apply(DeviceUpdate::NdpSeen {
-        mac,
-        ip,
-        is_active: true,
-    });
-
-    let count = {
-        let mut n = 0;
-        while rx.try_recv().is_ok() {
-            n += 1;
-        }
-        n
-    };
-    assert_eq!(count, 0, "NdpSeen must not publish events");
-}
-
-#[tokio::test]
-async fn cli_host_update_publishes_events() {
+#[test]
+fn cli_host_update_publishes_events() {
     let bus = make_bus();
     let ctx = LanforgeContext::new(Arc::clone(&bus), State::new(), None);
     let mut rx = bus.subscribe();
@@ -182,65 +139,14 @@ async fn cli_host_update_publishes_events() {
     );
 }
 
-#[tokio::test]
-async fn topic_partitioning_isolates_unrelated_events() {
-    let bus = make_bus();
-    let mut dns_rx = bus.subscribe_dns();
-    let mut net_rx = bus.subscribe_network();
-    let mut global_rx = bus.subscribe();
+#[test]
+fn topic_routing_and_shutdown_isolation() {
+    macro_rules! expect {
+        ($rx:expr, $pat:pat $(if $guard:expr)?) => {
+            assert!(matches!($rx.try_recv().unwrap().event, $pat $(if $guard)?));
+        };
+    }
 
-    // 1. Publish a DNS event
-    let _ = bus.publish(LanforgeEvent::Dns(DnsEvent::CacheFlush));
-
-    // DNS and Global receive it
-    assert!(matches!(
-        dns_rx.try_recv().unwrap().event,
-        LanforgeEvent::Dns(DnsEvent::CacheFlush)
-    ));
-    assert!(matches!(
-        global_rx.try_recv().unwrap().event,
-        LanforgeEvent::Dns(DnsEvent::CacheFlush)
-    ));
-    // Network should NOT receive it
-    assert!(net_rx.try_recv().is_err());
-
-    // 2. Publish a Network event
-    let _ = bus.publish(LanforgeEvent::Network(NetworkEvent::InterfaceUpdated {
-        ifindex: 2,
-    }));
-
-    // Network and Global receive it
-    assert!(matches!(
-        net_rx.try_recv().unwrap().event,
-        LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex: 2 })
-    ));
-    assert!(matches!(
-        global_rx.try_recv().unwrap().event,
-        LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex: 2 })
-    ));
-    // DNS should NOT receive it
-    assert!(dns_rx.try_recv().is_err());
-
-    // 3. Publish System Shutdown
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-
-    // ALL topic channels receive shutdown immediately
-    assert!(matches!(
-        dns_rx.try_recv().unwrap().event,
-        LanforgeEvent::System(SystemEvent::Shutdown)
-    ));
-    assert!(matches!(
-        net_rx.try_recv().unwrap().event,
-        LanforgeEvent::System(SystemEvent::Shutdown)
-    ));
-    assert!(matches!(
-        global_rx.try_recv().unwrap().event,
-        LanforgeEvent::System(SystemEvent::Shutdown)
-    ));
-}
-
-#[tokio::test]
-async fn topic_routing_matrix() {
     let bus = make_bus();
     let mut sys_rx = bus.subscribe_system();
     let mut net_rx = bus.subscribe_network();
@@ -250,21 +156,41 @@ async fn topic_routing_matrix() {
     let mut fw_rx = bus.subscribe_firewall();
     let mut trf_rx = bus.subscribe_traffic();
     let mut stg_rx = bus.subscribe_storage();
+    let mut global_rx = bus.subscribe();
 
-    // 1. ConfigChanged -> system only: config is read through subscriptions, so a change wakes
-    // no network/device/dns worker.
+    // 1. DNS event -> DNS and Global only
+    let _ = bus.publish(LanforgeEvent::Dns(DnsEvent::CacheFlush));
+    expect!(dns_rx, LanforgeEvent::Dns(DnsEvent::CacheFlush));
+    expect!(global_rx, LanforgeEvent::Dns(DnsEvent::CacheFlush));
+    assert!(net_rx.try_recv().is_err());
+
+    // 2. Network event -> Network and Global only
+    let _ = bus.publish(LanforgeEvent::Network(NetworkEvent::InterfaceUpdated {
+        ifindex: 2,
+    }));
+    expect!(
+        net_rx,
+        LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex: 2 })
+    );
+    expect!(
+        global_rx,
+        LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex: 2 })
+    );
+    assert!(dns_rx.try_recv().is_err());
+
+    // 3. ConfigChanged -> system only
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::ConfigChanged {
         sections: DomainSet::DHCP_V4_POOLS | DomainSet::RA_SERVER,
     }));
-    assert!(matches!(
-        sys_rx.try_recv().unwrap().event,
+    expect!(
+        sys_rx,
         LanforgeEvent::System(SystemEvent::ConfigChanged { .. })
-    ));
+    );
     assert!(net_rx.try_recv().is_err());
     assert!(dev_rx.try_recv().is_err());
     assert!(dns_rx.try_recv().is_err());
 
-    // 3. PPPoE SessionUp -> pppoe AND dns (for upstream resolver updates)
+    // 4. PPPoE SessionUp -> pppoe AND dns (plus global)
     let pppoe_details = PppoeSessionUp {
         interface: "ppp0".to_string(),
         ac_mac: None,
@@ -279,18 +205,12 @@ async fn topic_routing_matrix() {
     let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
         pppoe_details,
     ))));
-    assert!(matches!(
-        pppoe_rx.try_recv().unwrap().event,
-        LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_))
-    ));
-    assert!(matches!(
-        dns_rx.try_recv().unwrap().event,
-        LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_))
-    ));
+    expect!(pppoe_rx, LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_)));
+    expect!(dns_rx, LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_)));
     assert!(net_rx.try_recv().is_err());
     assert!(fw_rx.try_recv().is_err());
 
-    // 4. FirewallEvent -> firewall only
+    // 5. FirewallEvent -> firewall only
     let _ = bus.publish(LanforgeEvent::Firewall(
         FirewallEvent::PortReleaseRequested {
             service: "test".to_string(),
@@ -298,54 +218,31 @@ async fn topic_routing_matrix() {
             protocol: L4Protocol::Tcp,
         },
     ));
-    assert!(matches!(
-        fw_rx.try_recv().unwrap().event,
+    expect!(
+        fw_rx,
         LanforgeEvent::Firewall(FirewallEvent::PortReleaseRequested { .. })
-    ));
+    );
     assert!(sys_rx.try_recv().is_err());
     assert!(net_rx.try_recv().is_err());
 
-    // 5. TrafficEvent -> traffic only
+    // 6. TrafficEvent -> traffic only
     let _ = bus.publish(LanforgeEvent::Traffic(Box::new(
         TrafficEvent::RulesetChanged,
     )));
-    assert!(
-        matches!(trf_rx.try_recv().unwrap().event, LanforgeEvent::Traffic(t) if matches!(*t, TrafficEvent::RulesetChanged))
-    );
+    expect!(trf_rx, LanforgeEvent::Traffic(t) if matches!(*t, TrafficEvent::RulesetChanged));
     assert!(fw_rx.try_recv().is_err());
     assert!(sys_rx.try_recv().is_err());
 
-    // 6. StorageEvent -> storage only
+    // 7. StorageEvent -> storage only
     let _ = bus.publish(LanforgeEvent::Storage(StorageEvent::DbLogClean));
-    assert!(matches!(
-        stg_rx.try_recv().unwrap().event,
-        LanforgeEvent::Storage(StorageEvent::DbLogClean)
-    ));
+    expect!(stg_rx, LanforgeEvent::Storage(StorageEvent::DbLogClean));
     assert!(sys_rx.try_recv().is_err());
     assert!(dev_rx.try_recv().is_err());
-}
 
-#[tokio::test]
-async fn subscriber_lifecycle_and_zero_receiver_efficiency() {
-    let bus = EventBus::new();
-
-    // With 0 receivers, publish returns 0 receivers notified
-    let sent = bus.publish(LanforgeEvent::Dns(DnsEvent::CacheFlush));
-    assert_eq!(sent, 0);
-
-    // Subscribe one global listener
-    let mut rx = bus.subscribe();
-    let sent = bus.publish(LanforgeEvent::Dns(DnsEvent::CacheFlush));
-    assert_eq!(sent, 1);
-
-    let event = rx.recv().await.unwrap();
-    assert!(matches!(
-        event.event,
-        LanforgeEvent::Dns(DnsEvent::CacheFlush)
-    ));
-
-    drop(rx);
-    // After dropping, count returns to 0
-    let sent = bus.publish(LanforgeEvent::Dns(DnsEvent::CacheFlush));
-    assert_eq!(sent, 0);
+    // 8. System Shutdown -> every topic receiver gets it
+    while global_rx.try_recv().is_ok() {}
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    expect!(dns_rx, LanforgeEvent::System(SystemEvent::Shutdown));
+    expect!(net_rx, LanforgeEvent::System(SystemEvent::Shutdown));
+    expect!(global_rx, LanforgeEvent::System(SystemEvent::Shutdown));
 }

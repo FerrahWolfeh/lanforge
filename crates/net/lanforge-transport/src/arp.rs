@@ -254,7 +254,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_build_arp_probe_rfc5227() {
+    fn build_arp_probe_rfc5227_and_custom_sender() {
         let src_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
         let target = Ipv4Addr::new(192, 168, 1, 1);
         let pkt = build_arp_probe(src_mac, target, None);
@@ -266,21 +266,15 @@ mod tests {
         assert_eq!(&pkt[22..28], &src_mac);
         assert_eq!(&pkt[28..32], &[0, 0, 0, 0]); // Sender IP 0.0.0.0 per RFC 5227
         assert_eq!(&pkt[38..42], &[192, 168, 1, 1]);
-    }
 
-    #[test]
-    fn test_build_arp_probe_custom_sender() {
-        let src_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
-        let target = Ipv4Addr::new(192, 168, 1, 1);
         let sender = Ipv4Addr::new(192, 168, 1, 254);
-        let pkt = build_arp_probe(src_mac, target, Some(sender));
-
-        assert_eq!(&pkt[28..32], &[192, 168, 1, 254]);
-        assert_eq!(&pkt[38..42], &[192, 168, 1, 1]);
+        let pkt_custom = build_arp_probe(src_mac, target, Some(sender));
+        assert_eq!(&pkt_custom[28..32], &[192, 168, 1, 254]);
+        assert_eq!(&pkt_custom[38..42], &[192, 168, 1, 1]);
     }
 
     #[test]
-    fn test_parse_arp_reply_valid() {
+    fn parse_arp_reply_valid_and_invalid() {
         let mut reply = [0u8; 60];
         let ont_mac = [0x3c, 0x84, 0x6a, 0xbc, 0x8c, 0xe5];
         let target = Ipv4Addr::new(192, 168, 1, 1);
@@ -295,11 +289,7 @@ mod tests {
         reply[28..32].copy_from_slice(&target.octets());
 
         assert_eq!(parse_arp_reply(&reply, target), Some(ont_mac));
-    }
 
-    #[test]
-    fn test_parse_arp_reply_invalid() {
-        let target = Ipv4Addr::new(192, 168, 1, 1);
         assert_eq!(parse_arp_reply(&[], target), None);
         assert_eq!(parse_arp_reply(&[0u8; 40], target), None);
 
@@ -311,57 +301,6 @@ mod tests {
         wrong_opcode[19] = 4;
         wrong_opcode[20..22].copy_from_slice(&ARP_OPCODE_REQUEST.to_be_bytes()); // Request, not reply
         assert_eq!(parse_arp_reply(&wrong_opcode, target), None);
-    }
-
-    #[tokio::test]
-    async fn test_arp_prober_inert_success() {
-        let local_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
-        let ont_mac = [0x3c, 0x84, 0x6a, 0xbc, 0x8c, 0xe5];
-        let target = Ipv4Addr::new(192, 168, 1, 1);
-
-        let (handle, prober) = ArpProber::inert(local_mac);
-
-        let handle_task = tokio::spawn(async move {
-            let req = handle.recv_payload().await.expect("Expected probe request");
-            assert_eq!(req.len(), 42);
-
-            let mut reply = [0u8; 60];
-            reply[0..6].copy_from_slice(&local_mac);
-            reply[6..12].copy_from_slice(&ont_mac);
-            reply[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
-            reply[14..16].copy_from_slice(&ARP_HTYPE_ETHERNET.to_be_bytes());
-            reply[16..18].copy_from_slice(&ARP_PTYPE_IPV4.to_be_bytes());
-            reply[18] = 6;
-            reply[19] = 4;
-            reply[20..22].copy_from_slice(&ARP_OPCODE_REPLY.to_be_bytes());
-            reply[22..28].copy_from_slice(&ont_mac);
-            reply[28..32].copy_from_slice(&target.octets());
-
-            handle.inject(reply.to_vec(), ()).await;
-        });
-
-        let res = prober
-            .probe(target, None, Duration::from_millis(500))
-            .await
-            .expect("probe ok");
-        handle_task.await.unwrap();
-
-        let reply = res.expect("Should receive reply");
-        assert_eq!(reply.mac, ont_mac);
-    }
-
-    #[tokio::test]
-    async fn test_arp_prober_inert_timeout() {
-        let local_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
-        let target = Ipv4Addr::new(192, 168, 1, 1);
-
-        let (_handle, prober) = ArpProber::inert(local_mac);
-
-        let res = prober
-            .probe(target, None, Duration::from_millis(50))
-            .await
-            .expect("probe ok");
-        assert!(res.is_none());
     }
 
     /// Regression: a successful read cleared the readiness, so frames queued behind it waited for

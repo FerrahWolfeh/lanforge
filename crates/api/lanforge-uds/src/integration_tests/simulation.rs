@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::fs::metadata;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::ApiConfig;
 use crate::server::ControlService;
@@ -12,6 +13,7 @@ use lanforge_core::service::{AsyncService, ServiceHandle};
 use lanforge_types::system::ServiceId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::time::timeout;
 
 async fn init_test_context() -> LanforgeContext {
     let bus = Arc::new(EventBus::new());
@@ -40,7 +42,7 @@ async fn dns_uds_simulation_basic() {
 
     let mut rx = ctx.bus().subscribe();
 
-    tokio::spawn(async move {
+    let serve_handle = tokio::spawn(async move {
         service
             .serve(&ctx_service, &ctrl)
             .await
@@ -90,4 +92,11 @@ async fn dns_uds_simulation_basic() {
     // Cleanup
     drop(client);
     ctx.terminate();
+    let _ = ctx
+        .bus()
+        .publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    timeout(Duration::from_secs(2), serve_handle)
+        .await
+        .expect("serve exits on shutdown")
+        .expect("join");
 }

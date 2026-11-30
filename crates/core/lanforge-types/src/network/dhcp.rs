@@ -276,8 +276,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_dhcpv4_pool_empty_string_deserialization() {
-        let json = r#"{
+    fn dhcpv4_empty_string_deserialization() {
+        let pool_json = r#"{
             "range_start": "192.168.1.100",
             "range_end": "192.168.1.200",
             "name": "",
@@ -287,24 +287,21 @@ mod tests {
             "boot_file": "",
             "tftp_server": ""
         }"#;
-        let pool: Dhcpv4Pool = serde_json::from_str(json).unwrap();
+        let pool: Dhcpv4Pool = serde_json::from_str(pool_json).unwrap();
         assert_eq!(pool.name, None);
         assert_eq!(pool.router, None);
         assert_eq!(pool.subnet_mask, None);
         assert_eq!(pool.domain_name, None);
         assert_eq!(pool.boot_file, None);
         assert_eq!(pool.tftp_server, None);
-    }
 
-    #[test]
-    fn test_dhcpv4_options_empty_string_deserialization() {
-        let json = r#"{
+        let opts_json = r#"{
             "router": "",
             "subnet_mask": "",
             "domain_name": "",
             "boot_file": ""
         }"#;
-        let opts: Dhcpv4Options = serde_json::from_str(json).unwrap();
+        let opts: Dhcpv4Options = serde_json::from_str(opts_json).unwrap();
         assert_eq!(opts.router, None);
         assert_eq!(opts.subnet_mask, None);
         assert_eq!(opts.domain_name, None);

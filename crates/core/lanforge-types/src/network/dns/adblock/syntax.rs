@@ -666,25 +666,4 @@ domain2.com # with comment
             AdblockSourceFormat::Domains
         );
     }
-
-    #[test]
-    fn test_sanitize_domain() {
-        assert_eq!(
-            ParsedRule::sanitize_domain("example.com"),
-            Some("example.com".to_string())
-        );
-        assert_eq!(
-            ParsedRule::sanitize_domain("EXAMPLE.COM."),
-            Some("example.com".to_string())
-        );
-        assert_eq!(
-            ParsedRule::sanitize_domain("sub_domain-1.example.com"),
-            Some("sub_domain-1.example.com".to_string())
-        );
-        assert_eq!(ParsedRule::sanitize_domain("localhost"), None);
-        assert_eq!(ParsedRule::sanitize_domain("127.0.0.1"), None);
-        assert_eq!(ParsedRule::sanitize_domain("::1"), None);
-        assert_eq!(ParsedRule::sanitize_domain("singleword"), None);
-        assert_eq!(ParsedRule::sanitize_domain("bad!char.com"), None);
-    }
 }

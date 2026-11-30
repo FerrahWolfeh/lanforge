@@ -316,18 +316,15 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_of_the_expected_files_has_no_issues() {
-        let b = bundle(vec![
+    fn bundle_file_validation_accepts_expected_and_refuses_bad() {
+        let valid = bundle(vec![
             file("lanforge.toml", CONFIG),
             file("secrets.toml", "[pppoe]\npassword = \"x\"\n"),
             file("adblock/global.rules", "||ads.example^\n"),
             file("adblock/kids.rules", ""),
         ]);
-        assert_eq!(b.issues(), Vec::<String>::new());
-    }
+        assert_eq!(valid.issues(), Vec::<String>::new());
 
-    #[test]
-    fn unexpected_names_and_unreadable_files_are_refused() {
         for name in [
             "../evil",
             "/etc/passwd",

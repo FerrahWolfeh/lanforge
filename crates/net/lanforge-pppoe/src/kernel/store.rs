@@ -262,21 +262,17 @@ mod tests {
         )
     }
 
-    /// What the store on the box passed back under `SELinux`: the record alone. The record is kept
-    /// (so the session gets its PADT), without a link.
+    /// What the store on the box passed back under `SELinux`: the record alone (kept so the
+    /// session gets its PADT, without a link); descriptors that are not a live PPP unit give no
+    /// link either; and descriptors without a readable record are dropped.
     #[test]
-    fn a_record_without_its_descriptors_is_kept_to_end_the_session() {
+    fn from_inherited_handles_missing_link_dead_unit_and_bad_record() {
         let rec = record();
         let kept = from_inherited(vec![(RECORD.into(), record_fd(&rec.encode()))])
             .expect("the record is kept");
         assert_eq!(kept.record, rec);
         assert!(kept.link.is_none());
-    }
 
-    /// Descriptors that are not a PPP unit (the unit died, or a stray fd) give no link either.
-    #[test]
-    fn descriptors_without_a_live_ppp_unit_give_no_link() {
-        let rec = record();
         let other = || record_fd(b"x");
         let kept = from_inherited(vec![
             (PPPOX.into(), other()),
@@ -286,10 +282,7 @@ mod tests {
         ])
         .expect("the record is kept");
         assert!(kept.link.is_none());
-    }
 
-    #[test]
-    fn descriptors_without_a_readable_record_are_dropped() {
         assert!(from_inherited(vec![(UNIT.into(), record_fd(b"x"))]).is_none());
         assert!(from_inherited(vec![(RECORD.into(), record_fd(b"garbage"))]).is_none());
     }

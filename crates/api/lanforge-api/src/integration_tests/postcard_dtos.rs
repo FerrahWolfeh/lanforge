@@ -29,7 +29,12 @@ fn assert_postcard_roundtrip<T: Serialize + DeserializeOwned>(name: &str, make: 
 }
 
 #[test]
-fn dns_dtos_with_empty_optional_fields_cross_the_socket() {
+fn uds_dtos_with_empty_optional_fields_cross_the_socket() {
+    use crate::api::{BackupBundle, BackupDevice, BackupFile};
+    use lanforge_types::auth::{ApiTokenEntry, UserEntry, UserRole};
+    use lanforge_types::device::DeviceClass;
+    use lanforge_types::identifiers::MacAddr;
+
     assert_postcard_roundtrip("DnsUpstreamConfig", || DnsUpstreamConfig {
         name: None,
         target: UpstreamTarget::at(
@@ -109,21 +114,8 @@ fn dns_dtos_with_empty_optional_fields_cross_the_socket() {
         bypass: false,
         groups: vec!["kids".into()],
     });
-}
-
-#[test]
-fn system_dtos_with_empty_optional_fields_cross_the_socket() {
     assert_postcard_roundtrip("ServiceBanner", ServiceBanner::default);
     assert_postcard_roundtrip("SystemConfigExport", SystemConfigExport::default);
-}
-
-#[test]
-fn the_backup_bundle_crosses_the_socket() {
-    use crate::api::{BackupBundle, BackupDevice, BackupFile};
-    use lanforge_types::auth::{ApiTokenEntry, UserEntry, UserRole};
-    use lanforge_types::device::DeviceClass;
-    use lanforge_types::identifiers::MacAddr;
-
     assert_postcard_roundtrip("BackupBundle", || {
         let mac = MacAddr([0, 1, 2, 3, 4, 5]);
         BackupBundle {

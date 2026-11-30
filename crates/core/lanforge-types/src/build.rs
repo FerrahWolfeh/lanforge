@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_reads_back_as_written() {
+    fn build_info_parse_roundtrip_and_invalid() {
         for token in [
             "0.40.0",
             "0.40.0+a1b2c3d4e5f6.1762160000.0.1.0",
@@ -138,10 +138,7 @@ mod tests {
         ] {
             assert_eq!(build(token).to_string(), token);
         }
-    }
 
-    #[test]
-    fn junk_is_not_a_build() {
         for token in [
             "",
             "lanforge",
@@ -158,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_are_ordered_by_commit_time() {
+    fn build_info_ordering_commit_dirty_and_no_git() {
         let cli = build("0.40.0+aaaa.200.0.1.0");
         assert_eq!(
             cli.order_of(&build("0.40.0+aaaa.200.0.1.0")),
@@ -181,10 +178,7 @@ mod tests {
             cli.order_of(&build("0.40.0+dddd.200.0.1.0")),
             BuildOrder::Different
         );
-    }
 
-    #[test]
-    fn local_changes_on_one_side_make_the_same_commit_different() {
         let clean = build("0.40.0+aaaa.200.0.1.0");
         let local = build("0.40.0+aaaa.200.0.1.0.dirty");
         assert_eq!(clean.order_of(&local), BuildOrder::Different);
@@ -197,10 +191,7 @@ mod tests {
             local.order_of(&build("0.40.0+bbbb.300.0.1.0")),
             BuildOrder::Newer
         );
-    }
 
-    #[test]
-    fn without_git_only_an_equal_version_is_the_same() {
         assert_eq!(build("0.40.0").order_of(&build("0.40.0")), BuildOrder::Same);
         assert_eq!(
             build("0.40.0").order_of(&build("0.41.0")),

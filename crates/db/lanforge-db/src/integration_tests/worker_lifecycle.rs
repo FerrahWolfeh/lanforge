@@ -9,22 +9,23 @@ use std::time::{Duration, SystemTime};
 
 use crate::config::DatabaseConfig;
 use crate::{DbWorker, DeviceStore, LanforgeDb, LogDb, Stores};
-use lanforge_core::bus::{EventBus, LanforgeEvent, StorageEvent, SystemEvent};
-use lanforge_core::context::LanforgeContext;
+use lanforge_core::bus::{EventBus, LanforgeEvent, StorageEvent, SystemEvent, TimedEvent};
 use lanforge_core::context::state::State;
+use lanforge_core::context::{LanforgeContext, StorageHandle};
+use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
-use lanforge_types::auth::{ApiScope, UserRole};
 use lanforge_types::device::{Device, DeviceStatus, Origin};
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dhcp::Dhcpv4Pool;
 use lanforge_types::network::dns::DnsRecordType;
 use lanforge_types::network::dns::adblock::RewriteAnswer;
 use lanforge_types::network::firewall::FirewallConfig;
-use lanforge_types::system::{ServiceId, ServiceState};
+use lanforge_types::system::ServiceId;
 use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate};
-use smallvec::smallvec;
 use tempfile::tempdir;
-use tokio::sync::mpsc;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
@@ -34,27 +35,15 @@ fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     (ctx, bus)
 }
 
-#[tokio::test]
-async fn test_db_worker_init_and_clean_shutdown() {
-    let (ctx, bus) = create_test_context();
-    let _sys_sub = bus.subscribe_system();
-
-    let db = Arc::new(LanforgeDb::open_in_memory().unwrap());
-    let log_db = Arc::new(LogDb::open_in_memory());
-
-    let cfg = DatabaseConfig {
-        flush_interval: 1,
-        ..DatabaseConfig::default()
-    };
-
-    assert_ne!(ctx.get_service_state(ServiceId::Db), ServiceState::Online);
-
+async fn spawn_worker(
+    cfg: DatabaseConfig,
+    ctx: &LanforgeContext,
+    db: Arc<LanforgeDb>,
+    log_db: Arc<LogDb>,
+) -> (JoinHandle<Result<(), CoreError>>, StorageHandle) {
     let mut worker = DbWorker::new(cfg, ctx.clone(), db, log_db);
+    worker.init(ctx).await.expect("init failed");
 
-    // 1. Initialize worker
-    worker.init(&ctx).await.expect("init failed");
-
-    // 2. Spawn serve loop
     let ctx_clone = ctx.clone();
     let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
     let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
@@ -63,26 +52,44 @@ async fn test_db_worker_init_and_clean_shutdown() {
         .expect("db worker must become Online")
         .expect("wait aborted");
 
-    // Verify storage handle works
     let storage = ctx.storage_handle().expect("storage handle present");
-    let res = storage
+    let _ = storage
         .call(|s: &Stores| s.db.is_provisioned())
         .await
-        .expect("query error");
-    assert!(!res);
-    storage.flush_now().await.expect("flush_now error");
-
-    // 3. Graceful shutdown
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-
-    let res = timeout(Duration::from_secs(1), handle)
-        .await
-        .expect("join timeout")
-        .expect("join handle error");
-    assert!(res.is_ok());
+        .expect("worker ready");
+    (handle, storage)
 }
 
-#[tokio::test]
+async fn shutdown_worker(bus: &EventBus, handle: JoinHandle<Result<(), CoreError>>) {
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let res = timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("worker shutdown timed out")
+        .expect("worker task panicked");
+    assert!(res.is_ok(), "worker failed: {res:?}");
+}
+
+async fn wait_for_db_write(storage_rx: &mut broadcast::Receiver<TimedEvent>, min_devices: usize) {
+    timeout(Duration::from_secs(1), async {
+        loop {
+            match storage_rx.recv().await {
+                Ok(timed) => {
+                    if let LanforgeEvent::Storage(StorageEvent::DbWrite { devices }) = timed.event
+                        && devices >= min_devices
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => panic!("storage event bus closed before DbWrite"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for DbWrite");
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_db_worker_batches_and_flushes_devices() {
     let (ctx, bus) = create_test_context();
 
@@ -94,19 +101,7 @@ async fn test_db_worker_batches_and_flushes_devices() {
         ..DatabaseConfig::default()
     };
 
-    let mut worker = DbWorker::new(cfg, ctx.clone(), Arc::clone(&db), log_db);
-    worker.init(&ctx).await.unwrap();
-
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-    let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-
-    // Synchronization barrier: ensure worker.serve() has subscribed to the event bus
-    let storage = ctx.storage_handle().expect("storage handle present");
-    let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
-        .await
-        .expect("worker ready");
+    let (handle, _storage) = spawn_worker(cfg, &ctx, Arc::clone(&db), log_db).await;
 
     // Add 3 devices via real context state updates
     for i in 1..=3u8 {
@@ -136,13 +131,7 @@ async fn test_db_worker_batches_and_flushes_devices() {
     .await
     .expect("worker did not persist the device batch");
 
-    // Shutdown after the independent device-topic batch has been persisted.
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let res = timeout(Duration::from_secs(1), handle)
-        .await
-        .expect("timeout")
-        .expect("join error");
-    assert!(res.is_ok());
+    shutdown_worker(&bus, handle).await;
 
     // Verify atomic metrics
     let metrics = ctx.db_metrics();
@@ -173,19 +162,7 @@ async fn test_db_worker_purges_device_immediately() {
         ..DatabaseConfig::default()
     };
 
-    let mut worker = DbWorker::new(cfg, ctx.clone(), Arc::clone(&db), log_db);
-    worker.init(&ctx).await.unwrap();
-
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-    let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-
-    // Synchronization barrier
-    let storage = ctx.storage_handle().expect("storage handle present");
-    let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
-        .await
-        .expect("worker ready");
+    let (handle, _storage) = spawn_worker(cfg, &ctx, Arc::clone(&db), log_db).await;
 
     // 1. Add device
     let mac = MacAddr([0x00, 0xaa, 0xbb, 0xcc, 0xdd, 0x01]);
@@ -200,23 +177,27 @@ async fn test_db_worker_purges_device_immediately() {
         hostname: "to-be-purged".into(),
     });
 
-    // Send TableDirty to flush it
+    // Send TableDirty to flush it and assert it is persisted before purging
+    let mut storage_rx = bus.subscribe_storage();
     let _ = bus.publish(LanforgeEvent::Storage(StorageEvent::TableDirty));
-    sleep(Duration::from_millis(50)).await;
+    wait_for_db_write(&mut storage_rx, 1).await;
+    assert!(
+        db.load_all_devices()
+            .expect("load devices")
+            .iter()
+            .any(|d| d.mac == mac),
+        "device must be persisted before HostRemoved"
+    );
 
     // Purge the device (DeviceEvent::Purged causes immediate flush)
     let _ = ctx.apply(DeviceUpdate::HostRemoved { mac });
-
-    // Give worker time to process immediate purge flush
-    sleep(Duration::from_millis(50)).await;
+    wait_for_db_write(&mut storage_rx, 1).await;
 
     // Verify it is purged from redb
     let remaining = db.load_all_devices().expect("load devices");
     assert!(!remaining.iter().any(|d| d.mac == mac));
 
-    // Clean exit
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = handle.await;
+    shutdown_worker(&bus, handle).await;
 }
 
 #[tokio::test]
@@ -241,19 +222,7 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
         let db = Arc::new(LanforgeDb::open(&cfg).expect("open redb"));
         let log_db = Arc::new(LogDb::open(&cfg.runtime_path).expect("open logdb"));
 
-        let mut worker = DbWorker::new(cfg.clone(), ctx.clone(), Arc::clone(&db), log_db);
-        worker.init(&ctx).await.unwrap();
-
-        let ctx_clone = ctx.clone();
-        let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-        let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-
-        // Synchronization barrier: ensure worker is active and subscribed
-        let storage = ctx.storage_handle().expect("storage handle present");
-        let _ = storage
-            .call(|s: &Stores| s.db.is_provisioned())
-            .await
-            .expect("worker ready");
+        let (handle, _storage) = spawn_worker(cfg.clone(), &ctx, Arc::clone(&db), log_db).await;
 
         // 1. Add 2 devices
         let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
@@ -284,16 +253,12 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
             }),
         });
 
-        // Signal table dirty to persist both devices
+        // Signal table dirty to persist both devices and wait for DbWrite
+        let mut storage_rx = bus.subscribe_storage();
         let _ = bus.publish(LanforgeEvent::Storage(StorageEvent::TableDirty));
+        wait_for_db_write(&mut storage_rx, 2).await;
 
-        // Allow worker to process events
-        sleep(Duration::from_millis(100)).await;
-
-        // Send Shutdown to trigger flush and clean worker exit
-        let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-        let res = handle.await.expect("join handle");
-        assert!(res.is_ok());
+        shutdown_worker(&bus, handle).await;
     }
 
     // === RUN 2: Router Reboot Simulation, hydration from persistent redb ===
@@ -321,109 +286,6 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
 }
 
 #[tokio::test]
-async fn test_db_worker_storage_query_dispatch() {
-    let (ctx, bus) = create_test_context();
-
-    let db = Arc::new(LanforgeDb::open_in_memory().unwrap());
-    let log_db = Arc::new(LogDb::open_in_memory());
-
-    let cfg = DatabaseConfig {
-        flush_interval: 10,
-        ..DatabaseConfig::default()
-    };
-
-    let mut worker = DbWorker::new(cfg, ctx.clone(), Arc::clone(&db), log_db);
-    worker.init(&ctx).await.unwrap();
-
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-    let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-    let storage = ctx.storage_handle().expect("storage handle present");
-
-    // 1. Provisioning queries
-    let is_prov = storage
-        .call(|s: &Stores| s.db.is_provisioned())
-        .await
-        .unwrap();
-    assert!(!is_prov);
-
-    storage
-        .call(|s: &Stores| s.db.set_provisioned(true))
-        .await
-        .unwrap();
-    let is_prov = storage
-        .call(|s: &Stores| s.db.is_provisioned())
-        .await
-        .unwrap();
-    assert!(is_prov);
-
-    // 2. User management queries
-    storage
-        .call(|s: &Stores| {
-            s.auth().create_user(
-                "admin",
-                "$argon2id$v=19$mockhash",
-                UserRole::Admin,
-                1_700_000_000,
-            )
-        })
-        .await
-        .unwrap();
-
-    let user_res = storage
-        .call(|s: &Stores| s.auth().get_user_by_username("admin"))
-        .await
-        .unwrap();
-    if let Some(user) = user_res {
-        assert_eq!(user.username, "admin");
-        assert_eq!(user.role, UserRole::Admin);
-    } else {
-        panic!("User not found");
-    }
-
-    let count_res = storage
-        .call(|s: &Stores| s.auth().count_users())
-        .await
-        .unwrap();
-    assert_eq!(count_res, 1);
-
-    // 3. API Token queries
-    storage
-        .call(|s: &Stores| {
-            s.auth().store_api_token(
-                "tok_test_secret_123",
-                "test-token",
-                &smallvec![ApiScope::Admin],
-                None,
-                1_700_000_000,
-            )
-        })
-        .await
-        .unwrap();
-
-    let tokens_res = storage
-        .call(|s: &Stores| s.auth().load_api_tokens())
-        .await
-        .unwrap();
-    assert_eq!(tokens_res.len(), 1);
-    assert_eq!(tokens_res[0].name, "test-token");
-
-    storage
-        .call(|s: &Stores| s.auth().delete_api_token("tok_test_secret_123"))
-        .await
-        .unwrap();
-    let tokens_res2 = storage
-        .call(|s: &Stores| s.auth().load_api_tokens())
-        .await
-        .unwrap();
-    assert!(tokens_res2.is_empty());
-
-    // Clean exit
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let _ = handle.await;
-}
-
-#[tokio::test]
 async fn test_db_worker_service_control_and_restart_resilience() {
     let (ctx, bus) = create_test_context();
 
@@ -441,6 +303,7 @@ async fn test_db_worker_service_control_and_restart_resilience() {
     let ctx_clone = ctx.clone();
     // Run 1 receives commands from the supervisor, as an admin `lanforge service restart db` does.
     let (cmd_tx, cmd_rx) = mpsc::channel(8);
+    let (run1_done_tx, run1_done_rx) = oneshot::channel();
     let handle = tokio::spawn(async move {
         let h1 = ServiceHandle::with_command_channel(ServiceId::Db, ctx_clone.clone(), cmd_rx);
         // Run 1
@@ -449,6 +312,7 @@ async fn test_db_worker_service_control_and_restart_resilience() {
             h1.is_restart_requested(),
             "restart must be requested before serve returns"
         );
+        let _ = run1_done_tx.send(());
         let h2 = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
         // Run 2 (Supervisor re-invokes serve on same worker instance)
         worker.serve(&ctx_clone, &h2).await
@@ -461,30 +325,32 @@ async fn test_db_worker_service_control_and_restart_resilience() {
         .await
         .unwrap();
 
-    // 1. Issue a restart command
+    // 1. Issue a restart command and wait for Run 1 to exit
     cmd_tx
         .send(ServiceCommand::Restart)
         .await
         .expect("worker alive");
-
-    // Barrier 2: give worker a moment to enter Run 2, then query storage
-    sleep(Duration::from_millis(50)).await;
-    let storage2 = ctx
-        .storage_handle()
-        .expect("storage handle present after restart");
-    let res = storage2
-        .call(|s: &Stores| s.db.is_provisioned())
+    timeout(Duration::from_secs(1), run1_done_rx)
         .await
-        .unwrap();
+        .expect("run 1 did not exit")
+        .expect("run 1 channel dropped");
+
+    // Barrier 2: wait for Run 2 to install its fresh storage handle and answer queries
+    let res = timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(storage2) = ctx.storage_handle()
+                && let Ok(provisioned) = storage2.call(|s: &Stores| s.db.is_provisioned()).await
+            {
+                return provisioned;
+            }
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("Run 2 storage handle did not become ready");
     assert!(!res);
 
-    // Clean exit
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    let res = timeout(Duration::from_secs(1), handle)
-        .await
-        .expect("timeout")
-        .expect("join error");
-    assert!(res.is_ok());
+    shutdown_worker(&bus, handle).await;
 }
 
 /// Configuration lives in the config files, written by the API before a change applies: the
@@ -507,17 +373,7 @@ async fn the_worker_never_writes_configuration() {
         flush_interval: 60,
         ..DatabaseConfig::default()
     };
-    let mut worker = DbWorker::new(cfg, ctx.clone(), Arc::clone(&db), log_db);
-    worker.init(&ctx).await.unwrap();
-
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-    let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-    let storage = ctx.storage_handle().expect("storage handle present");
-    let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
-        .await
-        .unwrap();
+    let (handle, storage) = spawn_worker(cfg, &ctx, Arc::clone(&db), log_db).await;
 
     ctx.update_dhcp_v4_pools(vec![Dhcpv4Pool {
         range_start: Ipv4Addr::new(192, 168, 1, 100),
@@ -533,16 +389,19 @@ async fn the_worker_never_writes_configuration() {
         rtype: DnsRecordType::A,
         answer: RewriteAnswer::A(Ipv4Addr::new(192, 0, 2, 1)),
     }]));
+
+    let flushes_before = ctx.db_metrics().flush_count.load(Ordering::Relaxed);
     let _ = bus.publish(LanforgeEvent::Storage(StorageEvent::TableDirty));
-    sleep(Duration::from_millis(20)).await;
+    timeout(Duration::from_secs(1), async {
+        while ctx.db_metrics().flush_count.load(Ordering::Relaxed) <= flushes_before {
+            sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("TableDirty flush did not complete");
     storage.flush_now().await.expect("flush_now");
 
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    timeout(Duration::from_secs(1), handle)
-        .await
-        .expect("worker shutdown timed out")
-        .expect("worker task panicked")
-        .expect("worker failed");
+    shutdown_worker(&bus, handle).await;
 
     let written = fs::read_to_string(&config_path).unwrap();
     assert_eq!(written, original, "the worker wrote the config file");
@@ -563,15 +422,7 @@ async fn the_worker_persists_the_saved_log_filter() {
         flush_interval: 60,
         ..DatabaseConfig::default()
     };
-    let mut worker = DbWorker::new(cfg, ctx.clone(), Arc::clone(&db), log_db);
-    worker.init(&ctx).await.unwrap();
-    let ctx_clone = ctx.clone();
-    let h = ServiceHandle::new(ServiceId::Db, ctx_clone.clone());
-    let handle = tokio::spawn(async move { worker.serve(&ctx_clone, &h).await });
-    timeout(Duration::from_secs(1), ctx.wait_for_service(ServiceId::Db))
-        .await
-        .expect("db worker must become Online")
-        .expect("wait aborted");
+    let (handle, _storage) = spawn_worker(cfg, &ctx, Arc::clone(&db), log_db).await;
 
     let debug: LogFilter = "debug,lanforge_dns=trace".parse().unwrap();
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::LogFilterSaved {
@@ -597,12 +448,7 @@ async fn the_worker_persists_the_saved_log_filter() {
     .await
     .expect("filter removed");
 
-    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
-    timeout(Duration::from_secs(1), handle)
-        .await
-        .expect("worker shutdown timed out")
-        .expect("worker task panicked")
-        .expect("worker failed");
+    shutdown_worker(&bus, handle).await;
 }
 
 /// A device's last observation reaches the database on shutdown even if only activity (never

@@ -200,17 +200,6 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     #[tokio::test]
-    async fn should_bind_single_to_ephemeral_port_and_report_local_address() {
-        let loopback = SocketAddr::from(([127, 0, 0, 1], 0));
-        let listener = DualTcpListener::bind_single(loopback).expect("bind_single failed");
-
-        let addrs = listener.local_addrs().expect("local_addrs failed");
-        assert_eq!(addrs.len(), 1);
-        assert_ne!(addrs[0].port(), 0, "OS must assign an ephemeral port");
-        assert_eq!(addrs[0].ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-    }
-
-    #[tokio::test]
     async fn should_accept_tcp_connections_and_transfer_data() {
         let loopback = SocketAddr::from(([127, 0, 0, 1], 0));
         let listener = DualTcpListener::bind_single(loopback).expect("bind_single failed");

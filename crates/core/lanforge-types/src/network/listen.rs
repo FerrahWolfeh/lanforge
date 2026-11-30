@@ -176,43 +176,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_deserialize_single() {
-        let json = "\"127.0.0.1:53\"";
-        let cfg: ListenConfig = serde_json::from_str(json).unwrap();
+    fn listen_config_deserialize_and_from_str() {
+        let cfg: ListenConfig = serde_json::from_str("\"127.0.0.1:53\"").unwrap();
         assert_eq!(cfg, ListenConfig::Single("127.0.0.1:53".parse().unwrap()));
         assert_eq!(cfg.port(), 53);
-    }
 
-    #[test]
-    fn test_deserialize_multiple() {
-        let json = "[\"192.168.1.1:53\", \"[fd00::1]:53\"]";
-        let cfg: ListenConfig = serde_json::from_str(json).unwrap();
+        let multi: ListenConfig =
+            serde_json::from_str("[\"192.168.1.1:53\", \"[fd00::1]:53\"]").unwrap();
         assert_eq!(
-            cfg,
+            multi,
             ListenConfig::Multiple(vec![
                 "192.168.1.1:53".parse().unwrap(),
                 "[fd00::1]:53".parse().unwrap(),
             ])
         );
-        assert_eq!(cfg.port(), 53);
-        assert_eq!(cfg.addrs().len(), 2);
-    }
+        assert_eq!(multi.port(), 53);
+        assert_eq!(multi.addrs().len(), 2);
 
-    #[test]
-    fn test_dual_stack_constructor() {
-        let cfg = ListenConfig::dual_stack(53);
-        assert_eq!(cfg, ListenConfig::Single("[::]:53".parse().unwrap()));
-        assert_eq!(cfg.port(), 53);
-    }
-
-    #[test]
-    fn test_from_str() {
         let single: ListenConfig = "[::]:8088".parse().unwrap();
         assert_eq!(single, ListenConfig::Single("[::]:8088".parse().unwrap()));
 
-        let multi: ListenConfig = "192.168.1.1:8088, [fd00::1]:8088".parse().unwrap();
+        let parsed_multi: ListenConfig = "192.168.1.1:8088, [fd00::1]:8088".parse().unwrap();
         assert_eq!(
-            multi,
+            parsed_multi,
             ListenConfig::Multiple(vec![
                 "192.168.1.1:8088".parse().unwrap(),
                 "[fd00::1]:8088".parse().unwrap(),

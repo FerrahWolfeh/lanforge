@@ -504,16 +504,6 @@ impl<H: PppoeHost> PppoeService<H> {
         Ok((session, lcp_res, ipcp_res))
     }
 
-    pub fn publish_connected_status(
-        &mut self,
-        interface_name: &str,
-        disc_res: &DiscoveryResult,
-        lcp_res: &LcpNegotiated,
-        ipcp_res: &IpcpNegotiated,
-    ) {
-        self.announce_session(interface_name, disc_res, lcp_res, ipcp_res, Instant::now());
-    }
-
     /// Publishes the session up since `connected_at` (earlier than now for a session taken over).
     fn announce_session(
         &mut self,

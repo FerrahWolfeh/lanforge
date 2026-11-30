@@ -24,6 +24,8 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+#[cfg(test)]
+use std::time::Duration;
 use std::time::{Instant, SystemTime};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -576,6 +578,13 @@ impl ServiceRuntime {
 
     pub fn clear_dhcp_v6_pool_stats(&self) {
         self.v6_pool_stats.write().clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_service_start(&self, id: ServiceId, ago: Duration) {
+        if let Some(slot) = self.services.write().get_mut(&id) {
+            slot.started_at = slot.started_at.and_then(|t| t.checked_sub(ago));
+        }
     }
 }
 

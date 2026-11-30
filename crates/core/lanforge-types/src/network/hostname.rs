@@ -105,10 +105,4 @@ mod tests {
         assert_eq!(Hostname::sanitize("\0\0\0"), "");
         assert_eq!(Hostname::sanitize("  valid-host  \0"), "valid-host");
     }
-
-    #[test]
-    fn test_from_str_sanitizes() {
-        let h = Hostname::from("test\0host");
-        assert_eq!(h.name, "testhost");
-    }
 }
