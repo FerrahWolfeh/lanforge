@@ -289,9 +289,11 @@
 			value: "rxBps",
 			color: trafficChartConfig.rxBps.color,
 			props: {
-				line: { stroke: "url(#lf-rx-stroke)" },
+				// layerchart spreads the series props onto the line path too, so the area
+				// fill below would also fill the open line path (closed by a chord from the
+				// last point to the first). `fillOpacity` on the line wins over that spread.
+				line: { stroke: "url(#lf-rx-stroke)", fillOpacity: 0 },
 				fill: "url(#lf-rx-fill)",
-				"fill-opacity": 1,
 			},
 		},
 		{
