@@ -66,7 +66,8 @@
 				Change User Password
 			</Dialog.Title>
 			<Dialog.Description class="text-xs">
-				Set a new password for account <strong>{user?.username}</strong>.
+				Set a new password for account <strong>{user?.username}</strong>. This signs out
+				every session of this account.
 			</Dialog.Description>
 		</Dialog.Header>
 

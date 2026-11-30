@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Automated Push Deployment Script from Development Workstation to Edge Gateway
 # Usage:
-#   TARGET=user@gateway ./deploy/deploy-remote.sh            # Build and deploy lanforged + lanforge (CLI)
+#   TARGET=user@gateway ./deploy/deploy-remote.sh            # Build and deploy lanforged + lanforge (CLI), plus the WebUI with WEBUI_DEST
+#   TARGET=user@gateway ./deploy/deploy-remote.sh --bins     # Build and deploy lanforged + lanforge (CLI), never the WebUI
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --daemon   # Build and deploy lanforged daemon only
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --cli      # Build and deploy lanforge CLI only
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --ui       # WebUI only (with WEBUI_DEST; else rebuild + embed + full deploy)
@@ -185,6 +186,10 @@ deploy_selinux() {
 ACTION="${1:---all}"
 
 case "$ACTION" in
+    --bins|-b)
+        # Without WEBUI_DEST the daemon still embeds the current web/build, unrebuilt.
+        deploy_all
+        ;;
     --daemon|-d)
         build_binaries "lanforge"
         deploy_daemon
@@ -215,7 +220,7 @@ case "$ACTION" in
         ;;
     *)
         echo "Unknown option: $ACTION"
-        echo "Usage: $0 [--all | --daemon | --cli | --ui | --setup | --selinux]"
+        echo "Usage: $0 [--all | --bins | --daemon | --cli | --ui | --setup | --selinux]"
         exit 1
         ;;
 esac

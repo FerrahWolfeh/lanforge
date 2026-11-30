@@ -249,7 +249,7 @@
 						for="remember"
 						class="text-xs text-muted-foreground hover:text-foreground cursor-pointer select-none"
 					>
-						Remember this session
+						Keep me signed in for 30 days
 					</label>
 				</div>
 

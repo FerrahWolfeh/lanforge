@@ -21,7 +21,7 @@ use lanforge_crypto::hmac::{HmacSha256, TAG_LEN};
 use lanforge_db_core::DatabaseStore;
 use lanforge_types::auth::ApiScopes;
 use serde::{Deserialize, Serialize};
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::authz;
 use crate::config::HttpConfig;
@@ -43,6 +43,12 @@ pub struct Claims {
     #[serde(default)]
     pub uv: i64,
 }
+
+/// `meta` table key holding the session signing key.
+const SESSION_KEY_META: &str = "session_key";
+
+/// Length of the session signing key: the HMAC-SHA256 output length (RFC 2104 §3).
+const SESSION_KEY_LEN: usize = 32;
 
 /// Header carrying the elevation token that sensitive actions require.
 pub const ELEVATION_HEADER: &str = "x-lanforge-elevation";
@@ -85,7 +91,30 @@ pub struct AuthManager {
 impl AuthManager {
     #[must_use]
     pub fn new() -> Self {
-        let secret = rand::random::<[u8; 32]>();
+        let secret = rand::random::<[u8; SESSION_KEY_LEN]>();
+        Self::from_secret(&secret)
+    }
+
+    /// A manager signing with the key kept in `db`, created on first use: sessions outlive a
+    /// daemon or HTTP service restart. Revocation does not rely on the key (a password or role
+    /// change ends a user's sessions, see [`Claims::uv`]). The key is state, never exported in
+    /// a backup. Without a readable store it falls back to a key that dies with the process.
+    #[must_use]
+    pub fn persistent(db: &dyn DatabaseStore) -> Self {
+        match db.get_meta(SESSION_KEY_META) {
+            Ok(Some(secret)) if secret.len() == SESSION_KEY_LEN => {
+                return Self::from_secret(&secret);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warn!("Session key unreadable ({e}): sessions will end on restart.");
+                return Self::new();
+            }
+        }
+        let secret = rand::random::<[u8; SESSION_KEY_LEN]>();
+        if let Err(e) = db.set_meta(SESSION_KEY_META, &secret) {
+            warn!("Session key not saved ({e}): sessions will end on restart.");
+        }
         Self::from_secret(&secret)
     }
 

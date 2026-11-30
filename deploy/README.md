@@ -72,6 +72,9 @@ TARGET=user@gateway ./deploy/deploy-remote.sh --ui
 WEBUI_DEST=/srv/swag/www/lanforge TARGET=user@gateway ./deploy/deploy-remote.sh
 WEBUI_DEST=/srv/swag/www/lanforge TARGET=user@gateway ./deploy/deploy-remote.sh --ui
 
+# Deploy daemon + CLI, never the WebUI (with WEBUI_DEST unset the current web/build stays embedded)
+WEBUI_DEST=/srv/swag/www/lanforge TARGET=user@gateway ./deploy/deploy-remote.sh --bins
+
 # Deploy only the daemon binary
 TARGET=user@gateway ./deploy/deploy-remote.sh --daemon
 
