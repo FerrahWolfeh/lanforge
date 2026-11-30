@@ -336,7 +336,7 @@ impl AsyncService for HttpService {
             ctx: self.ctx.clone(),
             db: Arc::clone(&self.db),
             log_db: Arc::clone(&self.log_db),
-            auth: Arc::new(AuthManager::new()),
+            auth: Arc::new(AuthManager::persistent(self.db.as_ref())),
             start_time: Instant::now(),
         };
 

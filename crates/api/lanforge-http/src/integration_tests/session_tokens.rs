@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lanforge_crypto::hmac::HmacSha256;
+use lanforge_db::RedbDatabase;
 
 use crate::auth::{AuthManager, Claims};
 
@@ -206,4 +207,22 @@ fn issued_tokens_round_trip() {
         .generate_elevation_token("ana", "viewer")
         .expect("elevation");
     assert!(auth.is_elevated(&elevation, "ana"));
+}
+
+#[test]
+fn sessions_outlive_a_restart_on_the_same_store() {
+    let store = RedbDatabase::open_in_memory();
+    let session = AuthManager::persistent(&store)
+        .generate_token("ana", "admin", 7)
+        .expect("session");
+
+    let after_restart = AuthManager::persistent(&store);
+    assert_eq!(after_restart.validate_token(&session).expect("valid").uv, 7);
+
+    let other_box = RedbDatabase::open_in_memory();
+    assert!(
+        AuthManager::persistent(&other_box)
+            .validate_token(&session)
+            .is_err()
+    );
 }
