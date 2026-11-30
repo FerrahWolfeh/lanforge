@@ -1,7 +1,9 @@
 use crate::bus::{EventBus, LanforgeEvent, SystemEvent};
 use crate::context::caps::CompiledCaps;
 use crate::context::state::network::DhcpPoolStats;
-use crate::context::{DbWorkerMetrics, DnsHandle, DnsRequestRx, EventCounters, StorageHandle};
+use crate::context::{
+    DbWorkerMetrics, DnsHandle, DnsRequestRx, EventCounters, RulesetLister, StorageHandle,
+};
 use crate::error::CoreError;
 use crate::service::{Edge, EdgeKind, LossPolicy};
 use arc_swap::ArcSwapOption;
@@ -109,6 +111,8 @@ pub struct ServiceRuntime {
     pub firewall_tx: RwLock<Option<FirewallTransactionState>>,
     /// What a firewall that is not serving left in the kernel (`None` while a ruleset runs).
     pub firewall_left: RwLock<Option<FirewallStopAction>>,
+    /// Lists a firewall table from the kernel; set by the firewall service.
+    pub ruleset_lister: RwLock<Option<RulesetLister>>,
     pub status: RwLock<Option<SystemStatus>>,
     pub last_db_flush: RwLock<Option<SystemTime>>,
     pub start_time: Instant,
@@ -161,6 +165,7 @@ impl ServiceRuntime {
             firewall_ports: RwLock::new(Vec::new()),
             firewall_tx: RwLock::new(None),
             firewall_left: RwLock::new(None),
+            ruleset_lister: RwLock::new(None),
             status: RwLock::new(None),
             last_db_flush: RwLock::new(None),
             start_time: Instant::now(),

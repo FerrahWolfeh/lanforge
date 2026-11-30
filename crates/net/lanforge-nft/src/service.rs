@@ -8,6 +8,7 @@ use std::fs;
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(any(test, feature = "inert"))]
@@ -532,6 +533,11 @@ impl<A: NftApplier> AsyncService for NftService<A> {
         let mut pppoe_sub = ctx.config_subscription::<PppoeConfig>();
         let ctx = ctx.clone();
         let h = h.clone();
+        // Before the dormant checks: a stopped firewall may still have left a table to list.
+        let applier = self.applier.clone();
+        ctx.set_ruleset_lister(Arc::new(move |table, format| {
+            applier.list_table(table, format)
+        }));
 
         async move {
             let fw_cfg = ctx.get_firewall_config().unwrap_or_default();

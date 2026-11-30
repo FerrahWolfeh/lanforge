@@ -1,17 +1,35 @@
 //! Firewall dynamic ports and transaction staging/rollback coordination.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use lanforge_types::events::FirewallEvent;
 use lanforge_types::network::firewall::{
     ActiveInterfaces, DynamicPortRequest, FirewallConfig, FirewallStopAction,
-    FirewallTransactionState, FirewallValidationReport, L4Protocol, validate_firewall_candidate,
+    FirewallTransactionState, FirewallValidationReport, L4Protocol, RulesetFormat,
+    validate_firewall_candidate,
 };
 
 use crate::bus::LanforgeEvent;
 use crate::context::LanforgeContext;
 
+/// Lists the `inet` table named by its first argument from the kernel, in the given format.
+/// Blocking (it may run `nft`). The error says why nothing could be listed.
+pub type RulesetLister = Arc<dyn Fn(&str, RulesetFormat) -> Result<String, String> + Send + Sync>;
+
 impl LanforgeContext {
+    /// Registers how the firewall's table is listed from the kernel (the firewall service does,
+    /// with its own applier).
+    pub fn set_ruleset_lister(&self, lister: RulesetLister) {
+        *self.inner.runtime.ruleset_lister.write() = Some(lister);
+    }
+
+    /// How to list the firewall's table, once the firewall service registered it.
+    #[must_use]
+    pub fn ruleset_lister(&self) -> Option<RulesetLister> {
+        self.inner.runtime.ruleset_lister.read().clone()
+    }
+
     /// Records what the firewall left in the kernel when it stopped serving (lockdown table or
     /// no table); `None` once a full ruleset runs again. Shown in the firewall's status line.
     pub fn set_firewall_left(&self, left: Option<FirewallStopAction>) {

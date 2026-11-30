@@ -89,6 +89,7 @@ pub use self::config::{
     SubscribableSection,
 };
 pub use self::dns_handle::{DnsHandle, DnsRequestRx};
+pub use self::firewall::RulesetLister;
 pub use self::runtime::ServiceRuntime;
 pub use self::storage_handle::{StorageCommand, StorageHandle};
 
