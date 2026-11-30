@@ -197,6 +197,8 @@ Manages the stateful Netlink/nftables firewall engine.
 ```bash
 lanforge firewall status               # Active zones, interface assignments, rule counts
 lanforge firewall reload               # Recompile and apply firewall ruleset in-place (~5ms)
+lanforge firewall export > before.nft  # The table as the kernel holds it (nft -s list table)
+lanforge firewall export --json        # Same in nft's JSON, indented with sorted keys
 ```
 
 ### `traffic` *(alias: `qos`)*

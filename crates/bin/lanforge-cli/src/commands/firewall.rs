@@ -13,7 +13,7 @@ use lanforge_api::api::DeviceListQuery;
 use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallConfig, FirewallMode, FirewallPolicy, FirewallStatus,
     FirewallValidationReport, FirewallZone, ForwardFamily, ForwardTarget, HostPortRule, L4Protocol,
-    PortForwardRule, ZoneForwarding,
+    PortForwardRule, RulesetFormat, ZoneForwarding,
 };
 
 use crate::client::LanforgeClient;
@@ -66,6 +66,9 @@ pub enum FirewallSubcommand {
     Abort(FirewallAbortArgs),
     /// Recompile and apply firewall rulesets in-place via Netlink (~5ms)
     Reload,
+    /// Print the firewall table as the kernel holds it (nft syntax; nft JSON with --json)
+    #[command(alias = "ruleset")]
+    Export,
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
@@ -419,6 +422,7 @@ impl FirewallArgs {
             FirewallSubcommand::Confirm(args) => handle_confirm(client, printer, args).await,
             FirewallSubcommand::Abort(args) => handle_abort(client, printer, args).await,
             FirewallSubcommand::Reload => handle_reload(client, printer).await,
+            FirewallSubcommand::Export => handle_export(client, printer).await,
         }
     }
 }
@@ -2070,6 +2074,36 @@ async fn handle_reload(client: &LanforgeClient, printer: &Printer) -> Result<()>
         "Firewall rules recompiled and reloaded in-place",
         &resp.message,
     );
+    Ok(())
+}
+
+/// Prints the table for diffing (`lanforge firewall export > before.nft`): nft's text as is,
+/// or its one-line JSON indented with sorted keys and without the `handle`s, which the kernel
+/// renumbers on every reload.
+async fn handle_export(client: &LanforgeClient, printer: &Printer) -> Result<()> {
+    if printer.json {
+        let raw = client.firewall_ruleset(RulesetFormat::Json).await?;
+        let mut value: serde_json::Value = serde_json::from_str(&raw)?;
+        if let Some(objects) = value
+            .get_mut("nftables")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for object in objects
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                for body in object
+                    .values_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    body.remove("handle");
+                }
+            }
+        }
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        print!("{}", client.firewall_ruleset(RulesetFormat::Nft).await?);
+    }
     Ok(())
 }
 

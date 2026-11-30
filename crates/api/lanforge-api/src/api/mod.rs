@@ -164,6 +164,8 @@ pub enum Response {
     DeviceRules(Box<DeviceRulesResponse>),
     /// The daemon's memory, split by where it goes.
     Memory(Box<MemoryResponse>),
+    /// The firewall's table as the kernel holds it (`nft list table`).
+    FirewallRuleset(String),
     /// The service the request needs is not running (disabled, or not up yet): nothing changed,
     /// and the request is worth repeating once it is. HTTP 503.
     Unavailable {

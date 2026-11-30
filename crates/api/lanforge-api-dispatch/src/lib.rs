@@ -38,7 +38,7 @@ use lanforge_types::network::dns::adblock::{
 use lanforge_types::network::dns::upstream::{UpstreamMode, UpstreamProtocol};
 use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
-    FirewallValidationReport,
+    FirewallValidationReport, RulesetFormat,
 };
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
@@ -1034,6 +1034,13 @@ impl LanforgeRpc for ClientContext {
     async fn firewall_abort(&self, tx_id: String) -> Result<SimpleSuccess, RpcCallError> {
         match self.handle_firewall_abort(tx_id).await {
             Response::Success(s) => Ok(s),
+            other => Err(Self::map_failure(other)),
+        }
+    }
+
+    async fn firewall_ruleset(&self, format: RulesetFormat) -> Result<String, RpcCallError> {
+        match self.handle_firewall_ruleset(format).await {
+            Response::FirewallRuleset(s) => Ok(s),
             other => Err(Self::map_failure(other)),
         }
     }

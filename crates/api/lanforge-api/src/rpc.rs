@@ -27,7 +27,7 @@ use lanforge_types::{
         },
         firewall::{
             FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
-            FirewallValidationReport,
+            FirewallValidationReport, RulesetFormat,
         },
         pppoe::PppoeConfig,
         ra::RaServerConfig,
@@ -416,6 +416,11 @@ pub trait LanforgeRpc {
         &self,
         tx_id: String,
     ) -> impl Future<Output = Result<SimpleSuccess, RpcCallError>> + Send;
+    /// The firewall's table as the kernel holds it.
+    fn firewall_ruleset(
+        &self,
+        format: RulesetFormat,
+    ) -> impl Future<Output = Result<String, RpcCallError>> + Send;
     fn traffic_status(
         &self,
     ) -> impl Future<Output = Result<Box<TrafficStatusResponse>, RpcCallError>> + Send;

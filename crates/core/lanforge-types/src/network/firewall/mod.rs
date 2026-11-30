@@ -331,6 +331,17 @@ impl FirewallStopAction {
     }
 }
 
+/// How the firewall's table is listed from the kernel (`nft list table`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RulesetFormat {
+    /// nft's own text syntax, as `nft -s list table` prints it.
+    #[default]
+    Nft,
+    /// nft's JSON (`nft -j -s list table`).
+    Json,
+}
+
 /// Complete declarative firewall configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]

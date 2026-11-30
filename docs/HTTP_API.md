@@ -412,6 +412,7 @@ This route is unauthenticated alongside `/login` and `/status`. Used by CLI and 
 | `GET` | `/api/v1/firewall/config` | `firewall_config` | Active firewall configuration (zones, rules, NAT) |
 | `POST` | `/api/v1/firewall/config` | `update_firewall_config` | Update firewall rules and zones in-place |
 | `POST` | `/api/v1/firewall/reload` | `firewall_reload` | Trigger in-place Netlink/nftables recompile |
+| `GET` | `/api/v1/firewall/ruleset` | `firewall_ruleset` | `?format=nft` (default, `text/plain`) or `json` (`application/json`): the table as the kernel holds it (`nft -s list table`), not wrapped in `data`. 404 when the table is not loaded, 503 before the firewall service started or when `nft` cannot run |
 | `POST` | `/api/v1/firewall/propose` | `firewall_propose` | Validate a candidate firewall configuration |
 | `POST` | `/api/v1/firewall/commit` | `firewall_commit` | Two-phase commit of candidate rules |
 | `POST` | `/api/v1/firewall/confirm` | `firewall_confirm` | Confirm candidate transaction |

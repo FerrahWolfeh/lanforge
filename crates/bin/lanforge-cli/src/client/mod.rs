@@ -29,7 +29,7 @@ use lanforge_types::network::dns::{
 };
 use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
-    FirewallValidationReport,
+    FirewallValidationReport, RulesetFormat,
 };
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
@@ -1802,6 +1802,27 @@ impl LanforgeClient {
         }
         let mut rpc = self.connect_rpc().await?;
         rpc.firewall_reload().await.map_err(|e| eyre!("{e}"))
+    }
+
+    /// The firewall's table as the kernel holds it, as `nft` printed it.
+    pub async fn firewall_ruleset(&self, format: RulesetFormat) -> Result<String> {
+        #[cfg(feature = "remote")]
+        if self.remote.is_some() {
+            let query = match format {
+                RulesetFormat::Nft => "nft",
+                RulesetFormat::Json => "json",
+            };
+            let (_, bytes) = self
+                .send_request(
+                    Method::GET,
+                    &format!("/firewall/ruleset?format={query}"),
+                    None,
+                )
+                .await?;
+            return Ok(String::from_utf8(bytes.to_vec())?);
+        }
+        let mut rpc = self.connect_rpc().await?;
+        rpc.firewall_ruleset(format).await.map_err(|e| eyre!("{e}"))
     }
 
     pub async fn firewall_config(&self) -> Result<Box<FirewallConfig>> {

@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use lanforge_types::network::firewall::RulesetFormat;
 use nftables::helper::{self, NftablesError};
 use nftables::schema::Nftables;
 
@@ -21,6 +22,12 @@ pub trait NftApplier: Clone + Send + Sync + 'static {
     /// # Errors
     /// `nft` refused it (none of it applied) or could not run; the message says why.
     fn apply_script(&self, script: &str) -> Result<(), String>;
+
+    /// The `inet` table `table` as it is now, in `format`.
+    ///
+    /// # Errors
+    /// The table does not exist or `nft` could not run; the message says why.
+    fn list_table(&self, table: &str, format: RulesetFormat) -> Result<String, String>;
 }
 
 /// The kernel, through `nft -j -f -`.
@@ -56,6 +63,24 @@ impl NftApplier for KernelNft {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
     }
+
+    /// Through `nft -s [-j] list table inet <table>` (stateless: no counters or set timeouts).
+    fn list_table(&self, table: &str, format: RulesetFormat) -> Result<String, String> {
+        let mut nft = Command::new("nft");
+        if format == RulesetFormat::Json {
+            nft.arg("-j");
+        }
+        let out = nft
+            .args(["-s", "list", "table", "inet", table])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run nft: {e}"))?;
+        if out.status.success() {
+            String::from_utf8(out.stdout).map_err(|e| format!("nft printed invalid UTF-8: {e}"))
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
 }
 
 #[cfg(any(test, feature = "inert"))]
@@ -63,7 +88,7 @@ pub use recording::RecordingNft;
 
 #[cfg(any(test, feature = "inert"))]
 mod recording {
-    use super::{NftApplier, Nftables, NftablesError};
+    use super::{NftApplier, Nftables, NftablesError, RulesetFormat};
     use nftables::schema::{NfCmd, NfListObject, NfObject};
     use parking_lot::RwLock;
     use std::sync::Arc;
@@ -115,6 +140,12 @@ mod recording {
                 Some(serde_json::to_string_pretty(ruleset).unwrap_or_default())
             };
             Ok(())
+        }
+
+        /// The recorded batch, which is JSON whatever `format` asks for.
+        fn list_table(&self, table: &str, _format: RulesetFormat) -> Result<String, String> {
+            self.payload()
+                .ok_or_else(|| format!("No such file or directory: table inet {table}"))
         }
 
         fn apply_script(&self, script: &str) -> Result<(), String> {

@@ -20,7 +20,7 @@ use lanforge_types::events::firewall::{FirewallAppliedSummary, FirewallEvent};
 use lanforge_types::events::pppoe::{PppoeEvent, PppoeSessionUp};
 use lanforge_types::network::firewall::{
     DynamicPortRequest, FirewallConfig, FirewallMode, FirewallPolicy, FirewallStopAction,
-    FirewallZone, HostPortRule, L4Protocol, PortForwardRule,
+    FirewallZone, HostPortRule, L4Protocol, PortForwardRule, RulesetFormat,
 };
 use lanforge_types::network::snapshot::{WanSnapshot, WanState};
 use lanforge_types::system::{ServiceId, ServiceState};
@@ -833,6 +833,10 @@ impl NftApplier for FlakyNft {
 
     fn apply_script(&self, _script: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    fn list_table(&self, _table: &str, _format: RulesetFormat) -> Result<String, String> {
+        Err("not recorded".into())
     }
 }
 

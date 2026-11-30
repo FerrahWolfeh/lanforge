@@ -1,4 +1,5 @@
 use std::time::{Duration, Instant};
+use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
 use crate::ClientContext;
@@ -12,7 +13,7 @@ use lanforge_core::service::LossPolicy;
 use lanforge_types::{
     network::{
         TrafficConfig,
-        firewall::{FirewallCommitRequest, FirewallCommitResponse, FirewallConfig},
+        firewall::{FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, RulesetFormat},
         pppoe::PppoeConfig,
         ra::RaServerConfig,
     },
@@ -236,6 +237,33 @@ impl ClientContext {
         Response::Success(SimpleSuccess {
             message: "Firewall reload requested".to_string(),
         })
+    }
+
+    /// The running firewall's table, listed from the kernel: what is really loaded, including
+    /// what a reload left behind. A missing table (firewall disabled or removed) is `NotFound`.
+    pub async fn handle_firewall_ruleset(&self, format: RulesetFormat) -> Response {
+        let Some(lister) = self.ctx.ruleset_lister() else {
+            return Response::Unavailable {
+                error: "Firewall service has not started".into(),
+            };
+        };
+        let table = self.ctx.running_firewall_config().table_name;
+        let listed = {
+            let table = table.clone();
+            spawn_blocking(move || lister(&table, format)).await
+        };
+        match listed {
+            Ok(Ok(ruleset)) => Response::FirewallRuleset(ruleset),
+            Ok(Err(e)) if e.contains("No such file or directory") => Response::NotFound {
+                error: format!("No nftables table inet {table} in the kernel"),
+            },
+            Ok(Err(e)) => Response::Unavailable {
+                error: format!("Cannot list table inet {table}: {e}"),
+            },
+            Err(e) => Response::Unavailable {
+                error: format!("Cannot list table inet {table}: {e}"),
+            },
+        }
     }
 
     pub async fn handle_firewall_propose(&self, candidate: FirewallConfig) -> Response {
