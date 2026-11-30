@@ -1,0 +1,57 @@
+## lanforge through SWAG with an API-only daemon (built without the `webui` feature).
+## `deploy-remote.sh` syncs the WebUI bundle to WEBUI_DEST, e.g. /srv/swag/www/lanforge,
+## which SWAG sees as /config/www/lanforge. Everything the daemon itself answers is proxied;
+## every other path is the static SPA, with index.html as the fallback for client-side routes.
+## Adjust upstream_app/upstream_port to the daemon's [http] listen address.
+## A static site, so it goes in /config/nginx/site-confs/ (as lanforge.subdomain.conf), replacing
+## any proxy-confs/lanforge.subdomain.conf: both define `server_name lanforge.*`.
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    listen 443 quic;
+    listen [::]:443 quic;
+
+    server_name lanforge.*;
+
+    include /config/nginx/ssl.conf;
+
+    client_max_body_size 0;
+
+    root /config/www/lanforge;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Content-hashed build output: safe to cache forever.
+    location /_app/immutable/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+
+    # Server-Sent Events (live events, DNS log): pass each event on as it comes. Listed before
+    # the general proxy rule because nginx takes the first matching regex location.
+    location ~ ^/api/v1/(events|dns/logs)$ {
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+        set $upstream_app 10.89.0.1;
+        set $upstream_port 8096;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+
+        proxy_buffering off;
+        proxy_cache off;
+    }
+
+    # REST API, metrics, PXE boot files and DoH stay with the daemon.
+    location ~ ^/(api|metrics|boot|dns-query)(/|$) {
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+        set $upstream_app 10.89.0.1;
+        set $upstream_port 8096;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+    }
+}

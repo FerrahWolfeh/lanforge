@@ -1,6 +1,5 @@
 use std::io;
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,11 +40,7 @@ use rustls::ServerConfig;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tower_http::{
-    cors::CorsLayer,
-    services::{ServeDir, ServeFile},
-    set_header::SetResponseHeaderLayer,
-};
+use tower_http::{cors::CorsLayer, services::ServeDir, set_header::SetResponseHeaderLayer};
 use tracing::{error, info, warn};
 
 use crate::auth::{AuthManager, middleware as auth_middleware};
@@ -149,17 +144,12 @@ impl HttpService {
             app = app.nest_service("/boot", ServeDir::new(boot_dir));
         }
 
-        if let Some(webui_dir) = &cfg.webui_dir {
-            info!(webui_dir = %webui_dir, "Serving WebUI from filesystem");
-            let index_file = Path::new(webui_dir).join("index.html");
-            let serve_dir = ServeDir::new(webui_dir).fallback(ServeFile::new(index_file));
-            app = app.fallback_service(serve_dir);
-        } else {
-            #[cfg(feature = "webui")]
-            {
-                info!("Serving WebUI from embedded assets");
-                app = app.fallback(handle_embedded_webui);
-            }
+        // Without the `webui` feature the daemon is API-only: the WebUI is served by a separate
+        // web server (see `deploy/deploy-remote.sh`) and unknown paths answer 404.
+        #[cfg(feature = "webui")]
+        {
+            info!("Serving WebUI from embedded assets");
+            app = app.fallback(handle_embedded_webui);
         }
 
         #[cfg(feature = "doh")]

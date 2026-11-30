@@ -6,11 +6,19 @@ set -euo pipefail
 #   TARGET=user@gateway ./deploy/deploy-remote.sh            # Build and deploy lanforged + lanforge (CLI)
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --daemon   # Build and deploy lanforged daemon only
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --cli      # Build and deploy lanforge CLI only
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --ui       # Rebuild WebUI bundle before compiling daemon
+#   TARGET=user@gateway ./deploy/deploy-remote.sh --ui       # WebUI only (with WEBUI_DEST; else rebuild + embed + full deploy)
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --setup    # Run full initial installer on gateway
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --selinux  # Apply the SELinux policy only (no restart)
+#
+# WebUI placement:
+#   WEBUI_DEST unset: the daemon is built with the `webui` feature and serves the WebUI embedded.
+#   WEBUI_DEST=/path/on/gateway: the daemon is built API-only and the static WebUI bundle is synced
+#     to that directory as the SSH user (no sudo) for a separate web server to serve, proxying
+#     /api to lanforge. `--ui` then ships the WebUI alone, without touching the daemon.
+#     Example: WEBUI_DEST=/srv/swag/www/lanforge
 
 TARGET="${TARGET:-${GATEWAY_HOST:-}}"
+WEBUI_DEST="${WEBUI_DEST:-}"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [ -z "$TARGET" ]; then
@@ -36,7 +44,17 @@ build_ui() {
     echo ""
     echo "==> [WebUI] Building static SvelteKit frontend bundle..."
     (cd "$PROJECT_ROOT/web" && pnpm build)
-    echo "==> [WebUI] Frontend built and ready to embed."
+    echo "==> [WebUI] Frontend built."
+}
+
+deploy_ui() {
+    build_ui
+    echo "==> [WebUI] Syncing web/build to $TARGET:$WEBUI_DEST/ ..."
+    ssh "$TARGET" "mkdir -p '$WEBUI_DEST'"
+    # --delay-updates swaps the files in at the end, so the directory is never half-written.
+    rsync -a --delete --delay-updates --chmod=D755,F644 \
+        "$PROJECT_ROOT/web/build/" "$TARGET:$WEBUI_DEST/"
+    echo "==> [WebUI] WebUI deployed (daemon untouched)."
 }
 
 build_binaries() {
@@ -45,6 +63,9 @@ build_binaries() {
     echo "==> [Build] Compiling ${packages[*]} in release mode..."
     cd "$PROJECT_ROOT"
     local build_args=("--release" "--locked")
+    if [ -z "$WEBUI_DEST" ] && [[ " ${packages[*]} " == *" lanforge "* ]]; then
+        build_args+=("--features" "lanforge/webui")
+    fi
     for pkg in "${packages[@]}"; do
         build_args+=("-p" "$pkg")
     done
@@ -173,9 +194,12 @@ case "$ACTION" in
         deploy_cli
         ;;
     --ui|-u)
-        build_ui
-        build_binaries "lanforge" "lanforge-cli"
-        deploy_all
+        if [ -n "$WEBUI_DEST" ]; then
+            deploy_ui
+        else
+            build_ui
+            deploy_all
+        fi
         ;;
     --setup)
         deploy_setup
@@ -185,6 +209,9 @@ case "$ACTION" in
         ;;
     --all|-a)
         deploy_all
+        if [ -n "$WEBUI_DEST" ]; then
+            deploy_ui
+        fi
         ;;
     *)
         echo "Unknown option: $ACTION"
