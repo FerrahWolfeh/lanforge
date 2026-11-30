@@ -399,10 +399,15 @@
 		},
 	];
 
-	/** Interface filter chip: primary when selected, muted otherwise. `layout` adds the flex classes some chips need. */
+	/**
+	 * Interface filter chip: primary when selected, muted otherwise. `layout` adds the flex classes some chips need.
+	 * The label is trimmed to its cap height so `items-center` centres the icon on the capitals, not on the
+	 * monospace line box (whose deep descent leaves the icon looking low); `min-h-5` keeps the chip height.
+	 */
 	function ifaceChipClass(selected: boolean, layout = "flex items-center gap-1"): string {
 		return [
-			"px-2 py-0.5 rounded text-xs font-mono transition-colors shrink-0",
+			"px-2 py-0.5 min-h-5 rounded text-xs font-mono transition-colors shrink-0",
+			"[&>span]:[text-box:trim-both_cap_alphabetic]",
 			layout,
 			selected
 				? "bg-primary text-primary-foreground font-semibold"
