@@ -292,8 +292,11 @@
 				// layerchart spreads the series props onto the line path too, so the area
 				// fill below would also fill the open line path (closed by a chord from the
 				// last point to the first). `fillOpacity` on the line wins over that spread.
-				line: { stroke: "url(#lf-rx-stroke)", fillOpacity: 0 },
-				fill: "url(#lf-rx-fill)",
+				line: { stroke: "url(#lf-rx-brand)", fillOpacity: 0 },
+				// The same green-to-blue brand gradient as the line, under the shared `area.fillOpacity`
+				// (like the Upload area's flat colour). A fill that fades on its own stops would be
+				// multiplied by that opacity again and all but vanish.
+				fill: "url(#lf-rx-brand)",
 			},
 		},
 		{
@@ -419,13 +422,9 @@
 <Card.Root class="relative overflow-hidden border-border/70 !py-0 !pt-0 [--card-spacing:0] gap-0">
 	<svg width="0" height="0" class="absolute" aria-hidden="true">
 		<defs>
-			<linearGradient id="lf-rx-stroke" x1="0%" y1="0%" x2="100%" y2="0%">
+			<linearGradient id="lf-rx-brand" x1="0%" y1="0%" x2="100%" y2="0%">
 				<stop offset="0%" stop-color="var(--brand-from)" />
 				<stop offset="100%" stop-color="var(--brand-to)" />
-			</linearGradient>
-			<linearGradient id="lf-rx-fill" x1="0%" y1="0%" x2="0%" y2="1">
-				<stop offset="0%" stop-color="var(--brand-from)" stop-opacity="0.28" />
-				<stop offset="100%" stop-color="var(--brand-from)" stop-opacity="0" />
 			</linearGradient>
 		</defs>
 	</svg>
