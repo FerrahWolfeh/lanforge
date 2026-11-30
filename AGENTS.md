@@ -5,7 +5,7 @@
 ## Operational Safety & Core Rules
 - **Local overrides:** If `AGENTS.local.md` exists at repo root, read it next — it takes precedence.
 - **Stability before style work or new features.** A broken build or bad deploy takes a real LAN offline.
-- **Running instances:** Never deploy, restart a daemon, or run state-changing commands against a running lanforge unless asked (restarting reconnects PPPoE and may renumber the LAN IPv6 prefix). Validate offline first (`::inert()`, dev daemon, `nft -c`); prefer in-place mechanisms. With every behaviour-changing commit, state a short post-deploy check and whether it needs a restart/reconnect.
+- **Running instances:** Never deploy, restart a daemon, or run state-changing commands against a running lanforge unless asked (a restart briefly drops LAN services; PPPoE survives it through the session handoff, and reconnects — renumbering the LAN IPv6 prefix — only when the handoff is refused: `SessionRecord` `RECORD_VERSION` bump, a major PPPoE config change, or an ISP-side failure). Validate offline first (`::inert()`, dev daemon, `nft -c`); prefer in-place mechanisms. With every behaviour-changing commit, state a short post-deploy check and whether it needs a restart, and a PPPoE reconnect only if one of those cases applies.
 - **Language:** Code, identifiers, comments, commits, docs, and WebUI text must be **English only**.
 - **Scope & findings:** Do only what the task asks; do not refactor unrelated code. Report out-of-scope bugs/smells with `file:line` instead of fixing silently. If a doc/decision conflict or uncovered design choice blocks you, stop and ask.
 
