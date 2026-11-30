@@ -26,5 +26,10 @@ tls = ["dep:rustls", "dep:rustls-pki-types", "dep:thiserror"]
 ring = ["dep:ring", "rustls?/ring"]
 aws-lc = ["dep:aws-lc-rs", "rustls?/aws-lc-rs"]
 
+# `cargo test -p lanforge-crypto` alone would leave the backup and HMAC modules (and their tests)
+# compiled out: turn their features on for this crate's own tests.
+[dev-dependencies]
+lanforge-crypto = { path = ".", features = ["backup", "ring"] }
+
 [lints]
 workspace = true
