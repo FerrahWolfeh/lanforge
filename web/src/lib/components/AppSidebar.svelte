@@ -178,24 +178,24 @@
 	<div class="flex-1 overflow-y-auto px-3 py-4 space-y-4">
 		{#each visibleNavGroups as group, groupIdx}
 			<div>
-				<!-- Group Header with smooth collapse animation -->
-				<div
-					class="overflow-hidden transition-[opacity,max-height,margin] duration-300 ease-in-out {isCollapsed
-						? 'opacity-0 max-h-0 mb-0 pointer-events-none'
-						: 'opacity-100 max-h-8 mb-1.5 px-2'}"
-				>
-					<div class="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase whitespace-nowrap">
+				<!-- Group header slot: a fixed height in both states, so the icons below stay put while
+				     the header text fades out and the collapsed divider fades in over it. -->
+				<div class="relative mb-1.5 h-4">
+					<div
+						class="absolute inset-0 overflow-hidden px-2 text-[11px] leading-4 font-semibold tracking-wider text-muted-foreground uppercase whitespace-nowrap transition-opacity duration-300 ease-in-out {isCollapsed
+							? 'opacity-0'
+							: 'opacity-100'}"
+					>
 						{group.header}
 					</div>
+					{#if groupIdx > 0}
+						<div
+							class="absolute inset-x-1 top-1/2 border-t border-sidebar-border/60 transition-opacity duration-300 ease-in-out {isCollapsed
+								? 'opacity-100'
+								: 'opacity-0'}"
+						></div>
+					{/if}
 				</div>
-
-				{#if groupIdx > 0}
-					<div
-						class="transition-[opacity,border-color,margin] duration-300 ease-in-out {isCollapsed
-							? 'my-2 border-t border-sidebar-border/60 mx-1 opacity-100'
-							: 'opacity-0 h-0 border-0 m-0'}"
-					></div>
-				{/if}
 
 				<nav class="space-y-1">
 					{#each group.items as item}
