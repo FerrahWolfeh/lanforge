@@ -150,15 +150,18 @@ Requires a recent stable Rust toolchain (Edition 2024), Node.js with pnpm (for t
 # Install the WebUI dependencies (once per clone)
 pnpm --prefix web install
 
-# Build the release binaries (lanforged daemon and lanforge CLI).
+# Build the release binaries (lanforged daemon and lanforge CLI) with the WebUI embedded.
 # The lanforge-webui build script runs the WebUI build and embeds the assets.
+cargo build --release --features lanforge/webui
+
+# Or API-only (the default): serve web/build from your own web server, proxying /api to lanforge
 cargo build --release
 ```
 
 Every service is a Cargo feature, so small boards can build only what they use:
 
 ```bash
-# Daemon only, default features: every service, WebUI, DoT/DoH upstreams, adblock
+# Daemon only, default features: every service, DoT/DoH upstreams, adblock (API-only, no WebUI)
 cargo build --release -p lanforge
 
 # Only DNS + DHCP + RA, controlled through the CLI (no HTTP server, no WebUI)

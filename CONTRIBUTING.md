@@ -7,7 +7,7 @@ Thank you for your interest in contributing to Lanforge! Whether you are fixing 
 ## 1. Development Prerequisites
 
 - **Rust**: A recent stable toolchain (Edition 2024).
-- **Node.js & pnpm**: Node.js 22+ and pnpm 9+ (required for building the embedded SvelteKit WebUI).
+- **Node.js & pnpm**: Node.js 22+ and pnpm 9+ (required for building the SvelteKit WebUI, served separately or embedded with the `webui` feature).
 - **Linux Environment**: Linux kernel 5.10+ (development on Linux is recommended due to Netlink, raw sockets, and packet routing protocols).
 
 ---

@@ -2,7 +2,7 @@
 
 Lanforge embeds a modern, responsive web dashboard built with **SvelteKit 2**, **Svelte 5 runes**, **shadcn-svelte**, and **Tailwind CSS v4**.
 
-The WebUI compiles to an optimized static Single Page Application (SPA) bundle that is embedded directly into the daemon binary via the `lanforge-webui` crate and served out of memory by `lanforge-http` (`axum`).
+The WebUI compiles to an optimized static Single Page Application (SPA) bundle. Built with the daemon's `webui` feature, it is embedded into the binary via the `lanforge-webui` crate and served out of memory by `lanforge-http` (`axum`). Without that feature (the default) the daemon is API-only and `web/build` is served by a separate web server that proxies `/api` to lanforge, so WebUI changes ship without rebuilding or restarting the daemon (`deploy/deploy-remote.sh` with `WEBUI_DEST`; nginx example in `deploy/config/swag-lanforge.subdomain.conf.sample`).
 
 ---
 
@@ -38,7 +38,7 @@ graph TD
 - **Styling**: [Tailwind CSS v4](https://tailwindcss.com/) with dark/light mode tokens.
 - **Icons**: [Lucide Svelte](https://lucide.dev/).
 - **Charts & Data Visualization**: LayerChart / D3 for real-time traffic graphs and query analytics.
-- **Embedded Asset Distribution**: `crates/webui/lanforge-webui` embeds the production static bundle using `rust-embed`.
+- **Embedded Asset Distribution** (optional `webui` feature): `crates/webui/lanforge-webui` embeds the production static bundle, gzip-compressed by its build script.
 
 ---
 

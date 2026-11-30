@@ -15,7 +15,7 @@ Detailed commands and refactoring checklists referenced from root [`AGENTS.md`](
     --config-db-path memory --runtime-db-path memory \
     --http-listen 127.0.0.1:18096 --control-socket /tmp/lf.sock
   ```
-  The TOML file needs `[dns] listen = "127.0.0.1:15353"`. Create the first user via `POST /api/v1/users`; stop with `pkill -x lanforged`. (`lanforge-webui`'s build script runs `pnpm` automatically.)
+  The TOML file needs `[dns] listen = "127.0.0.1:15353"`. Create the first user via `POST /api/v1/users`; stop with `pkill -x lanforged`. The daemon is API-only by default: add `--features webui` to serve the embedded WebUI (its build script runs `pnpm` automatically), or run `pnpm dev` with `VITE_API_TARGET` pointing at the dev daemon.
 - **CLI binary tests:** Must set `HOME` and `XDG_DATA_HOME` to a nonexistent directory and drop `LANFORGE_REMOTE_URL` / `LANFORGE_TOKEN` (otherwise the CLI's saved remote login can contact a live router).
 - **Raw-socket tests without root:** Build the test binary first, then run:
   ```bash

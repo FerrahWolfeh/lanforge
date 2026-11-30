@@ -30,7 +30,6 @@ default = [
     "dns-doh",
     "adblock",
     "doh-server",
-    "webui",
     "ring",
     "traffic",
 ]

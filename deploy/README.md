@@ -63,8 +63,14 @@ From your local development machine:
 # Build and deploy both daemon and CLI to the gateway
 TARGET=user@gateway ./deploy/deploy-remote.sh
 
-# Recompile WebUI static bundle prior to deployment
+# Rebuild the WebUI, embed it, and deploy daemon + CLI (WEBUI_DEST unset)
 TARGET=user@gateway ./deploy/deploy-remote.sh --ui
+
+# API-only daemon, WebUI served by a separate web server (no sudo needed on WEBUI_DEST):
+# the default run also syncs web/build there; --ui ships the WebUI alone, without a restart.
+# nginx/SWAG example: deploy/config/swag-lanforge.subdomain.conf.sample
+WEBUI_DEST=/srv/swag/www/lanforge TARGET=user@gateway ./deploy/deploy-remote.sh
+WEBUI_DEST=/srv/swag/www/lanforge TARGET=user@gateway ./deploy/deploy-remote.sh --ui
 
 # Deploy only the daemon binary
 TARGET=user@gateway ./deploy/deploy-remote.sh --daemon
