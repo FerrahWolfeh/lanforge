@@ -295,8 +295,13 @@ export function normalizeServices(status?: StatusResponse | null): ServiceBanner
 	return [];
 }
 
+/** Ids for events the daemon sends without one; list keys need them unique for the page's lifetime. */
+let nextLocalEventId = 0;
+
 export function parseTimedEvent(raw: unknown, eventId?: string): SseEvent {
-	const id = eventId || String(Date.now() + Math.random());
+	// Not `Date.now() + Math.random()`: near 1.8e12 a double keeps only ~4096 distinct fractions per
+	// millisecond, so a history page parsed within one millisecond repeated ids.
+	const id = eventId || `local-${++nextLocalEventId}`;
 	let ts = Date.now();
 
 	if (raw && typeof raw === 'object') {
