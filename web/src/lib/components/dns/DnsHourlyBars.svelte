@@ -1,81 +1,78 @@
 <script lang="ts">
+	import * as Chart from "$lib/components/ui/chart/index.js";
+	import { BarChart } from "layerchart";
 	import type { DeviceDnsBucket } from "$lib/api/types";
 
-	/** Hourly bars over the last day: queries in the brand gradient, blocked ones drawn over them from the bottom. */
+	/** Hourly bars over the last day: allowed queries in the brand gradient stacked on the blocked ones. */
 	let { rate, ariaLabel }: { rate: DeviceDnsBucket[]; ariaLabel?: string } = $props();
 
 	const uid = $props.id();
-	const W = 600;
-	const H = 110;
-	const PAD = 4;
-
-	const BAR_RADIUS = 1.5;
+	const gradientId = $derived(`dns-bar-${uid}`);
+	/** The gradient spans the whole chart: `100%` would resolve against the zero-size defs `<svg>`. */
+	let width = $state(0);
 	const hourFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
-	/** One bar per hourly bucket, bottom-aligned. */
-	const chart = $derived.by(() => {
-		if (!rate.length) return null;
-		const max = Math.max(1, ...rate.map((b) => b.total));
-		const slot = W / rate.length;
-		const barW = slot * 0.75;
-		const inset = (slot - barW) / 2;
-		const scale = (v: number) => (v / max) * (H - PAD);
-		const bars = rate.map((b, i) => {
-			const x = i * slot + inset;
-			const h = scale(b.total);
-			const top = H - h;
-			const r = Math.min(BAR_RADIUS, h, barW / 2);
-			// Rounded top corners only: the bar sits on the baseline.
-			const path =
-				h > 0
-					? `M${x.toFixed(1)},${H} V${(top + r).toFixed(1)} Q${x.toFixed(1)},${top.toFixed(1)} ${(x + r).toFixed(1)},${top.toFixed(1)} H${(x + barW - r).toFixed(1)} Q${(x + barW).toFixed(1)},${top.toFixed(1)} ${(x + barW).toFixed(1)},${(top + r).toFixed(1)} V${H} Z`
-					: "";
-			const time = hourFormat.format(new Date(b.timestamp * 1000));
-			return {
-				key: b.timestamp,
-				x,
-				w: barW,
-				path,
-				blockedY: H - scale(b.blocked),
-				blockedH: scale(b.blocked),
-				blocked: b.blocked,
-				label: `${time} · ${b.total} ${b.total === 1 ? "query" : "queries"}, ${b.blocked} blocked`,
-			};
-		});
-		return { bars, max };
-	});
-	const gradientId = $derived(`dns-bar-${uid}`);
+	const chartConfig = {
+		allowed: { label: "Allowed", color: "var(--brand-from)" },
+		blocked: { label: "Blocked", color: "var(--danger)" },
+	} satisfies Chart.ChartConfig;
+
+	// Keyed by timestamp, not the hour label: the first and last hour of a day share a label.
+	const points = $derived(
+		rate.map((b) => ({ timestamp: b.timestamp, allowed: Math.max(0, b.total - b.blocked), blocked: b.blocked })),
+	);
+	const busiest = $derived(Math.max(0, ...rate.map((b) => b.total)));
+
+	// Blocked first so it sits on the baseline; the last stacked series gets the rounded top.
+	const series = $derived([
+		{ key: "blocked", label: chartConfig.blocked.label, color: chartConfig.blocked.color },
+		{
+			key: "allowed",
+			label: chartConfig.allowed.label,
+			color: chartConfig.allowed.color,
+			props: { fill: `url(#${gradientId})` },
+		},
+	]);
 </script>
 
-{#if chart}
-	<div class="px-3 pt-3">
-		<svg
-			viewBox="0 0 {W} {H}"
-			class="block h-auto w-full"
-			role="img"
-			aria-label={ariaLabel ?? `Queries per hour over the last 24 hours, busiest hour ${chart.max}`}
-			preserveAspectRatio="none"
-		>
+{#if points.length}
+	<div class="px-3 pt-3" bind:clientWidth={width}>
+		<svg width="0" height="0" class="absolute" aria-hidden="true">
 			<defs>
-				<linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" x2={W} y1="0" y2="0">
+				<linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" x2={width} y1="0" y2="0">
 					<stop offset="0" stop-color="var(--brand-from)" />
 					<stop offset="1" stop-color="var(--brand-to)" />
 				</linearGradient>
 			</defs>
-			{#each chart.bars as bar (bar.key)}
-				<g>
-					<title>{bar.label}</title>
-					{#if bar.path}<path d={bar.path} fill="url(#{gradientId})" />{/if}
-					{#if bar.blocked > 0}
-						<rect x={bar.x} y={bar.blockedY} width={bar.w} height={bar.blockedH} fill="var(--danger)" />
-					{/if}
-				</g>
-			{/each}
 		</svg>
+		<Chart.Container
+			config={chartConfig}
+			class="aspect-auto h-24 w-full"
+			role="img"
+			aria-label={ariaLabel ?? `Queries per hour over the last 24 hours, busiest hour ${busiest}`}
+		>
+			<BarChart
+				data={points}
+				x="timestamp"
+				{series}
+				seriesLayout="stack"
+				axis={false}
+				grid={false}
+				bandPadding={0.25}
+				props={{ bars: { stroke: "none" } }}
+			>
+				{#snippet tooltip()}
+					<Chart.Tooltip
+						labelFormatter={(v) => hourFormat.format(new Date(Number(v) * 1000))}
+						valueFormatter={(v) => Number(v).toLocaleString()}
+					/>
+				{/snippet}
+			</BarChart>
+		</Chart.Container>
 		<div class="mt-1 flex justify-between text-xs text-muted-foreground">
 			<span>24 h ago</span>
 			<span class="flex items-center gap-3">
-				<span class="flex items-center gap-1"><span class="bg-brand-gradient inline-block size-2.5 rounded-[2px]"></span>queries</span>
+				<span class="flex items-center gap-1"><span class="bg-brand-gradient inline-block size-2.5 rounded-[2px]"></span>allowed</span>
 				<span class="flex items-center gap-1"><span class="inline-block size-2.5 rounded-[2px] bg-danger"></span>blocked</span>
 			</span>
 			<span>now</span>
