@@ -70,8 +70,20 @@ struct BlockHead {
     last_ts: u64,
 }
 
+/// The leading fields of a [`Block`] up to its client list: what the activity views read to
+/// skip a block that holds none of the rows they count.
+#[derive(serde::Deserialize)]
+struct BlockLists<'a> {
+    _count: u32,
+    _last_ts: u64,
+    _first_ts: u64,
+    #[serde(borrow)]
+    domains: Vec<&'a str>,
+    clients: Vec<(IpAddr, Option<[u8; 6]>)>,
+}
+
 /// A block of query rows. Positional postcard: `count` and `last_ts` stay first (see
-/// [`BlockHead`]); new fields go at the end.
+/// [`BlockHead`]), the lists up to `clients` next (see [`BlockLists`]); new fields go at the end.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Block<'a> {
     count: u32,
@@ -269,6 +281,61 @@ fn fill_block(
     Ok(fits)
 }
 
+/// One logged query as the activity views count it, borrowed from its block.
+pub(crate) struct QueryTally<'a> {
+    pub(crate) timestamp: u64,
+    pub(crate) src_ip: IpAddr,
+    pub(crate) src_mac: Option<MacAddr>,
+    pub(crate) domain: &'a str,
+    pub(crate) result: QueryResult,
+    pub(crate) repeats: u32,
+}
+
+/// The rows [`RedbDatabase::tally_queries`] hands out.
+pub(crate) enum QueryMatch<'q> {
+    /// Queries for this exact name.
+    Domain(&'q str),
+    /// Queries from the clients this accepts (asked once per block and client).
+    Client(&'q mut dyn FnMut(IpAddr, Option<MacAddr>) -> bool),
+}
+
+/// [`QueryMatch`] resolved against one block's lists.
+enum BlockMatch {
+    Domain(u32),
+    Clients(Vec<bool>),
+}
+
+impl BlockMatch {
+    /// `None` when no row of the block can match.
+    fn of(lists: &BlockLists<'_>, matching: &mut QueryMatch<'_>) -> Option<Self> {
+        match matching {
+            QueryMatch::Domain(name) => {
+                let i = lists.domains.iter().position(|d| d == name)?;
+                u32::try_from(i).ok().map(Self::Domain)
+            }
+            QueryMatch::Client(accepts) => {
+                let wanted: Vec<bool> = lists
+                    .clients
+                    .iter()
+                    .map(|&(ip, mac)| accepts(ip, mac.map(MacAddr)))
+                    .collect();
+                wanted.contains(&true).then_some(Self::Clients(wanted))
+            }
+        }
+    }
+
+    fn keeps(&self, row: &BlockRow) -> bool {
+        match self {
+            Self::Domain(i) => row.domain == *i,
+            Self::Clients(wanted) => usize::try_from(row.client)
+                .ok()
+                .and_then(|i| wanted.get(i))
+                .copied()
+                .unwrap_or(false),
+        }
+    }
+}
+
 impl RedbDatabase {
     /// Loads the query log's in-memory state at open.
     pub(crate) fn load_query_log(&self) -> Result<(), DbError> {
@@ -443,14 +510,14 @@ impl RedbDatabase {
         self.query_rows.load(Ordering::Relaxed)
     }
 
-    /// Hands each logged query with a timestamp in `since..=until` to `each`, oldest first or
-    /// newest first, until `each` returns `false`. Unreadable blocks are skipped.
-    pub(crate) fn scan_queries(
+    /// Hands the value of each block that may hold a row stamped in `since..=until` to `visit`,
+    /// oldest first or newest first, until `visit` returns `false`.
+    fn visit_blocks(
         &self,
         since: u64,
         until: u64,
         newest_first: bool,
-        each: &mut dyn FnMut(QueryLogEntry) -> bool,
+        visit: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), DbError> {
         let txn = self.db.begin_read()?;
         let table = match txn.open_table(TABLE_DNS_QUERY_BLOCKS) {
@@ -468,23 +535,7 @@ impl RedbDatabase {
                 _ => start = key.value(),
             }
         }
-        let upstreams = self.query_upstream_names();
         let range = table.range(start..=(until, u64::MAX))?;
-        let mut visit = |value: &[u8]| -> bool {
-            let mut rows = match decode_block(value, &upstreams) {
-                Ok(rows) => rows,
-                Err(e) => {
-                    tracing::warn!("Skipping unreadable DNS query block: {e}");
-                    return true;
-                }
-            };
-            if newest_first {
-                rows.reverse();
-            }
-            rows.into_iter()
-                .filter(|row| (since..=until).contains(&row.timestamp))
-                .all(&mut *each)
-        };
         if newest_first {
             for item in range.rev() {
                 if !visit(item?.1.value()) {
@@ -499,6 +550,96 @@ impl RedbDatabase {
             }
         }
         Ok(())
+    }
+
+    /// Hands each logged query with a timestamp in `since..=until` to `each`, oldest first or
+    /// newest first, until `each` returns `false`. Unreadable blocks are skipped.
+    pub(crate) fn scan_queries(
+        &self,
+        since: u64,
+        until: u64,
+        newest_first: bool,
+        each: &mut dyn FnMut(QueryLogEntry) -> bool,
+    ) -> Result<(), DbError> {
+        let upstreams = self.query_upstream_names();
+        self.visit_blocks(since, until, newest_first, &mut |value| {
+            let mut rows = match decode_block(value, &upstreams) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!("Skipping unreadable DNS query block: {e}");
+                    return true;
+                }
+            };
+            if newest_first {
+                rows.reverse();
+            }
+            rows.into_iter()
+                .filter(|row| (since..=until).contains(&row.timestamp))
+                .all(&mut *each)
+        })
+    }
+
+    /// Hands each logged query stamped in `since..=until` that `matching` selects to `each`,
+    /// oldest first. Reads only the lists of blocks without such a query and builds no
+    /// [`QueryLogEntry`]. Unreadable blocks are skipped.
+    pub(crate) fn tally_queries(
+        &self,
+        since: u64,
+        until: u64,
+        mut matching: QueryMatch<'_>,
+        each: &mut dyn FnMut(QueryTally<'_>),
+    ) -> Result<(), DbError> {
+        let unreadable = |e: DbError| tracing::warn!("Skipping unreadable DNS query block: {e}");
+        self.visit_blocks(since, until, false, &mut |value| {
+            let payload = match block_payload(value) {
+                Ok(payload) => payload,
+                Err(e) => {
+                    unreadable(e);
+                    return true;
+                }
+            };
+            let wanted = match postcard::from_bytes::<BlockLists<'_>>(payload) {
+                Ok(lists) => BlockMatch::of(&lists, &mut matching),
+                Err(e) => {
+                    unreadable(e.into());
+                    return true;
+                }
+            };
+            let Some(wanted) = wanted else {
+                return true;
+            };
+            let block = match postcard::from_bytes::<Block<'_>>(payload) {
+                Ok(block) => block,
+                Err(e) => {
+                    unreadable(e.into());
+                    return true;
+                }
+            };
+            for row in block.rows.iter().filter(|row| wanted.keeps(row)) {
+                let timestamp = block.first_ts + row.ts_delta;
+                let at = |i: u32| usize::try_from(i).ok();
+                let (Some(&(src_ip, src_mac)), Some(domain)) = (
+                    at(row.client).and_then(|i| block.clients.get(i)),
+                    at(row.domain).and_then(|i| block.domains.get(i)),
+                ) else {
+                    unreadable(DbError::Validation(
+                        "query block row points past its lists".into(),
+                    ));
+                    return true;
+                };
+                if (since..=until).contains(&timestamp) {
+                    each(QueryTally {
+                        timestamp,
+                        src_ip,
+                        src_mac: src_mac.map(MacAddr),
+                        domain,
+                        result: row.result,
+                        repeats: row.repeats,
+                    });
+                }
+            }
+            true
+        })
     }
 
     /// Up to `limit` queries, newest first, after skipping the `offset` newest: whole blocks
@@ -615,8 +756,9 @@ mod tests {
         rows.iter().map(|r| format!("{r:?}")).collect()
     }
 
-    /// Batches of every size extend the newest block until it would outgrow a page; pages and
-    /// time ranges that start inside a block return exactly the rows a flat log would.
+    /// Batches of every size extend the newest block until it would outgrow a page; pages, time
+    /// ranges that start inside a block, and the activity views' per-domain and per-client reads
+    /// return exactly the rows a flat log would.
     #[test]
     fn blocks_fit_a_page_and_read_like_a_flat_log() {
         let db = RedbDatabase::open_in_memory();
@@ -689,6 +831,36 @@ mod tests {
                 .cloned()
                 .collect();
             assert_eq!(debug(&read), debug(&expected), "{since}..={until}");
+
+            // The activity views read the same rows, skipping blocks without a match.
+            let client = IpAddr::from([192, 168, 1, 5]);
+            for matching in ["d7.example0.com", "192.168.1.5"] {
+                let mut tallied = Vec::new();
+                let mut push = |r: QueryTally<'_>| {
+                    tallied.push(format!(
+                        "{} {} {} {}",
+                        r.timestamp, r.src_ip, r.domain, r.repeats
+                    ));
+                };
+                let mut is_client = |ip: IpAddr, _| ip == client;
+                let wanted = if matching == "192.168.1.5" {
+                    QueryMatch::Client(&mut is_client)
+                } else {
+                    QueryMatch::Domain(matching)
+                };
+                db.tally_queries(since, until, wanted, &mut push).unwrap();
+                let expected: Vec<String> = logged
+                    .iter()
+                    .filter(|r| (since..=until).contains(&r.timestamp))
+                    .filter(|r| &*r.domain == matching || r.src_ip.to_string() == matching)
+                    .map(|r| format!("{} {} {} {}", r.timestamp, r.src_ip, r.domain, r.repeats))
+                    .collect();
+                assert!(
+                    since != start + 777 || !expected.is_empty(),
+                    "{matching} is logged in the inner window"
+                );
+                assert_eq!(tallied, expected, "{matching} in {since}..={until}");
+            }
         }
     }
 
