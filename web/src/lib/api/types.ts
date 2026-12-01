@@ -1076,7 +1076,8 @@ export interface DnsCacheEntry {
 
 export interface DnsCacheStatsExtResponse {
 	total_entries: number;
-	entries_by_type: Record<DnsRecordType, number>;
+	/** Keyed by the type's name (`A`, `TYPE257` for one without a name). */
+	entries_by_type: Record<string, number>;
 	memory_usage_bytes: number;
 	average_ttl_secs: number;
 	min_ttl: number;

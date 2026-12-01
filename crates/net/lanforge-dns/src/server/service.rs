@@ -946,7 +946,10 @@ async fn handle_dns_request(req: DnsRequest, dns_ctx: Arc<DnsContext>) -> DnsRes
                 dns_ctx.cache.get_stats_ext();
             DnsResponse::CacheStatsExt(DnsCacheStatsExtResponse {
                 total_entries,
-                entries_by_type,
+                entries_by_type: entries_by_type
+                    .into_iter()
+                    .map(|(rtype, count)| (rtype.to_string(), count))
+                    .collect(),
                 memory_usage_bytes,
                 average_ttl_secs,
                 min_ttl: dns_ctx.cache.min_ttl(),

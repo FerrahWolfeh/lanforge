@@ -1309,7 +1309,7 @@ async fn show_cache_status(client: &LanforgeClient, printer: &Printer) -> Result
         let mut table = printer.new_table();
         table.set_header(vec!["Record Type", "Count"]);
         for (rtype, count) in &ext.entries_by_type {
-            table.add_row(vec![format!("{rtype:?}"), count.to_string()]);
+            table.add_row(vec![rtype.clone(), count.to_string()]);
         }
         println!("{table}");
     }

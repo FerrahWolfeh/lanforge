@@ -861,7 +861,9 @@ pub struct AdblockCheckResponse {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct DnsCacheStatsExtResponse {
     pub total_entries: u64,
-    pub entries_by_type: HashMap<DnsRecordType, u64>,
+    /// Keyed by the type's name (`A`, `TYPE257`): JSON map keys must be strings, and a type the
+    /// daemon has no name for is `DnsRecordType::Unknown`.
+    pub entries_by_type: HashMap<String, u64>,
     pub memory_usage_bytes: u64,
     pub average_ttl_secs: u64,
     pub evictions: u64,
