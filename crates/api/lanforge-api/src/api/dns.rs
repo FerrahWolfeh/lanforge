@@ -18,27 +18,29 @@ pub use lanforge_types::network::dns::{
     DnsCacheStatsExtResponse, DnsStatsResponse, UpstreamMode,
 };
 use lanforge_types::network::{
-    DnsRecordEntry, DnsRecordType, DnsReverseResolver, QueryResult, UpstreamHealthSnapshot,
+    DnsRecordEntry, DnsRecordType, DnsReverseResolver, QueryLogEntry, QueryResult,
+    UpstreamHealthSnapshot,
     dns::{adblock::RewriteRule, upstream::UpstreamTarget},
 };
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// A single entry in the top domains list.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct TopDomainEntry {
     pub domain: String,
     pub count: u64,
 }
 
 /// A single entry in the query types list.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct QueryTypeEntry {
     pub qtype: String,
     pub count: u64,
 }
 
 /// A single entry in the query rate timeline.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct QueryRateEntry {
     pub timestamp: u64,
     pub count: u64,
@@ -59,7 +61,7 @@ pub struct QueryRateEntry {
 }
 
 /// A single entry in the protocol distribution list.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct ProtocolStatEntry {
     pub protocol: String,
     pub count: u64,
@@ -67,7 +69,7 @@ pub struct ProtocolStatEntry {
 }
 
 /// Response containing aggregated DNS analytics.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsAnalyticsResponse {
     pub top_domains: Vec<TopDomainEntry>,
     pub query_types: Vec<QueryTypeEntry>,
@@ -80,7 +82,7 @@ pub struct DnsAnalyticsResponse {
 }
 
 /// A single entry in the top clients list.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct TopClientEntry {
     /// The client's busiest address.
     pub ip: String,
@@ -98,7 +100,7 @@ pub struct TopClientEntry {
 }
 
 /// One domain's DNS activity over the last day, by device.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsDomainResponse {
     /// The domain as the query log stores it: lowercase, no trailing dot.
     pub domain: String,
@@ -119,7 +121,7 @@ pub struct DnsDomainResponse {
 }
 
 /// One device (or unknown address) that asked for a `DnsDomainResponse` domain.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsDomainClient {
     /// The device's MAC when known.
     pub mac: Option<String>,
@@ -146,13 +148,13 @@ impl HttpWrappedResponse for DnsDomainResponse {
 }
 
 /// A response containing status for all configured DNS upstreams.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsUpstreamsResponse {
     pub upstreams: Vec<UpstreamHealthSnapshot>,
 }
 
 /// Results of a DNS diagnostic query.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsQueryResponse {
     /// The resolved records.
     pub records: Vec<DnsRecordEntry>,
@@ -165,7 +167,7 @@ pub struct DnsQueryResponse {
 }
 
 /// A single entry in the detailed DNS query log.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsQueryLogEntry {
     pub timestamp: u64,
     pub src_ip: IpAddr,
@@ -188,48 +190,76 @@ pub struct DnsQueryLogEntry {
     pub upstream: Option<Arc<str>>,
 }
 
+impl DnsQueryLogEntry {
+    /// A logged query with the client's MAC and name as the daemon knows them now.
+    #[must_use]
+    pub fn from_query(
+        q: QueryLogEntry,
+        src_mac: Option<MacAddr>,
+        src_hostname: Option<String>,
+    ) -> Self {
+        Self {
+            timestamp: q.timestamp,
+            src_ip: q.src_ip,
+            src_mac,
+            src_hostname,
+            domain: q.domain,
+            qtype: q.qtype,
+            result: q.result,
+            upstream_us: q.upstream_us,
+            cached: q.cached,
+            answer: q.answer,
+            filter: q.filter,
+            coalesce_id: q.coalesce_id,
+            repeats: q.repeats,
+            upstream: q.upstream,
+        }
+    }
+}
+
 /// A response containing recent DNS query logs.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsQueryLogResponse {
     pub entries: Vec<DnsQueryLogEntry>,
     pub total: usize,
 }
 
 /// Response containing all DNS rewrite rules.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsRewritesResponse {
     pub rewrites: Vec<RewriteRule>,
 }
 
 /// A single entry in the DNS allowlist.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AllowlistEntry {
     /// 63-bit content hash of the rule line: a string in JSON.
+    #[ts(type = "string")]
     #[serde(with = "lanforge_types::utils::serde::id_as_string")]
     pub id: i64,
     pub domain: String,
 }
 
 /// Response containing the DNS allowlist.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsAllowlistResponse {
     pub allowlist: Vec<AllowlistEntry>,
 }
 
 /// Response containing adblock source URLs.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsAdblockUrlsResponse {
     pub urls: Vec<AdblockUrlEntry>,
 }
 
 /// Response containing custom adblock rules.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsAdblockRulesResponse {
     pub rules: Vec<AdblockRuleEntry>,
 }
 
 /// A device an adblock client selector names now.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct AdblockClientDevice {
     pub mac: MacAddr,
     pub name: String,
@@ -237,14 +267,14 @@ pub struct AdblockClientDevice {
 
 /// A client selector of an adblock group or `bypass` (`192.168.1.64/28`, `dev:pixel`), with
 /// the devices it names now (none for a subnet).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct AdblockClientEntry {
     pub selector: String,
     pub devices: Vec<AdblockClientDevice>,
 }
 
 /// An `[adblock.groups.<name>]`: its own lists (source names), its rules file and its clients.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct AdblockGroupEntry {
     pub name: String,
     pub lists: Vec<String>,
@@ -257,7 +287,7 @@ pub struct AdblockGroupEntry {
 
 /// Members to add to an adblock group and to take out of it: lists by source name or URL,
 /// clients by selector (`192.168.1.64/28`, `dev:<name|mac>`).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default, TS)]
 pub struct AdblockGroupChange {
     #[serde(default)]
     pub add_lists: Vec<String>,
@@ -270,7 +300,7 @@ pub struct AdblockGroupChange {
 }
 
 /// The adblock groups, in file order, and the bypassed clients.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default, TS)]
 pub struct DnsAdblockGroupsResponse {
     pub groups: Vec<AdblockGroupEntry>,
     pub bypass: Vec<AdblockClientEntry>,
@@ -290,7 +320,7 @@ impl HttpWrappedResponse for DnsAdblockGroupsResponse {
 
 /// A configured DNS upstream entry: the `[dns.upstreams]` group name and the target as written
 /// (`"tls://dns.google"`), TLS name, host name, `DoH` path and domain included.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct DnsUpstreamConfig {
     #[serde(default)]
     pub name: Option<String>,
@@ -298,7 +328,7 @@ pub struct DnsUpstreamConfig {
 }
 
 /// Response containing all DNS reverse resolvers.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsReverseResolversResponse {
     pub resolvers: Vec<DnsReverseResolver>,
 }
@@ -515,7 +545,7 @@ impl HttpWrappedResponse for AdblockCheckResponse {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DnsUpstreamModeResponse {
     pub mode: UpstreamMode,
 }

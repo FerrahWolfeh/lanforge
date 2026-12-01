@@ -17,7 +17,7 @@ use axum::{
     routing::get,
 };
 use futures::stream::Stream;
-use lanforge_api::api::LogMeta;
+use lanforge_api::api::{DnsQueryLogEntry, LogMeta};
 use lanforge_core::bus::{DnsEvent, LanforgeEvent};
 use lanforge_types::network::{DnsRecordType, QueryResult};
 use serde::Deserialize;
@@ -189,44 +189,7 @@ fn handle_dns_logs_follow(
                     continue;
                 }
 
-                let src_ip_str = entry.src_ip.to_string();
-                let src_mac_str = mac.map(|m| m.to_string());
-
-                let payload = serde_json::json!({
-                    "timestamp": entry.timestamp,
-                    "src_ip": &src_ip_str,
-                    "src_mac": &src_mac_str,
-                    "src_hostname": &src_hostname,
-                    "domain": entry.domain.as_ref(),
-                    "qtype": entry.qtype,
-                    "result": entry.result,
-                    "upstream_us": entry.upstream_us,
-                    "cached": entry.cached,
-                    "answer": entry.answer,
-                    "protocol": entry.protocol,
-                    "filter": entry.filter,
-                    "coalesce_id": entry.coalesce_id,
-                    "repeats": entry.repeats,
-                    "event": {
-                        "Dns": {
-                            "QueryResolved": {
-                                "timestamp": entry.timestamp,
-                                "src_ip": &src_ip_str,
-                                "src_mac": &src_mac_str,
-                                "src_hostname": &src_hostname,
-                                "domain": entry.domain.as_ref(),
-                                "qtype": entry.qtype,
-                                "result": entry.result,
-                                "upstream_us": entry.upstream_us,
-                                "cached": entry.cached,
-                                "answer": entry.answer,
-                                "filter": entry.filter,
-                                "coalesce_id": entry.coalesce_id,
-                                "repeats": entry.repeats,
-                            }
-                        }
-                    }
-                });
+                let payload = DnsQueryLogEntry::from_query((**entry).clone(), mac, src_hostname);
 
                 if let Ok(json) = serde_json::to_string(&payload) {
                     yield Event::default().data(json);

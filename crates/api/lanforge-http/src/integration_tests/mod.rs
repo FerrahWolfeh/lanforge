@@ -5,5 +5,6 @@
 mod contract;
 mod session_tokens;
 mod simulation;
+mod ts_bindings;
 #[cfg(feature = "webui")]
 mod webui;

@@ -8,16 +8,19 @@ use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dhcp::{DhcpOptionsConfig, Dhcpv4Pool, Dhcpv6Pool};
 use lanforge_types::update::LeaseTarget;
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct LeaseActionRequest {
     pub target: Option<LeaseTarget>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpdateDhcpPoolsConfigRequest {
     pub v4_pools: Vec<Dhcpv4Pool>,
     pub v6_pools: Vec<Dhcpv6Pool>,

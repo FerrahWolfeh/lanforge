@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use ts_rs::TS;
 
 use crate::device::identity::DeviceIdentity;
 
@@ -24,7 +25,18 @@ use crate::update::{CliHostUpdate, FieldUpdate, LeaseTarget};
 use crate::utils::serde::{deserialize_time, serialize_time};
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, EnumRepr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Default,
+    EnumRepr,
+    TS,
 )]
 pub enum DeviceStatus {
     #[default]
@@ -37,7 +49,18 @@ pub enum DeviceStatus {
 }
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, EnumRepr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Default,
+    EnumRepr,
+    TS,
 )]
 pub enum Origin {
     /// Device manually configured or reserved.
@@ -83,6 +106,7 @@ impl Origin {
     Default,
     Hash,
     EnumRepr,
+    TS,
 )]
 #[repr(u8)]
 pub enum DeviceClass {
@@ -1144,7 +1168,7 @@ impl Device {
 }
 
 /// The protocol or method by which a device was discovered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub enum LearningMethod {
     Static,
     Managed,

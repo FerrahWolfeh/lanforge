@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Global traffic and NIC management configuration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct TrafficConfig {
     #[serde(default)]
     pub tuning: NicTuningConfig,
@@ -10,7 +11,7 @@ pub struct TrafficConfig {
 }
 
 /// NIC-level hardware, interrupt, and queuing optimization settings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct NicTuningConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -49,7 +50,7 @@ impl Default for NicTuningConfig {
 }
 
 /// Smart Queue Management (SQM) / Bufferbloat shaper configuration (CAKE / `FQ_CoDel`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SqmConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -91,7 +92,7 @@ impl Default for SqmConfig {
 }
 
 /// Framing overhead compensation profiles for CAKE.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SqmOverhead {
     #[default]
@@ -103,7 +104,7 @@ pub enum SqmOverhead {
 }
 
 /// Diffserv classification profiles for CAKE.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SqmDiffserv {
     #[default]
@@ -133,7 +134,7 @@ const fn default_rps_flow_cnt() -> u32 {
 }
 
 /// Detailed throughput and packet counters for a single network interface.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct InterfaceTrafficStats {
     pub interface: String,
     pub rx_bytes: u64,
@@ -149,7 +150,7 @@ pub struct InterfaceTrafficStats {
 }
 
 /// Statistics for a single `DiffServ` priority queue / tin in CAKE.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct CakeTinStats {
     pub tin_index: u8,
     pub name: String,
@@ -169,7 +170,7 @@ pub struct CakeTinStats {
 }
 
 /// Real-time statistics of a CAKE queuing discipline.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct CakeQdiscStats {
     pub dev: String,
     pub kind: String,
@@ -187,7 +188,7 @@ pub struct CakeQdiscStats {
 }
 
 /// Aggregated SQM telemetry (egress on WAN + ingress on IFB).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct SqmTelemetryStats {
     pub active: bool,
     pub egress: Option<CakeQdiscStats>,
@@ -195,7 +196,7 @@ pub struct SqmTelemetryStats {
 }
 
 /// Kernel Netfilter conntrack table statistics.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 pub struct ConntrackStats {
     pub active_connections: u32,
     pub max_connections: u32,
@@ -211,7 +212,7 @@ pub struct ConntrackStats {
 }
 
 /// Per-interface instantaneous throughput rate within a historical snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct InterfaceThroughputPoint {
     pub interface: String,
     pub rx_rate_bps: u64,
@@ -219,14 +220,14 @@ pub struct InterfaceThroughputPoint {
 }
 
 /// Historical network telemetry sample representing a single timestamp slice.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 pub struct TrafficHistorySample {
     pub timestamp: u64,
     pub interfaces: Vec<InterfaceThroughputPoint>,
 }
 
 /// Complete real-time traffic, SQM, and conntrack telemetry payload.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, TS)]
 pub struct TrafficTelemetryResponse {
     pub timestamp: u64,
     pub interfaces: Vec<InterfaceTrafficStats>,

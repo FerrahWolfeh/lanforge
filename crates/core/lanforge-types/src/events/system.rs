@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::DomainSet;
 use crate::logging::LogFilter;
 use crate::system::{ServiceAction, ServiceId};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum SystemEvent {
     Shutdown,
     ServiceReady {

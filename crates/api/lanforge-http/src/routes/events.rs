@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::ffi::CStr;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -13,7 +13,10 @@ use axum::{
     routing::get,
 };
 use futures::stream::Stream;
-use lanforge_api::api::{HttpPaginatedResponse, LogMeta};
+use lanforge_api::api::{
+    EventDeviceInfo, EventInterfaceInfo, EventServiceInfo, HttpEvent, HttpPaginatedResponse,
+    LogMeta,
+};
 use lanforge_core::bus::LanforgeEvent;
 use lanforge_core::context::LanforgeContext;
 use lanforge_types::config::DomainSet;
@@ -81,13 +84,13 @@ fn handle_events_history_inner(state: &AppState, params: &EventsQuery) -> Respon
 
     let raw_events = state.log_db.get_history(limit + offset).unwrap_or_default();
 
-    let filtered: Vec<serde_json::Value> = raw_events
-        .into_iter()
+    let filtered: Vec<HttpEvent<'_>> = raw_events
+        .iter()
         .filter(|e| !matches!(&e.event, LanforgeEvent::Dns(_)))
         .filter(|e| matches_filter(&e.event, params.filter.as_deref()))
         .skip(offset)
         .take(limit)
-        .filter_map(|e| event_to_json_value(&state.ctx, &e))
+        .map(|e| http_event(&state.ctx, e))
         .collect();
 
     let total = filtered.len();
@@ -179,69 +182,35 @@ const fn extract_mac(event: &LanforgeEvent) -> Option<MacAddr> {
     }
 }
 
-fn enrich_device_info(ctx: &LanforgeContext, mac: MacAddr) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "mac".to_string(),
-        serde_json::Value::String(mac.to_string()),
-    );
-
+fn device_info(ctx: &LanforgeContext, mac: MacAddr) -> EventDeviceInfo {
+    let mut info = EventDeviceInfo {
+        mac: mac.to_string(),
+        ..EventDeviceInfo::default()
+    };
     ctx.with_state(|s| {
         if let Some(d) = s.devices.get(&mac) {
             let h = d.display_hostname();
             if h != "?" && !h.is_empty() {
-                map.insert(
-                    "hostname".to_string(),
-                    serde_json::Value::String(h.to_string()),
-                );
+                info.hostname = Some(h.to_string());
             } else if !d.dns_fallback.is_empty() {
-                map.insert(
-                    "hostname".to_string(),
-                    serde_json::Value::String(d.dns_fallback.clone()),
-                );
+                info.hostname = Some(d.dns_fallback.clone());
             }
-
-            let ip = d.v4.ip().map(|ip| ip.to_string());
-            if let Some(ip_str) = ip {
-                map.insert("ip".to_string(), serde_json::Value::String(ip_str));
-            }
-
-            map.insert(
-                "class".to_string(),
-                serde_json::Value::String(format!("{:?}", d.class)),
-            );
-            map.insert(
-                "status".to_string(),
-                serde_json::Value::String(format!("{:?}", d.status)),
-            );
-            map.insert(
-                "is_static".to_string(),
-                serde_json::Value::Bool(d.is_static()),
-            );
-            if let Some(ref iface) = d.iface {
-                map.insert(
-                    "iface".to_string(),
-                    serde_json::Value::String(iface.clone()),
-                );
-            }
+            info.ip = d.v4.ip().map(|ip| ip.to_string());
+            info.class = Some(format!("{:?}", d.class));
+            info.status = Some(format!("{:?}", d.status));
+            info.is_static = d.is_static();
+            info.iface.clone_from(&d.iface);
         }
     });
-
-    serde_json::Value::Object(map)
+    info
 }
 
-fn enrich_interface_info(ctx: &LanforgeContext, ifindex: u32) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "ifindex".to_string(),
-        serde_json::Value::Number(ifindex.into()),
-    );
-
+fn interface_info(ctx: &LanforgeContext, ifindex: u32) -> EventInterfaceInfo {
     let mut if_name = [0u8; libc::IF_NAMESIZE];
     // SAFETY: `if_name` is IF_NAMESIZE bytes, the size if_indextoname(3) requires; on success it
     // holds a NUL-terminated name.
     let ptr = unsafe { libc::if_indextoname(ifindex, if_name.as_mut_ptr().cast()) };
-    let name_opt = if ptr.is_null() {
+    let name = if ptr.is_null() {
         None
     } else {
         CStr::from_bytes_until_nul(&if_name)
@@ -249,31 +218,17 @@ fn enrich_interface_info(ctx: &LanforgeContext, ifindex: u32) -> serde_json::Val
             .and_then(|name| name.to_str().ok())
             .map(String::from)
     };
-    if let Some(name) = name_opt {
-        map.insert("name".to_string(), serde_json::Value::String(name));
-    }
 
     let if_state = ctx.get_interface_state(ifindex);
-    if let Some((v4, prefix_len)) = if_state.v4 {
-        map.insert(
-            "ipv4".to_string(),
-            serde_json::Value::String(format!("{v4}/{prefix_len}")),
-        );
+    EventInterfaceInfo {
+        ifindex,
+        name,
+        ipv4: if_state
+            .v4
+            .map(|(v4, prefix_len)| format!("{v4}/{prefix_len}")),
+        gua: if_state.gua.map(|gua| gua.to_string()),
+        ula: if_state.ula.map(|ula| ula.to_string()),
     }
-    if let Some(gua) = if_state.gua {
-        map.insert(
-            "gua".to_string(),
-            serde_json::Value::String(gua.to_string()),
-        );
-    }
-    if let Some(ula) = if_state.ula {
-        map.insert(
-            "ula".to_string(),
-            serde_json::Value::String(ula.to_string()),
-        );
-    }
-
-    serde_json::Value::Object(map)
 }
 
 const fn event_topic_and_kind(event: &LanforgeEvent) -> (&'static str, &'static str) {
@@ -368,75 +323,24 @@ const fn event_topic_and_kind(event: &LanforgeEvent) -> (&'static str, &'static 
     }
 }
 
-fn enrich_event_details(
-    ctx: &LanforgeContext,
-    map: &mut serde_json::Map<String, serde_json::Value>,
-    event: &LanforgeEvent,
-) {
-    // Enrich with device info if MAC address is present
-    if let Some(mac) = extract_mac(event) {
-        map.insert("device_info".to_string(), enrich_device_info(ctx, mac));
+fn http_event<'a>(ctx: &LanforgeContext, timed: &'a TimedEvent) -> HttpEvent<'a> {
+    let (topic, kind) = event_topic_and_kind(&timed.event);
+    let mut ev = HttpEvent::new(timed, topic, kind);
+    ev.device_info = extract_mac(&timed.event).map(|mac| device_info(ctx, mac));
+    match &timed.event {
+        LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex }) => {
+            ev.interface_info = Some(interface_info(ctx, *ifindex));
+        }
+        LanforgeEvent::System(SystemEvent::ServiceControl { id, .. }) => {
+            ev.service_info = Some(EventServiceInfo {
+                id: id.to_string(),
+                state: format!("{:?}", ctx.get_service_state(*id)),
+                uptime_secs: ctx.get_service_uptime(*id),
+            });
+        }
+        _ => {}
     }
-
-    // Enrich with interface info if InterfaceUpdated
-    if let LanforgeEvent::Network(NetworkEvent::InterfaceUpdated { ifindex }) = event {
-        map.insert(
-            "interface_info".to_string(),
-            enrich_interface_info(ctx, *ifindex),
-        );
-    }
-
-    // Enrich with service info if ServiceControl
-    if let LanforgeEvent::System(SystemEvent::ServiceControl { id, .. }) = event {
-        let mut svc_map = serde_json::Map::new();
-        svc_map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-        let state = ctx.get_service_state(*id);
-        svc_map.insert(
-            "state".to_string(),
-            serde_json::Value::String(format!("{state:?}")),
-        );
-        let uptime = ctx.get_service_uptime(*id);
-        svc_map.insert(
-            "uptime_secs".to_string(),
-            serde_json::Value::Number(uptime.into()),
-        );
-        map.insert(
-            "service_info".to_string(),
-            serde_json::Value::Object(svc_map),
-        );
-    }
-}
-
-fn event_to_json_value(ctx: &LanforgeContext, event: &TimedEvent) -> Option<serde_json::Value> {
-    let ts_millis = u64::try_from(
-        event
-            .timestamp
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(0);
-
-    let (topic, kind) = event_topic_and_kind(&event.event);
-
-    let mut val = serde_json::to_value(event).ok()?;
-    if let serde_json::Value::Object(ref mut map) = val {
-        map.insert(
-            "topic".to_string(),
-            serde_json::Value::String(topic.to_string()),
-        );
-        map.insert(
-            "kind".to_string(),
-            serde_json::Value::String(kind.to_string()),
-        );
-        map.insert(
-            "timestamp_ms".to_string(),
-            serde_json::Value::Number(ts_millis.into()),
-        );
-
-        enrich_event_details(ctx, map, &event.event);
-    }
-    Some(val)
+    ev
 }
 
 fn handle_events_stream(
@@ -458,9 +362,7 @@ fn handle_events_stream(
                     if !matches_filter(&ev.event, filter.as_deref()) {
                         continue;
                     }
-                    if let Some(val) = event_to_json_value(&state.ctx, &ev)
-                        && let Ok(json) = serde_json::to_string(&val)
-                    {
+                    if let Ok(json) = serde_json::to_string(&http_event(&state.ctx, &ev)) {
                         yield Event::default().data(json);
                     }
                 }
@@ -484,9 +386,7 @@ fn handle_events_stream(
                 continue;
             }
 
-            if let Some(val) = event_to_json_value(&state.ctx, &event)
-                && let Ok(json) = serde_json::to_string(&val)
-            {
+            if let Ok(json) = serde_json::to_string(&http_event(&state.ctx, &event)) {
                 yield Event::default().data(json);
             }
         }

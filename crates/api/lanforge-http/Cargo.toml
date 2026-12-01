@@ -17,6 +17,7 @@ lanforge-types = { workspace = true }
 lanforge-crypto = { workspace = true, optional = true }
 
 # Workspace
+ts-rs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 serde = { workspace = true }

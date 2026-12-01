@@ -15,6 +15,7 @@ use lanforge_api_dispatch::ClientContext;
 use lanforge_types::logging::LogLevel;
 use lanforge_types::system::{ServiceAction, SetupPayload};
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::auth::AuthenticatedUser;
 use crate::authz::{self, Permission};
@@ -23,7 +24,8 @@ use crate::routes::auth::{REMEMBER_ME_TTL_SECS, issue_session};
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ServiceControlPayload {
     pub action: ServiceAction,
 }

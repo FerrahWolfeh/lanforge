@@ -20,6 +20,7 @@ use axum::{
 };
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
+use lanforge_api::api::DnsQueryLogEntry;
 use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent};
 use lanforge_core::context::{LanforgeContext, state::State as CoreState};
 use lanforge_core::service::{AsyncService, ServiceHandle};
@@ -1344,12 +1345,11 @@ async fn the_live_dns_log_carries_repeats() {
         .unwrap();
     let text = String::from_utf8_lossy(frame.data_ref().unwrap()).to_string();
     let json: Value = serde_json::from_str(text.trim().trim_start_matches("data:").trim()).unwrap();
-    assert_eq!(json["domain"], "a.example");
-    assert_eq!(json["repeats"], 29, "{json}");
-    assert_eq!(
-        json["event"]["Dns"]["QueryResolved"]["repeats"], 29,
-        "{json}"
-    );
+    // Each line is a `DnsQueryLogEntry`, as the history endpoint lists them: the WebUI and the
+    // remote CLI read it as one.
+    let entry: DnsQueryLogEntry = serde_json::from_value(json.clone()).expect("a query log entry");
+    assert_eq!(&*entry.domain, "a.example");
+    assert_eq!(entry.repeats, 29, "{json}");
 }
 
 /// The TOML export is the daemon's config file as it is on disk (comments included), through

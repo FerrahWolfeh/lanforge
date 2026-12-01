@@ -18,6 +18,7 @@ use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::HostnameOrigin;
 use lanforge_types::update::{CliHostUpdate, FieldUpdate};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use super::common::{HttpDataResponse, HttpWrappedResponse};
 use crate::config_file::{
@@ -28,14 +29,14 @@ use crate::config_file::{
 pub const CONFIG_FILE_NAME: &str = "lanforge.toml";
 
 /// A file of the config directory, carried verbatim. `name` is relative to that directory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BackupFile {
     pub name: String,
     pub content: String,
 }
 
 /// What an admin set by hand on a known device and the files do not hold.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BackupDevice {
     pub mac: MacAddr,
     /// The name an admin gave a discovered device (a static host's name is in `[hosts]`).
@@ -48,7 +49,7 @@ pub struct BackupDevice {
 }
 
 /// The whole backup, before it is sealed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BackupBundle {
     pub files: Vec<BackupFile>,
     pub users: Vec<UserEntry>,

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Events emitted by the traffic management and SQM subsystems.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum TrafficEvent {
     /// NIC hardware and sysfs tuning parameters successfully applied.
     TuningApplied {

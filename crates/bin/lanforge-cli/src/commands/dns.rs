@@ -15,7 +15,6 @@ use lanforge_api::api::{
 use lanforge_api::config_file::HumanDuration;
 use lanforge_api::rpc::RpcResponse;
 #[cfg(feature = "remote")]
-use lanforge_types::events::TimedEvent;
 use lanforge_types::events::{DnsEvent, LanforgeEvent};
 use lanforge_types::network::DnsRecordType;
 use lanforge_types::network::dns::adblock::{
@@ -1153,36 +1152,19 @@ async fn follow_dns_logs(
                 let s = String::from_utf8_lossy(&bytes);
                 for line in s.lines() {
                     if let Some(json_str) = line.strip_prefix("data: ")
-                        && let Ok(timed_event) = serde_json::from_str::<TimedEvent>(json_str)
-                        && let LanforgeEvent::Dns(DnsEvent::QueryResolved(q)) = timed_event.event
+                        && let Ok(entry) = serde_json::from_str::<DnsQueryLogEntry>(json_str)
                     {
                         if args.blocked
-                            && q.result != QueryResult::Blocked
-                            && q.result != QueryResult::CachedBlock
+                            && entry.result != QueryResult::Blocked
+                            && entry.result != QueryResult::CachedBlock
                         {
                             continue;
                         }
                         if let Some(ref d_filter) = args.domain
-                            && !q.domain.contains(d_filter.as_str())
+                            && !entry.domain.contains(d_filter.as_str())
                         {
                             continue;
                         }
-                        let entry = DnsQueryLogEntry {
-                            timestamp: q.timestamp,
-                            src_ip: q.src_ip,
-                            domain: Arc::clone(&q.domain),
-                            src_hostname: None,
-                            answer: q.answer.clone(),
-                            src_mac: q.src_mac,
-                            result: q.result,
-                            cached: q.cached,
-                            qtype: q.qtype,
-                            upstream_us: q.upstream_us,
-                            filter: None,
-                            coalesce_id: q.coalesce_id,
-                            repeats: q.repeats,
-                            upstream: q.upstream.clone(),
-                        };
                         println!("{}", format_follow_line(&entry, &ip_to_host, printer));
                     }
                 }

@@ -8,11 +8,13 @@ use axum::{
 use lanforge_api::api::Response;
 use lanforge_types::network::firewall::{FirewallCommitRequest, FirewallConfig, RulesetFormat};
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::routes::{create_client_ctx, failure_to_http};
 use crate::server::AppState;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct TxPayload {
     pub tx_id: String,
 }

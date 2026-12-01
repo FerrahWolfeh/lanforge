@@ -11,7 +11,7 @@
 
 ## Serialized Contracts & Known Traps
 - **Serialized shapes are contracts** (never rename/reorder/retype or alter `#[serde(...)]` on existing fields/variants):
-  - TOML file forms (`config_file/`), redb records (positional postcard), UDS RPC DTOs (positional postcard — **never** add `#[serde(skip_serializing_if = ...)]`; fine on TOML file forms), and HTTP/JSON DTOs (hand-mirrored in `web/src/lib/api/`).
+  - TOML file forms (`config_file/`), redb records (positional postcard), UDS RPC DTOs (positional postcard — **never** add `#[serde(skip_serializing_if = ...)]`; fine on TOML file forms), and HTTP/JSON DTOs (`#[derive(TS)]`; `cargo test -p lanforge-http ts_bindings` regenerates `web/src/lib/api/generated.ts` and fails until it is committed — a type reachable from a new route needs a root there).
 - **JS 53-bit numbers:** Never send 64-bit IDs to the WebUI as JSON numbers.
 - **Status banners come from a non-serving instance:** `ServiceRegistry::register` keeps a `factory()` instance as the status provider while the supervisor spawns a separate serving instance. `stats()`/`transport_snapshot()` must read live data through `ctx` (shared `Arc`s/snapshots), never fields mutated only inside `serve`.
 - **API errors:** Bad input must map to `Response::Rejected` / `NotFound` (HTTP 4xx), never 500.

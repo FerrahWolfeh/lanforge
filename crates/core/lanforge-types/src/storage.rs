@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use ts_rs::TS;
 
 /// Detailed bucket metrics for DNS query activity.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -121,7 +122,7 @@ pub struct DnsAnalyticsData {
 }
 
 /// Space one database table takes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct TableUsage {
     pub name: String,
     /// Keys in the table (for the DNS query log, blocks of rows).

@@ -1,11 +1,12 @@
 use std::fmt::{self, Display, Formatter};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use ts_rs::TS;
 
 use serde::{Deserialize, Serialize};
 
 /// Supported protocols for upstream DNS forwarding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum UpstreamProtocol {
     /// Standard DNS over UDP (with TCP fallback).
@@ -65,7 +66,7 @@ impl UpstreamProtocol {
 }
 
 /// Upstream resolution strategy mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum UpstreamMode {
     #[default]
@@ -132,7 +133,8 @@ impl UpstreamAddr {
 /// A host name can stand in place of the address (`tls://dns.google`,
 /// `https://dns.google/dns-query`): the DNS looks it up through its bootstrap resolvers. Without
 /// a port, the protocol's own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, TS)]
+#[ts(type = "string")]
 #[serde(try_from = "String", into = "String")]
 pub struct UpstreamTarget {
     /// The address, or the port of a host name (`hostname`).

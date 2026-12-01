@@ -9,6 +9,7 @@ use std::{
     str::{self, FromStr},
     sync::Arc,
 };
+use ts_rs::TS;
 
 pub mod adblock;
 pub use adblock::{AdblockSourceFormat, FilterAction, FilterMatch, FilterOrigin};
@@ -16,7 +17,7 @@ pub mod upstream;
 pub use upstream::{UpstreamMode, UpstreamProtocol, UpstreamTarget};
 
 /// Supported DNS record types in Lanforge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[repr(u16)]
 pub enum DnsRecordType {
     #[default]
@@ -177,7 +178,7 @@ impl Display for DnsRecordType {
 }
 
 /// Health status of an upstream DNS resolver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum UpstreamStatus {
     /// Answered in the last few minutes.
@@ -219,7 +220,7 @@ impl Display for UpstreamStatus {
 }
 
 /// Serializable snapshot of upstream health metrics.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct UpstreamHealthSnapshot {
     /// The address queried: a host name's looked-up one, `0.0.0.0:<port>` while it has none.
     pub target: SocketAddr,
@@ -256,7 +257,7 @@ impl UpstreamHealthSnapshot {
 }
 
 /// The result of a DNS query resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[repr(u8)]
 pub enum QueryResult {
@@ -358,7 +359,7 @@ pub struct QueryLogEntry {
 }
 
 /// A single DNS record entry.
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, TS)]
 pub struct DnsRecordEntry {
     pub name: String,
     pub kind: DnsRecordType,
@@ -703,7 +704,7 @@ pub struct DnsLifetimeStats {
 }
 
 /// A snapshot of DNS resolver statistics.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsStatsResponse {
     pub total_requests: u64,
     pub cache_hits: u64,
@@ -720,13 +721,13 @@ pub struct DnsStatsResponse {
 }
 
 /// DNS cache dump entry.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsCacheResponse {
     pub entries: Vec<DnsCacheEntry>,
     pub total: usize,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsCacheEntry {
     pub name: String,
     pub kind: DnsRecordType,
@@ -734,7 +735,7 @@ pub struct DnsCacheEntry {
     pub expires_in_secs: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsAdblockStatusResponse {
     pub enabled: bool,
     pub disabled_until: Option<u64>,
@@ -760,7 +761,7 @@ pub struct DnsAdblockStatusResponse {
 }
 
 /// A single adblock source URL entry.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, TS)]
 pub struct AdblockUrlEntry {
     pub id: Option<i64>,
     #[serde(default)]
@@ -797,8 +798,9 @@ impl AdblockUrlEntry {
 }
 
 /// Status and metrics for an adblock filter list source.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AdblockSourceStatus {
+    #[ts(type = "string")]
     #[serde(with = "crate::utils::serde::id_as_string")]
     pub id: i64,
     #[serde(default)]
@@ -822,14 +824,15 @@ pub struct AdblockSourceStatus {
 }
 
 /// Response containing status of all compiled adblock filter sources.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsAdblockSourcesResponse {
     pub sources: Vec<AdblockSourceStatus>,
 }
 
 /// Attribution for a single source list matching a domain.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AdblockSourceMatch {
+    #[ts(type = "string")]
     #[serde(with = "crate::utils::serde::id_as_string")]
     pub source_id: i64,
     pub url: String,
@@ -841,7 +844,7 @@ pub struct AdblockSourceMatch {
 }
 
 /// Diagnostic check response for a domain against adblock rules and sources.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct AdblockCheckResponse {
     pub domain: String,
     pub matched: bool,
@@ -858,7 +861,7 @@ pub struct AdblockCheckResponse {
 }
 
 /// In-depth DNS cache statistics.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DnsCacheStatsExtResponse {
     pub total_entries: u64,
     /// Keyed by the type's name (`A`, `TYPE257`): JSON map keys must be strings, and a type the

@@ -1,5 +1,6 @@
 use lanforge_macros::Identifier;
 use std::str::FromStr;
+use ts_rs::TS;
 
 /// Represents a 6-byte IEEE 802 MAC address.
 ///
@@ -19,7 +20,8 @@ use std::str::FromStr;
 /// assert_eq!(mac.0, [0x00, 0xde, 0xad, 0xbe, 0xef, 0x00]);
 /// assert_eq!(mac.to_string(), "00:de:ad:be:ef:00");
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Identifier, PartialOrd, Ord, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Identifier, PartialOrd, Ord, Default, TS)]
+#[ts(type = "string")]
 pub struct MacAddr(pub [u8; 6]);
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
 

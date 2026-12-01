@@ -7,12 +7,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{self, Display, Formatter};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+use ts_rs::TS;
 
 pub mod rules_file;
 pub mod syntax;
 
 /// Represents a DNS rewrite rule (domain -> IP/Hostname).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, TS)]
 pub struct RewriteRule {
     pub id: Option<i64>,
     pub domain: String,
@@ -101,7 +102,7 @@ impl RewriteRule {
 }
 
 /// Parsed DNS rewrite answer.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RewriteAnswer {
     A(Ipv4Addr),
@@ -223,7 +224,7 @@ impl Display for RewriteAnswer {
 }
 
 /// DNS blocking modes.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockingMode {
     /// Return NXDOMAIN (default).
@@ -263,7 +264,7 @@ impl Display for BlockingMode {
 }
 
 /// Compact 2-byte representation of a local 24-hour time of day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 pub struct TimeOfDay {
     pub hour: u8,   // 0..=23
     pub minute: u8, // 0..=59
@@ -328,7 +329,7 @@ impl FromStr for TimeOfDay {
 }
 
 /// Adblock configuration as stored in DB.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, TS)]
 pub struct AdblockDbConfig {
     pub enabled: bool,
     pub blocking_mode: BlockingMode,
@@ -350,7 +351,7 @@ impl Default for AdblockDbConfig {
 }
 
 /// Adblock source URL kind.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AdblockUrlKind {
     #[default]
@@ -379,7 +380,7 @@ impl Display for AdblockUrlKind {
 }
 
 /// Format of an adblock source list.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AdblockSourceFormat {
     #[default]
@@ -424,7 +425,7 @@ impl Display for AdblockSourceFormat {
 }
 
 /// Action decided by the filter engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum FilterAction {
     Block,
@@ -448,11 +449,14 @@ impl Display for FilterAction {
 }
 
 /// Origin of a filter rule match.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The TS shape mirrors the JSON form of its `Serialize` impl.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, TS)]
+#[ts(tag = "type", rename_all = "snake_case")]
 pub enum FilterOrigin {
     UserRule,
     UserAllowlist,
     List {
+        #[ts(type = "string")]
         source_id: i64,
     },
     /// A block rule of a group's rules file.
@@ -466,6 +470,7 @@ pub enum FilterOrigin {
     /// A list a group adds.
     GroupList {
         group: Box<str>,
+        #[ts(type = "string")]
         source_id: i64,
     },
 }
@@ -601,7 +606,7 @@ impl<'de> Deserialize<'de> for FilterOrigin {
 }
 
 /// Detailed filter match attribution for query logging and diagnostic checks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FilterMatch {
     pub action: FilterAction,
     pub origin: FilterOrigin,
@@ -612,7 +617,7 @@ pub struct FilterMatch {
 }
 
 /// Action associated with a custom adblock user rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum AdblockRuleAction {
     #[default]
@@ -661,9 +666,10 @@ impl FromStr for AdblockRuleAction {
 }
 
 /// A custom adblock rule (allowlist or manual blocklist).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, TS)]
 pub struct AdblockRuleEntry {
     /// 63-bit content hash of the rule line: a string in JSON.
+    #[ts(type = "string | null")]
     #[serde(default, with = "crate::utils::serde::opt_id_as_string")]
     pub id: Option<i64>,
     #[serde(default)]

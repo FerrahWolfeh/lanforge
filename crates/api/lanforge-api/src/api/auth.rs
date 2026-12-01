@@ -1,31 +1,34 @@
-use lanforge_types::auth::{ApiScopes, UserInfo};
+use lanforge_types::auth::{ApiScope, ApiScopes, UserInfo};
 
 use super::common::{HttpDataResponse, HttpWrappedResponse};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Response containing a generated API token.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AuthTokenResponse {
     pub id: i64,
     /// The plaintext API token (only shown once upon generation).
     pub token: String,
     /// Human-readable name/label for this token.
     pub name: String,
+    #[ts(as = "Vec<ApiScope>")]
     pub scopes: ApiScopes,
     pub expires_at: Option<i64>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AuthTokenEntry {
     pub id: i64,
     pub name: String,
     pub created_at: i64,
     pub last_used: Option<i64>,
+    #[ts(as = "Vec<ApiScope>")]
     pub scopes: ApiScopes,
     pub expires_at: Option<i64>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct AuthTokensResponse {
     pub tokens: Vec<AuthTokenEntry>,
 }
@@ -55,19 +58,19 @@ impl HttpWrappedResponse for AuthTokensResponse {
 }
 
 /// Payload for creating a new user account.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct CreateUserPayload {
     pub username: String,
     pub password: String,
     pub role: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct UserResponse {
     pub user: UserInfo,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct UserListResponse {
     pub users: Vec<UserInfo>,
 }

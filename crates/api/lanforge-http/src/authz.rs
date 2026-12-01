@@ -5,11 +5,15 @@
 
 use axum::http::Method;
 use lanforge_types::auth::{ApiScope, UserRole};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::auth::{AuthMethod, AuthenticatedUser};
 
 /// What a request needs, from least to most privileged area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Serialized as [`Permission::as_str`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
 pub enum Permission {
     /// Any authenticated caller: own profile, own password, logout, elevation.
     Authenticated,

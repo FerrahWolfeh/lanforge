@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+use ts_rs::TS;
 
 use serde::de::{Deserializer, Error as DeError};
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ where
 ///     ..Default::default()
 /// };
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct Dhcpv4Pool {
     /// Optional descriptive name for this scope.
     #[serde(default, deserialize_with = "empty_string_as_none_str")]
@@ -149,7 +150,7 @@ impl Default for Dhcpv4Pool {
 /// In IPv6 networks, `DHCPv6` can be operated in stateful mode to allocate addresses dynamically from
 /// a pool (analogous to `DHCPv4`). Unlike `DHCPv4`, the pool ranges can be defined relative to the active
 /// prefix using suffix boundaries, allowing the pool to shift dynamically when the prefix changes.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
 #[serde(default)]
 pub struct Dhcpv6Pool {
     /// Optional descriptive name for this scope.
@@ -165,7 +166,7 @@ pub struct Dhcpv6Pool {
 }
 
 /// Scope options and parameters for `DHCPv4` service.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct Dhcpv4Options {
     pub enabled: bool,
@@ -208,7 +209,7 @@ impl Default for Dhcpv4Options {
 }
 
 /// Scope options and parameters for `DHCPv6` service.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct Dhcpv6Options {
     pub enabled: bool,
@@ -238,7 +239,7 @@ impl Default for Dhcpv6Options {
 }
 
 /// Parameters for the TFTP / PXE service.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct TftpOptions {
     pub enabled: bool,
@@ -263,7 +264,7 @@ impl Default for TftpOptions {
 }
 
 /// Aggregate DHCP & TFTP options configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
 #[serde(default)]
 pub struct DhcpOptionsConfig {
     pub v4: Dhcpv4Options,

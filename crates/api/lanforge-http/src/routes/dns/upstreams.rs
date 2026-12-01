@@ -1,5 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
+use ts_rs::TS;
 
 use axum::{
     Json, Router,
@@ -46,13 +47,14 @@ pub struct UpstreamAddRequest {
 }
 
 /// An upstream address as the web client sends it: `ip`, `[ip]` or `ip:port` (port 53 by default).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 pub struct FlexibleSocketAddr(
     #[serde(deserialize_with = "deserialize_flexible_socket_addr")] pub SocketAddr,
 );
 
 /// The plain-DNS servers that replace the default upstreams.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpstreamSetDefaultRequest {
     pub upstreams: Vec<FlexibleSocketAddr>,
 }
@@ -93,7 +95,8 @@ pub struct ReverseResolverRemoveRequest {
     pub subnet: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpstreamModeRequest {
     pub mode: UpstreamMode,
 }

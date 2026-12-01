@@ -21,6 +21,7 @@ pub mod common;
 pub mod devices;
 pub mod dhcp;
 pub mod dns;
+pub mod events;
 pub mod system;
 
 pub use auth::*;
@@ -29,6 +30,7 @@ pub use common::*;
 pub use devices::*;
 pub use dhcp::*;
 pub use dns::*;
+pub use events::*;
 pub use system::*;
 
 /// Represents a response sent from the daemon to a client.
