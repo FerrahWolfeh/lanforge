@@ -1,6 +1,6 @@
 //! `LogStore` implementation for `RedbDatabase`.
 
-use crate::query_log::QUERY_ROW_CAP;
+use crate::query_log::{QUERY_ROW_CAP, QueryMatch};
 use crate::tables::{
     TABLE_CONFIG, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_STATS_HOURLY,
     TABLE_DNS_TELEMETRY, TABLE_LOG_EVENTS, TABLE_RUNTIME_DEVICES,
@@ -1216,42 +1216,45 @@ impl LogStore for RedbDatabase {
     ) -> Result<DnsClientActivity, DbError> {
         let (bucket_secs, first, mut rate) = rate_buckets(since_secs, now_secs, bucket_secs);
         let mut activity = DnsClientActivity::default();
-        let mut answered = HashMap::<Arc<str>, u64>::new();
-        let mut blocked = HashMap::<Arc<str>, u64>::new();
+        let mut answered = HashMap::<String, u64>::new();
+        let mut blocked = HashMap::<String, u64>::new();
 
-        self.scan_queries(since_secs, now_secs, false, &mut |entry| {
-            if !is_client(entry.src_ip, entry.src_mac) {
-                return true;
-            }
-            let n = u64::from(entry.repeats);
-            let is_blocked = matches!(
-                entry.result,
-                QueryResult::Blocked | QueryResult::CachedBlock
-            );
-            activity.total += n;
-            count_in_bucket(
-                &mut rate,
-                first,
-                bucket_secs,
-                entry.timestamp,
-                n,
-                is_blocked,
-            );
-            let counts = if is_blocked {
-                activity.blocked += n;
-                &mut blocked
-            } else {
-                &mut answered
-            };
-            *counts.entry(entry.domain).or_default() += n;
-            true
-        })?;
+        self.tally_queries(
+            since_secs,
+            now_secs,
+            QueryMatch::Client(is_client),
+            &mut |entry| {
+                let n = u64::from(entry.repeats);
+                let is_blocked = matches!(
+                    entry.result,
+                    QueryResult::Blocked | QueryResult::CachedBlock
+                );
+                activity.total += n;
+                count_in_bucket(
+                    &mut rate,
+                    first,
+                    bucket_secs,
+                    entry.timestamp,
+                    n,
+                    is_blocked,
+                );
+                let counts = if is_blocked {
+                    activity.blocked += n;
+                    &mut blocked
+                } else {
+                    &mut answered
+                };
+                match counts.get_mut(entry.domain) {
+                    Some(count) => *count += n,
+                    None => {
+                        counts.insert(entry.domain.to_owned(), n);
+                    }
+                }
+            },
+        )?;
 
-        let top = |counts: HashMap<Arc<str>, u64>| {
-            let mut rows: Vec<(String, u64)> = counts
-                .into_iter()
-                .map(|(domain, count)| (domain.to_string(), count))
-                .collect();
+        let top = |counts: HashMap<String, u64>| {
+            let mut rows: Vec<(String, u64)> = counts.into_iter().collect();
             rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             rows.truncate(limit);
             rows
@@ -1273,45 +1276,46 @@ impl LogStore for RedbDatabase {
         let mut activity = DnsDomainActivity::default();
         let mut clients = HashMap::<(IpAddr, Option<MacAddr>), DnsDomainClientCount>::new();
 
-        self.scan_queries(since_secs, now_secs, false, &mut |entry| {
-            if &*entry.domain != domain {
-                return true;
-            }
-            let n = u64::from(entry.repeats);
-            let is_blocked = matches!(
-                entry.result,
-                QueryResult::Blocked | QueryResult::CachedBlock
-            );
-            activity.total += n;
-            if is_blocked {
-                activity.blocked += n;
-            }
-            activity.last_seen = activity.last_seen.max(Some(entry.timestamp));
-            count_in_bucket(
-                &mut rate,
-                first,
-                bucket_secs,
-                entry.timestamp,
-                n,
-                is_blocked,
-            );
-            let row =
-                clients
-                    .entry((entry.src_ip, entry.src_mac))
-                    .or_insert(DnsDomainClientCount {
-                        ip: entry.src_ip,
-                        mac: entry.src_mac,
-                        total: 0,
-                        blocked: 0,
-                        last_seen: 0,
-                    });
-            row.total += n;
-            if is_blocked {
-                row.blocked += n;
-            }
-            row.last_seen = row.last_seen.max(entry.timestamp);
-            true
-        })?;
+        self.tally_queries(
+            since_secs,
+            now_secs,
+            QueryMatch::Domain(domain),
+            &mut |entry| {
+                let n = u64::from(entry.repeats);
+                let is_blocked = matches!(
+                    entry.result,
+                    QueryResult::Blocked | QueryResult::CachedBlock
+                );
+                activity.total += n;
+                if is_blocked {
+                    activity.blocked += n;
+                }
+                activity.last_seen = activity.last_seen.max(Some(entry.timestamp));
+                count_in_bucket(
+                    &mut rate,
+                    first,
+                    bucket_secs,
+                    entry.timestamp,
+                    n,
+                    is_blocked,
+                );
+                let row =
+                    clients
+                        .entry((entry.src_ip, entry.src_mac))
+                        .or_insert(DnsDomainClientCount {
+                            ip: entry.src_ip,
+                            mac: entry.src_mac,
+                            total: 0,
+                            blocked: 0,
+                            last_seen: 0,
+                        });
+                row.total += n;
+                if is_blocked {
+                    row.blocked += n;
+                }
+                row.last_seen = row.last_seen.max(entry.timestamp);
+            },
+        )?;
         activity.rate = rate;
         activity.clients = clients.into_values().collect();
         Ok(activity)
