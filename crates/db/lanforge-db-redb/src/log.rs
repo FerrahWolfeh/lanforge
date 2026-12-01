@@ -60,8 +60,7 @@ struct HourlyDnsStats {
 }
 
 /// Leading byte of an [`HourlyRecord`]. Records with the generic codec byte (1) spelled every
-/// `client_domains` key out as `"ip|domain"` text; [`RedbDatabase::migrate_hourly_stats`]
-/// rewrites them at open.
+/// `client_domains` key out as `"ip|domain"` text; 0.67.0 rewrote them at open.
 const HOURLY_CODEC: u8 = 2;
 
 /// An [`HourlyDnsStats`] as stored, positional postcard: `total` and `blocked` stay the first
@@ -181,115 +180,6 @@ impl HourlyDnsStats {
             client_domains,
             other_client_domains,
         })
-    }
-}
-
-/// An hourly record as stored with the generic codec byte, read only to migrate it.
-#[derive(serde::Deserialize)]
-struct HourlyDnsStatsV1 {
-    total: u64,
-    blocked: u64,
-    domains: BTreeMap<String, u64>,
-    clients: BTreeMap<String, u64>,
-    qtypes: BTreeMap<u16, u64>,
-    protocols: BTreeMap<String, u64>,
-    blocked_domains: BTreeMap<String, u64>,
-    blocked_clients: BTreeMap<String, u64>,
-    other_domains: u64,
-    other_clients: u64,
-    other_qtypes: u64,
-    other_protocols: u64,
-    other_blocked_domains: u64,
-    other_blocked_clients: u64,
-    client_domains: BTreeMap<String, u64>,
-    other_client_domains: u64,
-}
-
-impl From<HourlyDnsStatsV1> for HourlyDnsStats {
-    fn from(v1: HourlyDnsStatsV1) -> Self {
-        let mut other_client_domains = v1.other_client_domains;
-        let mut client_domains = BTreeMap::new();
-        for (key, n) in v1.client_domains {
-            match key.split_once('|') {
-                Some((client, domain)) => {
-                    client_domains.insert((client.to_owned(), domain.to_owned()), n);
-                }
-                None => other_client_domains += n,
-            }
-        }
-        Self {
-            total: v1.total,
-            blocked: v1.blocked,
-            domains: v1.domains,
-            clients: v1.clients,
-            qtypes: v1.qtypes,
-            protocols: v1.protocols,
-            blocked_domains: v1.blocked_domains,
-            blocked_clients: v1.blocked_clients,
-            other_domains: v1.other_domains,
-            other_clients: v1.other_clients,
-            other_qtypes: v1.other_qtypes,
-            other_protocols: v1.other_protocols,
-            other_blocked_domains: v1.other_blocked_domains,
-            other_blocked_clients: v1.other_blocked_clients,
-            client_domains,
-            other_client_domains,
-        }
-    }
-}
-
-impl RedbDatabase {
-    /// Rewrites hourly records stored with the generic codec byte as [`HourlyRecord`]s; an
-    /// unreadable one is dropped (every analytics read would fail on it). `true` when it
-    /// rewrote any.
-    pub(crate) fn migrate_hourly_stats(&self) -> Result<bool, DbError> {
-        let txn = self.db.begin_read()?;
-        let table = match txn.open_table(TABLE_DNS_STATS_HOURLY) {
-            Ok(table) => table,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
-        let mut rewrites = Vec::new();
-        for row in table.iter()? {
-            let (key, value) = row?;
-            let bytes = value.value();
-            if bytes.first() == Some(&HOURLY_CODEC) {
-                continue;
-            }
-            let stats = decode::<HourlyDnsStatsV1>(bytes).map(HourlyDnsStats::from);
-            if let Err(e) = &stats {
-                tracing::warn!(
-                    hour = key.value(),
-                    "Dropping an unreadable hourly DNS record: {e}"
-                );
-            }
-            rewrites.push((key.value(), stats.ok()));
-        }
-        drop(table);
-        drop(txn);
-        if rewrites.is_empty() {
-            return Ok(false);
-        }
-        let txn = self.db.begin_write()?;
-        {
-            let mut table = txn.open_table(TABLE_DNS_STATS_HOURLY)?;
-            for (hour, stats) in &rewrites {
-                match stats {
-                    Some(stats) => {
-                        table.insert(hour, stats.encode()?.as_slice())?;
-                    }
-                    None => {
-                        table.remove(hour)?;
-                    }
-                }
-            }
-        }
-        txn.commit()?;
-        tracing::info!(
-            hours = rewrites.len(),
-            "Rewrote the hourly DNS stats in the indexed format"
-        );
-        Ok(true)
     }
 }
 

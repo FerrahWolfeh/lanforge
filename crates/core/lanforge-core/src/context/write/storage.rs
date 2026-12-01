@@ -9,7 +9,7 @@ use lanforge_types::network::dns::upstream::{UpstreamMode, UpstreamTarget};
 use lanforge_types::network::firewall::FirewallConfig;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
-use lanforge_types::network::{DnsReverseResolver, IpSubnet, TrafficConfig};
+use lanforge_types::network::{DnsReverseResolver, TrafficConfig};
 use std::time::SystemTime;
 
 use crate::context::LanforgeContext;
@@ -116,21 +116,6 @@ impl LanforgeContext {
         self.with_state_mut(|state| state.reset(&self.inner.discovery));
         self.inner.runtime.reset_lifecycle();
         *self.inner.runtime.last_db_flush.write() = None;
-    }
-
-    /// Adds or replaces the reverse DNS resolver of a subnet.
-    pub fn add_reverse_resolver(&self, resolver: DnsReverseResolver) {
-        let mut resolvers = self.all_reverse_resolvers();
-        resolvers.retain(|r| r.subnet != resolver.subnet);
-        resolvers.push(resolver);
-        self.set_reverse_resolvers(resolvers);
-    }
-
-    /// Removes the reverse DNS resolver of a subnet.
-    pub fn remove_reverse_resolver(&self, subnet: IpSubnet) {
-        let mut resolvers = self.all_reverse_resolvers();
-        resolvers.retain(|r| r.subnet != subnet);
-        self.set_reverse_resolvers(resolvers);
     }
 
     /// Sets or replaces all custom reverse DNS resolvers.
