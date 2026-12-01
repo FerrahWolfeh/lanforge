@@ -113,22 +113,7 @@ impl ClientContext {
                                     .or_insert_with(|| state.client_identity(q.src_ip, None))
                                     .clone(),
                             };
-                            DnsQueryLogEntry {
-                                timestamp: q.timestamp,
-                                src_ip: q.src_ip,
-                                src_mac: mac,
-                                src_hostname,
-                                domain: q.domain,
-                                qtype: q.qtype,
-                                result: q.result,
-                                upstream_us: q.upstream_us,
-                                cached: q.cached,
-                                answer: q.answer,
-                                filter: q.filter,
-                                coalesce_id: q.coalesce_id,
-                                repeats: q.repeats,
-                                upstream: q.upstream,
-                            }
+                            DnsQueryLogEntry::from_query(q, mac, src_hostname)
                         })
                         .collect()
                 });

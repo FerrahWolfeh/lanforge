@@ -9,12 +9,14 @@ use lanforge_types::network::{
     dns::adblock::{RewriteAnswer, RewriteRule},
 };
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::error::{HttpError, Result as HttpResult};
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RewriteRequest {
     pub domain: String,
     pub rtype: DnsRecordType,
@@ -23,7 +25,8 @@ pub struct RewriteRequest {
 
 /// A rule as the listing gives it, addressed by content: its id is a hash of it, and a 63-bit
 /// id does not survive a JavaScript client (JSON numbers are doubles there).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RewriteContentRequest {
     pub domain: String,
     pub rtype: DnsRecordType,

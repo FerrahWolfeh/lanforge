@@ -1,10 +1,10 @@
 <script lang="ts">
 	import * as AlertDialog from "$lib/components/ui/alert-dialog";
 	import { serviceStopImpact } from "$lib/api/client";
-	import type { ServiceStopImpact, StopOutcome } from "$lib/api/types";
+	import type { ServiceStopImpactResponse, StopOutcome } from "$lib/api/types";
 
 	let open = $state(false);
-	let impact = $state<ServiceStopImpact | null>(null);
+	let impact = $state<ServiceStopImpactResponse | null>(null);
 	let resolve: ((ok: boolean) => void) | null = null;
 
 	const outcomeLabel: Record<StopOutcome, string> = {

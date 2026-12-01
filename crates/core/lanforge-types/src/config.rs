@@ -3,6 +3,7 @@
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use ts_rs::TS;
 
 use crate::network::dhcp::{
     DhcpOptionsConfig, Dhcpv4Options, Dhcpv4Pool, Dhcpv6Options, Dhcpv6Pool, TftpOptions,
@@ -117,8 +118,10 @@ impl ConfigDomain {
 
 bitflags! {
     /// Bitset of changed or monitored configuration domains.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, TS)]
     #[serde(transparent)]
+    /// Sent as the flag names joined by ` | ` (`"DHCP_V4_POOLS | RA_SERVER"`).
+    #[ts(type = "string")]
     pub struct DomainSet: u32 {
         const PPPOE              = 1 << 0;
         const FIREWALL           = 1 << 1;

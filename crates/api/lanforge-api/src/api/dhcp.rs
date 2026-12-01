@@ -3,16 +3,17 @@ use std::net::{IpAddr, Ipv4Addr};
 use super::common::{HttpDataResponse, HttpWrappedResponse};
 use lanforge_types::identifiers::MacAddr;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// A response containing active DHCP leases.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct LeasesResponse {
     /// List of lease entries.
     pub leases: Vec<LeaseEntry>,
 }
 
 /// A single active DHCP lease entry.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct LeaseEntry {
     /// MAC address of the leased device.
     pub mac: MacAddr,
@@ -31,7 +32,7 @@ pub struct LeaseEntry {
 }
 
 /// Supported DHCP lease types.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LeaseKind {
     /// Standard `DHCPv4` lease.
@@ -43,13 +44,13 @@ pub enum LeaseKind {
 }
 
 /// Detailed DHCP pool utilization.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DhcpPoolsResponse {
     pub v4_pools: Vec<DhcpPoolEntry>,
     pub v6_pools: Vec<DhcpPoolEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DhcpPoolType {
     #[default]
@@ -57,7 +58,7 @@ pub enum DhcpPoolType {
     V6,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DhcpPoolEntry {
     pub pool_type: DhcpPoolType,
     pub range_start: Option<IpAddr>,
@@ -73,13 +74,13 @@ pub struct DhcpPoolEntry {
 use lanforge_types::network::dhcp::{DhcpOptionsConfig, Dhcpv4Pool, Dhcpv6Pool};
 
 /// Aggregate DHCP & TFTP options response.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DhcpOptionsResponse {
     pub options: DhcpOptionsConfig,
 }
 
 /// Configured pool list response with active IPv6 runtime prefixes.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DhcpPoolsConfigResponse {
     pub v4_pools: Vec<Dhcpv4Pool>,
     pub v6_pools: Vec<Dhcpv6Pool>,
@@ -136,7 +137,7 @@ impl HttpWrappedResponse for DhcpPoolsConfigResponse {
 }
 
 /// Response returned following a DHCP lease sanity check and reconciliation audit.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DhcpReconcileResponse {
     /// Stale dynamic leases that were invalidated and removed from state/DB.
     pub invalidated_v4_leases: Vec<InvalidatedLeaseInfo>,
@@ -147,7 +148,7 @@ pub struct DhcpReconcileResponse {
 }
 
 /// Details about an invalidated dynamic lease.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct InvalidatedLeaseInfo {
     pub mac: MacAddr,
     pub ip: Ipv4Addr,

@@ -29,7 +29,7 @@
 	import type {
 		AdblockSourceFormat,
 		AdblockSourceStatus,
-		DnsAdblockUrlEntry,
+		AdblockUrlEntry,
 	} from "$lib/api/types";
 	import DnsAdblockAddSourceDialog from "./components/DnsAdblockAddSourceDialog.svelte";
 	import DnsAdblockPresetsPopover from "./components/DnsAdblockPresetsPopover.svelte";
@@ -56,7 +56,7 @@
 	}
 
 	let loading = $state(true);
-	let rawUrls = $state<DnsAdblockUrlEntry[]>([]);
+	let rawUrls = $state<AdblockUrlEntry[]>([]);
 	let sources = $state<MergedSource[]>([]);
 	let searchQuery = $state("");
 	let dialogOpen = $state(false);
@@ -110,11 +110,11 @@
 			// Every downloaded list (the global layer's and the groups'), plus global ones not
 			// reported yet.
 			const globalUrls = new Set(urls.map((u) => u.url));
-			const rows: DnsAdblockUrlEntry[] = [
+			const rows: AdblockUrlEntry[] = [
 				...urls,
 				...statuses
 					.filter((st) => !globalUrls.has(st.url))
-					.map((st) => ({ name: st.name, url: st.url, kind: st.kind, format: st.format })),
+					.map((st) => ({ id: null, name: st.name, url: st.url, kind: st.kind, format: st.format })),
 			];
 			sources = rows.map((u) => {
 				const st = statusMap.get(u.url);
@@ -160,6 +160,7 @@
 
 		try {
 			await dnsAdblockUrlAdd({
+				id: null,
 				name,
 				url: presetUrl,
 				kind: "blocklist",
@@ -182,7 +183,8 @@
 	async function handleRemove(entry: MergedSource) {
 		try {
 			await dnsAdblockUrlRemove({
-				id: entry.id,
+				id: entry.id ?? null,
+				name: entry.name ?? null,
 				url: entry.url,
 				kind: entry.kind,
 				format: entry.format,

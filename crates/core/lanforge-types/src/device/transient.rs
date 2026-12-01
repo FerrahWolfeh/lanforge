@@ -1,10 +1,11 @@
 use crate::network::Hostname;
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
+use ts_rs::TS;
 
 /// Sourced origin of a transient host entry.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default, TS,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum TransientOrigin {

@@ -2,6 +2,7 @@ use crate::identifiers::MacAddr;
 use lanforge_macros::Identifier;
 use std::str::FromStr;
 use std::sync::Arc;
+use ts_rs::TS;
 
 /// Represents a DHCP Unique Identifier (DUID).
 ///
@@ -27,7 +28,8 @@ use std::sync::Arc;
 /// let mac = duid.extract_mac().unwrap();
 /// assert_eq!(mac.to_string(), "00:01:02:03:04:05");
 /// ```
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Identifier)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Identifier, TS)]
+#[ts(type = "string")]
 pub struct Duid {
     /// The raw bytes of the DUID.
     pub bytes: Arc<[u8]>,

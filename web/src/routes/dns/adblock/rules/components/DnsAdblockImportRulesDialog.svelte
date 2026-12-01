@@ -5,7 +5,7 @@
 	import FileTextIcon from "@lucide/svelte/icons/file-text";
 	import { toast } from "svelte-sonner";
 	import { dnsAdblockRulesImport } from "$lib/api/client";
-	import type { AdblockRulesImport } from "$lib/api/types";
+	import type { RulesImport } from "$lib/api/types";
 
 	let {
 		open = $bindable(false),
@@ -23,13 +23,13 @@
 	let rawText = $state("");
 	let importing = $state(false);
 	/** The last import's outcome, kept open when some lines were skipped or rejected. */
-	let report = $state<AdblockRulesImport | null>(null);
+	let report = $state<RulesImport | null>(null);
 
 	$effect(() => {
 		if (!open) report = null;
 	});
 
-	function summary(r: AdblockRulesImport): string {
+	function summary(r: RulesImport): string {
 		const parts = [`${r.added.toLocaleString()} added`];
 		if (r.unchanged) parts.push(`${r.unchanged.toLocaleString()} already present`);
 		if (r.conflicts) parts.push(`${r.conflicts.toLocaleString()} kept as opposite rule`);

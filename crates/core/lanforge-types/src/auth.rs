@@ -1,11 +1,12 @@
 use std::fmt;
 use std::str::FromStr;
+use ts_rs::TS;
 
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 /// Granular capability / security scope for API authentication tokens.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiScope {
     Admin,
@@ -50,7 +51,7 @@ impl FromStr for ApiScope {
 pub type ApiScopes = SmallVec<[ApiScope; 8]>;
 
 /// Security role assigned to a database user account.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum UserRole {
     Admin,
@@ -89,7 +90,7 @@ impl FromStr for UserRole {
 }
 
 /// Public user profile representation excluding sensitive fields like password hashes.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct UserInfo {
     pub id: i64,
     pub username: String,
@@ -100,19 +101,20 @@ pub struct UserInfo {
 }
 
 /// Domain representation of an API token entry stored in the database.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct ApiTokenEntry {
     pub id: i64,
     pub token: String,
     pub name: String,
     pub created_at: i64,
     pub last_used: Option<i64>,
+    #[ts(as = "Vec<ApiScope>")]
     pub scopes: ApiScopes,
     pub expires_at: Option<i64>,
 }
 
 /// Domain representation of a user stored in the database.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct UserEntry {
     pub id: i64,
     pub username: String,

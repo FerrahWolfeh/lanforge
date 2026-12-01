@@ -40,7 +40,8 @@
 	let searchDebounce: ReturnType<typeof setTimeout> | null = null;
 
 	// --- Tab 2: Live Stream State ---
-	let liveEntries = $state<DnsQueryLogEntry[]>([]);
+	/** `_seq` keys the live list: two identical queries in one second are two rows. */
+	let liveEntries = $state<(DnsQueryLogEntry & { _seq: number })[]>([]);
 	let liveSeq = 0;
 	let isLivePaused = $state(false);
 	let isLiveConnected = $state(false);
@@ -155,44 +156,8 @@
 				isLiveConnected = true;
 				if (isLivePaused) return;
 				try {
-					const parsed = JSON.parse(event.data);
-					const dnsEv =
-						parsed.event?.Dns?.QueryResolved ??
-						parsed.event?.QueryResolved ??
-						parsed.data?.QueryResolved ??
-						parsed.data ??
-						parsed;
-					if (dnsEv && typeof dnsEv === "object") {
-						const ts =
-							typeof dnsEv.timestamp === "number"
-								? dnsEv.timestamp
-								: typeof parsed.timestamp === "number"
-									? parsed.timestamp
-									: Date.now();
-						const newEntry: DnsQueryLogEntry = {
-							timestamp: ts,
-							src_ip: String(dnsEv.src_ip ?? "127.0.0.1"),
-							src_mac: dnsEv.src_mac ? String(dnsEv.src_mac) : null,
-							src_hostname: dnsEv.src_hostname ? String(dnsEv.src_hostname) : null,
-							domain: String(dnsEv.domain ?? ""),
-							qtype: (dnsEv.qtype ?? "A") as any,
-							result: String(dnsEv.result ?? "forwarded").toLowerCase(),
-							upstream_us: Number(dnsEv.upstream_us ?? 0),
-							cached: Boolean(dnsEv.cached),
-							answer: dnsEv.answer ? String(dnsEv.answer) : null,
-							filter: dnsEv.filter ?? null,
-							coalesce_id:
-								typeof dnsEv.coalesce_id === "number"
-									? dnsEv.coalesce_id
-									: typeof parsed.coalesce_id === "number"
-										? parsed.coalesce_id
-										: null,
-							repeats: typeof dnsEv.repeats === "number" ? dnsEv.repeats : 1,
-							_seq: ++liveSeq,
-						};
-
-						liveEntries = [newEntry, ...liveEntries.slice(0, bufferLimit - 1)];
-					}
+					const entry: DnsQueryLogEntry = JSON.parse(event.data);
+					liveEntries = [{ ...entry, _seq: ++liveSeq }, ...liveEntries.slice(0, bufferLimit - 1)];
 				} catch {
 					// Ignore invalid frame
 				}

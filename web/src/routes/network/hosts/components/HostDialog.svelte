@@ -54,7 +54,7 @@ import { errorMessage } from "$lib/utils";
 			if (isEditing && host) {
 				formMac = host.mac;
 				formHostname = host.hostname || "";
-				formV4 = host.v4_fixed || host.v4 || "";
+				formV4 = host.v4_fixed || "";
 				formV6Suffix = host.v6_suffix || "";
 				formIgnoreDnsLog = host.ignore_dns_log ?? false;
 				formIgnoredLogDomains = (host.ignored_log_domains || []).join(", ");
@@ -113,14 +113,15 @@ import { errorMessage } from "$lib/utils";
 			const entry: HostConfigEntry = {
 				mac: formMac.trim(),
 				hostname: formHostname.trim(),
-				v4_fixed: formV4.trim() || undefined,
-				v6_suffix: formV6Suffix.trim() || undefined,
+				v4_fixed: formV4.trim() || null,
+				v6_suffix: formV6Suffix.trim() || null,
 				origin: "Static",
 				ignore_dns_log: formIgnoreDnsLog,
 				ignored_log_domains: formIgnoredLogDomains
 					.split(",")
 					.map((s) => s.trim().toLowerCase())
 					.filter(Boolean),
+				boot_file: isEditing && host ? host.boot_file : null,
 			};
 			await hostAdd(entry);
 			toast.success(

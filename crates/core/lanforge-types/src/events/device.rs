@@ -4,9 +4,10 @@ use crate::network::Ipv6AddrOrSuffix;
 use crate::update::LeaseTarget;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use ts_rs::TS;
 
 /// Detailed network-observed changes applied to a specific `Device`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub enum NetworkChange {
     /// An IPv4 address was assigned or renewed via `DHCPv4`.
     V4Assigned { ip: Ipv4Addr },
@@ -95,7 +96,7 @@ impl NetworkChange {
 }
 
 /// Detailed administrative/user configuration changes applied to a specific `Device`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub enum AdminChange {
     /// The device was updated via CLI or administrative action.
     CliHostUpdated,
@@ -120,7 +121,7 @@ pub enum AdminChange {
 }
 
 /// Lightweight representation of `DHCPv4` message types for diagnostics.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub enum DhcpV4MessageType {
     Discover,
     Offer,
@@ -168,7 +169,7 @@ impl From<u8> for DhcpV4MessageType {
 }
 
 /// Lightweight representation of `DHCPv6` message types for diagnostics.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub enum DhcpV6MessageType {
     Solicit,
     Advertise,
@@ -215,7 +216,7 @@ impl From<u8> for DhcpV6MessageType {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum DeviceEvent {
     Discovered {
         mac: MacAddr,

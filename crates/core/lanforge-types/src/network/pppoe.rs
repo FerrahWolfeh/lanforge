@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display, Formatter};
 use std::net::Ipv4Addr;
 use std::str::FromStr;
+use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMethod {
     None,
@@ -38,7 +39,7 @@ impl FromStr for AuthMethod {
 
 /// Configuration for `nftables` performance tuning on the gateway interface.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct PppoeNftablesConfig {
     pub enabled: bool,
@@ -70,7 +71,7 @@ impl Default for PppoeNftablesConfig {
 ///
 /// Opt-in. The probe is a *soft gate*: if the terminal does not answer within
 /// `max_wait_secs`, `PPPoE` dials anyway. It must never block the WAN indefinitely.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct TerminalProbeConfig {
     pub enabled: bool,
@@ -104,7 +105,7 @@ impl Default for TerminalProbeConfig {
 }
 
 /// Configuration structure for `PPPoE` service.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, TS)]
 #[serde(default)]
 pub struct PppoeConfig {
     pub enabled: bool,

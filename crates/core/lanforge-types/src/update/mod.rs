@@ -3,6 +3,7 @@ use smallvec::SmallVec;
 use std::fmt::{self, Display, Formatter};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::SystemTime;
+use ts_rs::TS;
 
 use crate::device::{DeviceClass, Origin, TransientOrigin};
 use crate::identifiers::{Duid, MacAddr};
@@ -54,7 +55,7 @@ pub struct InterfaceState {
     pub mac: Option<MacAddr>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, TS)]
 pub enum LeaseTarget {
     V4,
     V6 { iaid: u32 },

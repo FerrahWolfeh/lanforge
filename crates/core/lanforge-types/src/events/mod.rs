@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::time::SystemTime;
+use ts_rs::TS;
 
 pub mod device;
 pub mod dns;
@@ -71,7 +72,6 @@ impl TimedEvent {
                     | SystemEvent::ServiceReady { .. }
                     | SystemEvent::SystemReady
                     | SystemEvent::ConfigChanged { .. }
-                    | SystemEvent::ConfigUpdate { .. }
                     | SystemEvent::ServiceControl { .. }
             ),
             LanforgeEvent::Storage(e) => matches!(
@@ -89,12 +89,14 @@ impl TimedEvent {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum LanforgeEvent {
     Device(DeviceEvent),
     Network(NetworkEvent),
     System(SystemEvent),
     Storage(StorageEvent),
+    /// Never sent over HTTP: DNS events have a stream of their own.
+    #[ts(skip)]
     Dns(DnsEvent),
     Pppoe(PppoeEvent),
     Firewall(FirewallEvent),

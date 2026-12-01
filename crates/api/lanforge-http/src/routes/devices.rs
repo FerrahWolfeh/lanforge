@@ -9,6 +9,7 @@ use lanforge_api::api::{HttpPaginatedResponse, Response, group_devices};
 use lanforge_types::identifiers::MacAddr;
 use serde::Deserialize;
 use std::net::IpAddr;
+use ts_rs::TS;
 
 use crate::routes::{create_client_ctx, failure_to_http};
 use crate::server::AppState;
@@ -123,7 +124,8 @@ async fn handle_transient_devices(State(state): State<AppState>) -> impl IntoRes
     crate::http_response!(ctx.handle_transient_host_list().await, TransientHosts)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct LinkedAddressesRequest {
     pub addresses: Vec<IpAddr>,
 }

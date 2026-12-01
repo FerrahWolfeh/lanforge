@@ -77,3 +77,21 @@ pub mod id_as_string {
         }
     }
 }
+
+/// [`id_as_string`] for an optional id: `null` when absent.
+pub mod opt_id_as_string {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Id(#[serde(with = "super::id_as_string")] i64);
+
+    pub fn serialize<S: Serializer>(id: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+        id.map(Id).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<i64>, D::Error> {
+        Ok(Option::<Id>::deserialize(deserializer)?.map(|Id(id)| id))
+    }
+}

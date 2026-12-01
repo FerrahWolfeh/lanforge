@@ -13,6 +13,7 @@ lanforge-macros = { workspace = true }
 
 # Workspace
 tokio = { workspace = true, features = ["io-util"] }
+ts-rs = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }

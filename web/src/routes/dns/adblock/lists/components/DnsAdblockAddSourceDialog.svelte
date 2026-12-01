@@ -53,7 +53,8 @@
 			const trimmedName = name.trim();
 			await dnsAdblockUrlAdd(
 				{
-					name: trimmedName || undefined,
+					id: null,
+					name: trimmedName || null,
 					url: trimmedUrl,
 					kind,
 					format,

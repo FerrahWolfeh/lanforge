@@ -14,7 +14,7 @@
 	import ClockIcon from "@lucide/svelte/icons/clock";
 	import { toast } from "svelte-sonner";
 	import { dnsBlock, dnsAllow, dnsQuery } from "$lib/api/client";
-	import type { DnsCacheEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsCacheEntry } from "$lib/api/types";
 
 	let {
 		open = $bindable(false),
@@ -49,7 +49,7 @@
 		testingQuery = true;
 		testQueryResult = null;
 		try {
-			const res = await dnsQuery(cleanName(entry.name), entry.kind);
+			const res = await dnsQuery(cleanName(entry.name), recordTypeName(entry.kind));
 			testQueryResult = JSON.stringify(res, null, 2);
 			toast.success("Query test executed successfully");
 		} catch (err) {

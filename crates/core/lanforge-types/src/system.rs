@@ -15,6 +15,7 @@ use std::fmt::{self, Display, Formatter};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::time::Instant;
+use ts_rs::TS;
 
 /// Global system status and runtime configuration snapshot.
 ///
@@ -84,7 +85,7 @@ impl Display for StorageMode {
 }
 
 /// Flat enum representing all sub-systems, protocols, and database backends.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Cap {
     Dns,
@@ -117,9 +118,11 @@ pub enum Cap {
 }
 
 /// Server capabilities representing compiled feature flags and runtime enabled features.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct ServerCapabilities {
+    #[ts(as = "Vec<Cap>")]
     pub compiled: SmallVec<[Cap; 32]>,
+    #[ts(as = "Vec<Cap>")]
     pub enabled: SmallVec<[Cap; 32]>,
 }
 
@@ -137,7 +140,7 @@ impl ServerCapabilities {
 
 /// Canonical strongly-typed identifier for all Lanforge background services.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, TS,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceId {
@@ -247,7 +250,7 @@ impl FromStr for ServiceId {
 }
 
 /// Represents the operating state of a decoupled service.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceState {
     #[default]
@@ -318,7 +321,7 @@ impl Display for ServiceState {
 }
 
 /// Reason why a service is dormant (condition evaluated to false).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DormantReason {
     Disabled(Cow<'static, str>),
@@ -354,7 +357,7 @@ impl Display for DormantReason {
 }
 
 /// Reason why a service is degraded.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DegradedReason {
     UpstreamUnreachable,
@@ -382,7 +385,7 @@ impl Display for DegradedReason {
 }
 
 /// Optional human- and machine-readable reason attached to a service state.
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum StateDetail {
     WaitingFor(ServiceId),
@@ -430,7 +433,7 @@ impl Display for StateDetail {
 }
 
 /// A service's lifecycle as the supervisor sees it, plus a one-line summary of its live data.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct ServiceBanner {
     pub id: ServiceId,
     pub name: String,
@@ -448,7 +451,7 @@ pub struct ServiceBanner {
 }
 
 /// Actions that can be performed on a service.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceAction {
     Start,
@@ -463,7 +466,7 @@ pub enum RunResult {
 }
 
 /// Status of the `PPPoE` session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PppoeSessionState {
     #[default]
@@ -493,7 +496,7 @@ impl PppoeSessionState {
 }
 
 /// Status response payload for `PPPoE`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 pub struct PppoeStatusResponse {
     pub enabled: bool,
     pub state: PppoeSessionState,
@@ -533,7 +536,7 @@ impl PppoeStatusResponse {
 }
 
 /// Status response payload for Network Traffic & SQM.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
 pub struct TrafficStatusResponse {
     pub service_state: ServiceState,
     pub tuning_applied: bool,
@@ -550,7 +553,7 @@ pub struct TrafficStatusResponse {
 }
 
 /// Discovered network interface information for setup and topology display.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct NetworkInterfaceInfo {
     pub name: String,
     pub mac: Option<MacAddr>,
@@ -562,7 +565,7 @@ pub struct NetworkInterfaceInfo {
 }
 
 /// Setup status and environment discovery for the first-run onboarding wizard.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetupStatusResponse {
     pub first_run: bool,
     pub is_provisioned: bool,
@@ -583,7 +586,7 @@ const fn default_true() -> bool {
 }
 
 /// Router Advertisement (IPv6 SLAAC) configuration for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SetupRaConfig {
     #[serde(default = "default_true")]
@@ -617,7 +620,7 @@ impl Default for SetupRaConfig {
 }
 
 /// `PPPoE` firewall / nftables tuning options for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SetupPppoeNftables {
     #[serde(default = "default_true")]
@@ -645,7 +648,7 @@ impl Default for SetupPppoeNftables {
 }
 
 /// WAN uplink configuration for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SetupWanConfig {
     Pppoe {
@@ -665,7 +668,7 @@ pub enum SetupWanConfig {
 }
 
 /// Consolidated payload submitted by the initial setup wizard.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetupPayload {
     pub admin_username: String,
     pub admin_password: String,
@@ -696,7 +699,7 @@ pub struct SetupPayload {
 }
 
 /// Response returned after successfully applying the initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetupResponse {
     pub success: bool,
     pub token: String,
@@ -705,7 +708,7 @@ pub struct SetupResponse {
 }
 
 /// Status, metrics, and active configuration response payload for Router Advertisement (RA) server.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, TS)]
 pub struct RaStatusResponse {
     /// Whether the RA service is running/enabled.
     pub enabled: bool,
@@ -789,7 +792,7 @@ mod cap_tests {
 }
 
 /// Load of one Tokio runtime of the daemon.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct RuntimeTasks {
     /// The runtime's name: `Main` or the service that owns it.
     pub name: String,

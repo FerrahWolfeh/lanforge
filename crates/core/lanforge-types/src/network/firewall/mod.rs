@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
+use ts_rs::TS;
 
 /// Traffic disposition policy for a zone or chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[repr(u8)]
 pub enum FirewallPolicy {
     #[default]
@@ -23,7 +24,7 @@ pub enum FirewallPolicy {
 }
 
 /// Transport layer 4 protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, TS)]
 #[repr(u8)]
 pub enum L4Protocol {
     #[default]
@@ -44,7 +45,7 @@ impl L4Protocol {
 }
 
 /// Authorized inbound port for host access.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct HostPortRule {
     pub comment: Option<String>,
     pub port: u16,
@@ -52,7 +53,7 @@ pub struct HostPortRule {
 }
 
 /// Dynamic inbound port requested at runtime by internal services (HTTP `WebUI`, DNS, DHCP, etc.).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DynamicPortRequest {
     pub service: String,
     pub zone: String,
@@ -62,7 +63,7 @@ pub struct DynamicPortRequest {
 }
 
 /// A logical firewall network zone (e.g., "internal", "external", "trusted", "guest").
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 pub struct FirewallZone {
     pub name: String,
     pub interfaces: Vec<String>,
@@ -134,14 +135,14 @@ impl FirewallZone {
 }
 
 /// Inter-zone traffic forwarding permission.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ZoneForwarding {
     pub from: String,
     pub to: String,
 }
 
 /// Port forwarding rule (DNAT on IPv4 or Pinhole forward on IPv6) with Hairpin NAT support.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct PortForwardRule {
     pub comment: Option<String>,
     pub src_zone: String,
@@ -175,7 +176,8 @@ impl PortForwardRule {
 }
 
 /// The target of a port forward: a fixed address or a device by name or MAC.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, TS)]
+#[ts(type = "string")]
 pub enum ForwardTarget {
     Ip(IpAddr),
     Device(DeviceIdentifier),
@@ -255,7 +257,7 @@ impl<'de> Deserialize<'de> for ForwardTarget {
 }
 
 /// The address family a device port forward is limited to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum ForwardFamily {
     Ipv4,
@@ -293,7 +295,7 @@ pub struct ForwardAddrs {
 }
 
 /// Operational mode of the Lanforge firewall.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FirewallMode {
     /// Full stateful firewall with host protection, zone isolation, and NAT (replaces firewalld/ufw).
@@ -310,7 +312,7 @@ pub enum FirewallMode {
 ///
 /// The OS keeps IP forwarding enabled when lanforge stops, so removing the table would forward
 /// WAN traffic to the LAN unfiltered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum FirewallStopAction {
     /// Replace the ruleset with a closed-WAN baseline: no port forwards, pinholes or WAN host
@@ -343,7 +345,7 @@ pub enum RulesetFormat {
 }
 
 /// Complete declarative firewall configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[allow(clippy::struct_excessive_bools)]
 #[serde(default)]
 pub struct FirewallConfig {
@@ -500,7 +502,7 @@ impl FirewallConfig {
 }
 
 /// Operational status and statistics snapshot for RPC and telemetry.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct FirewallStatus {
     pub mode: FirewallMode,
@@ -518,7 +520,7 @@ pub struct FirewallStatus {
 }
 
 /// Detailed pre-flight validation report for a proposed firewall transaction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FirewallValidationReport {
     /// True if the candidate configuration has zero blocking errors and can be safely committed.
     pub valid: bool,
@@ -533,7 +535,7 @@ pub struct FirewallValidationReport {
 }
 
 /// Request to commit a staged firewall transaction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FirewallCommitRequest {
     /// The transaction ticket ID returned by the pre-flight validation.
     pub tx_id: String,
@@ -544,7 +546,7 @@ pub struct FirewallCommitRequest {
 }
 
 /// Result of committing a staged firewall transaction.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct FirewallCommitResponse {
     pub success: bool,
     pub message: String,

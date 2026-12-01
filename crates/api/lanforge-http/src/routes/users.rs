@@ -5,18 +5,21 @@ use axum::{
     routing::{delete, get, put},
 };
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct CreateUserRequest {
     pub username: String,
     pub password: String,
     pub role: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ResetPasswordRequest {
     pub password: String,
 }

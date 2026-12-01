@@ -6,6 +6,7 @@ use std::fmt::{self, Display, Formatter};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use ts_rs::TS;
 
 /// L3 WAN operational state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -131,7 +132,7 @@ impl InterfaceSnapshot {
 }
 
 /// Point-in-time snapshot of low-level network transport metrics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 pub struct TransportSnapshot {
     pub rx_packets: u64,
     pub rx_bytes: u64,

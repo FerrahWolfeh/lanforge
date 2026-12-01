@@ -302,10 +302,10 @@
 						</Badge>
 						<span class="truncate font-mono text-xs font-medium text-foreground">{ev.kind}</span>
 					</span>
-					<span class="shrink-0 font-mono text-xs text-muted-foreground">{formatClockTime(ev.ts, true)}</span>
+					<span class="shrink-0 font-mono text-xs text-muted-foreground">{formatClockTime(ev.timestamp_ms, true)}</span>
 				</span>
 				<span class="break-words text-xs text-foreground">
-					{formatEventPayload(ev.data, ev.kind, ev.device_info, ev.interface_info, ev.service_info)}
+					{formatEventPayload(ev)}
 				</span>
 			</button>
 		{/each}
@@ -322,10 +322,10 @@
 	{#each paginatedEvents as ev (ev.id)}
 		<Table.Row class="hover:bg-muted/30 transition-colors group">
 			<!-- Time Column -->
-			<Table.Cell class="font-mono text-xs whitespace-nowrap w-[95px] sm:w-[105px]" title={formatFullDate(ev.ts)}>
+			<Table.Cell class="font-mono text-xs whitespace-nowrap w-[95px] sm:w-[105px]" title={formatFullDate(ev.timestamp_ms)}>
 				<div class="flex items-center gap-1.5 text-muted-foreground">
 					<ClockIcon class="size-3 text-muted-foreground/60 shrink-0" />
-					<span>{formatClockTime(ev.ts, true)}</span>
+					<span>{formatClockTime(ev.timestamp_ms, true)}</span>
 				</div>
 			</Table.Cell>
 
@@ -349,7 +349,7 @@
 				<div class="flex flex-col gap-1 min-w-0">
 					<!-- Primary Description -->
 					<span class="text-foreground font-medium break-words">
-						{formatEventPayload(ev.data, ev.kind, ev.device_info, ev.interface_info, ev.service_info)}
+						{formatEventPayload(ev)}
 					</span>
 
 					<!-- Context Badges / Sub-details -->

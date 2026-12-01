@@ -1,7 +1,8 @@
 use crate::network::firewall::{DynamicPortRequest, L4Protocol};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct FirewallAppliedSummary {
     pub table: String,
     pub wan_iface: Option<String>,
@@ -9,7 +10,7 @@ pub struct FirewallAppliedSummary {
     pub flow_offload: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum FirewallEvent {
     /// Dispatched by a service (e.g. HTTP, DNS, DHCP) to request opening an inbound port on a zone
     PortOpenRequested(Box<DynamicPortRequest>),

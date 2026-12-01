@@ -4,10 +4,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::fmt::{self, Display};
 use std::str::FromStr;
+use ts_rs::TS;
 
 /// Represents a device target identifier, which can be either a hardware MAC address
 /// or a lowercase alphanumeric/hyphenated device name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, TS)]
+#[ts(type = "string")]
 pub enum DeviceIdentifier {
     Mac(MacAddr),
     Name(String),

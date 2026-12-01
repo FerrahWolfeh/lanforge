@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::config::DomainSet;
 use crate::logging::LogFilter;
 use crate::system::{ServiceAction, ServiceId};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum SystemEvent {
     Shutdown,
     ServiceReady {
@@ -15,9 +16,6 @@ pub enum SystemEvent {
     /// through their subscriptions; this is for logs and observers).
     ConfigChanged {
         sections: DomainSet,
-    },
-    ConfigUpdate {
-        password_hash: String,
     },
     ServiceControl {
         id: ServiceId,

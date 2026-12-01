@@ -3,7 +3,7 @@ import { dnsAllow, dnsBlock } from "$lib/api/client";
 import type { AdblockSourceMatch, DnsRecordType, FilterMatch, FilterOrigin } from "$lib/api/types";
 import { errorMessage } from "$lib/utils";
 
-export const RECORD_TYPES: DnsRecordType[] = [
+export const RECORD_TYPES: Extract<DnsRecordType, string>[] = [
 	"A",
 	"AAAA",
 	"CNAME",

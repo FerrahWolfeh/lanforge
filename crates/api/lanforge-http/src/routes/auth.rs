@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use ts_rs::TS;
 
 use axum::{
     Extension, Json, Router,
@@ -8,9 +9,10 @@ use axum::{
     response::{IntoResponse, Response as AxumResponse},
     routing::{delete, get, post},
 };
+use lanforge_api::api::HttpDataResponse;
 use lanforge_crypto::hash_password;
 use lanforge_db_core::UserEntry;
-use lanforge_types::auth::{ApiScopes, UserRole};
+use lanforge_types::auth::{ApiScope, ApiScopes, UserRole};
 use serde::{Deserialize, Serialize};
 use tracing::error;
 
@@ -28,12 +30,14 @@ use crate::throttle::ClientIp;
 pub(crate) const SESSION_TTL_SECS: u64 = 86_400;
 pub(crate) const REMEMBER_ME_TTL_SECS: u64 = 2_592_000;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ValidateRequest {
     pub token: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct LoginRequest {
     pub username: Option<String>,
     pub password: Option<String>,
@@ -41,7 +45,7 @@ pub struct LoginRequest {
     pub remember_me: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 pub struct LoginResponseData {
     pub token: String,
     pub username: String,
@@ -54,10 +58,44 @@ pub struct LoginResponse {
     pub data: LoginResponseData,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 pub struct AuthStatusData {
     pub auth_required: bool,
     pub authenticated: bool,
+}
+
+/// `POST /auth/validate`: whether the token authenticates.
+#[derive(Serialize, TS)]
+pub struct ValidateResponse {
+    pub valid: bool,
+}
+
+/// `GET /auth/me`: the caller, with the permissions its role (session) or scopes (API token)
+/// grant.
+#[derive(Serialize, TS)]
+pub struct SessionUser {
+    pub username: String,
+    #[ts(type = "UserRole")]
+    pub role: String,
+    #[ts(as = "Vec<ApiScope>")]
+    pub scopes: ApiScopes,
+    pub permissions: Vec<Permission>,
+}
+
+/// `POST /auth/elevate`: the short-lived token sensitive actions take in
+/// `X-Lanforge-Elevation`.
+#[derive(Serialize, TS)]
+pub struct ElevateResponse {
+    pub elevation_token: String,
+    /// Seconds.
+    pub expires_in: u64,
+}
+
+/// `POST /auth/password`: the session ended with the old password; this is its replacement.
+#[derive(Serialize, TS)]
+pub struct PasswordChangedResponse {
+    pub message: String,
+    pub token: String,
 }
 
 #[derive(Serialize)]
@@ -65,12 +103,14 @@ pub struct AuthStatusResponse {
     pub data: AuthStatusData,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ElevateRequest {
     pub password: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ChangePasswordRequest {
     #[serde(alias = "old_password")]
     pub current_password: Option<String>,
@@ -111,14 +151,15 @@ pub(crate) async fn handle_logout() -> impl IntoResponse {
     )
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
 #[serde(untagged)]
 pub enum ScopesPayload {
     List(Vec<String>),
     Single(String),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct GenerateTokenRequest {
     pub name: String,
     pub scopes: Option<ScopesPayload>,
@@ -187,7 +228,9 @@ async fn handle_validate(
     Json(payload): Json<ValidateRequest>,
 ) -> impl IntoResponse {
     let valid = authenticate_token(&payload.token, &state.auth, state.db.as_ref()).is_ok();
-    Json(serde_json::json!({ "data": { "valid": valid } }))
+    Json(HttpDataResponse {
+        data: ValidateResponse { valid },
+    })
 }
 
 fn check_auth_required(state: &AppState) -> bool {
@@ -417,19 +460,18 @@ async fn handle_status(State(state): State<AppState>, req: Request) -> impl Into
 /// The caller, with the permissions its role (session) or scopes (API token) grant, so the
 /// web UI can hide what the server would refuse.
 async fn handle_me(Extension(user): Extension<AuthenticatedUser>) -> impl IntoResponse {
-    let permissions: Vec<&str> = Permission::ALL
+    let permissions = Permission::ALL
         .into_iter()
         .filter(|&p| authz::grants(&user, p))
-        .map(Permission::as_str)
         .collect();
-    Json(serde_json::json!({
-        "data": {
-            "username": user.name,
-            "role": user.role,
-            "scopes": user.scopes,
-            "permissions": permissions,
-        }
-    }))
+    Json(HttpDataResponse {
+        data: SessionUser {
+            username: user.name,
+            role: user.role,
+            scopes: user.scopes,
+            permissions,
+        },
+    })
 }
 
 /// Re-authenticates a password session: returns a short-lived elevation token that sensitive
@@ -475,9 +517,12 @@ async fn elevate(
     let token = state
         .auth
         .generate_elevation_token(&db_user.username, db_user.role.as_str())?;
-    Ok(Json(serde_json::json!({
-        "data": { "elevation_token": token, "expires_in": ELEVATION_TTL_SECS }
-    })))
+    Ok(Json(HttpDataResponse {
+        data: ElevateResponse {
+            elevation_token: token,
+            expires_in: ELEVATION_TTL_SECS,
+        },
+    }))
 }
 
 /// Changes the session user's own password. Requires a password session (an API token's
@@ -568,8 +613,11 @@ async fn change_password(
     Ok((
         StatusCode::OK,
         headers,
-        Json(serde_json::json!({
-            "data": { "message": "Password updated successfully", "token": token }
-        })),
+        Json(HttpDataResponse {
+            data: PasswordChangedResponse {
+                message: "Password updated successfully".to_string(),
+                token,
+            },
+        }),
     ))
 }

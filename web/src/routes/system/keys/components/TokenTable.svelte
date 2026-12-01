@@ -12,7 +12,7 @@
 	import Loader2Icon from "@lucide/svelte/icons/loader-2";
 	import { deleteToken, renewToken } from "$lib/api/client";
 	import { copyToClipboard, formatDateTime, formatTimeAgo, toMillis } from "$lib/utils";
-	import type { AuthToken, GeneratedToken } from "$lib/api/types";
+	import type { ApiScope, AuthTokenEntry, AuthTokenResponse } from "$lib/api/types";
 	import { toast } from "svelte-sonner";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 
@@ -23,11 +23,11 @@
 		onOpenCreate,
 		onRenewed
 	}: {
-		tokens: AuthToken[];
+		tokens: AuthTokenEntry[];
 		isLoading: boolean;
 		onRefresh: () => Promise<void> | void;
 		onOpenCreate: () => void;
-		onRenewed: (token: GeneratedToken) => void;
+		onRenewed: (token: AuthTokenResponse) => void;
 	} = $props();
 
 	let searchQuery = $state("");
@@ -36,21 +36,21 @@
 
 	// Revoke confirmation dialog
 	let isRevokeOpen = $state(false);
-	let tokenToRevoke = $state<AuthToken | null>(null);
+	let tokenToRevoke = $state<AuthTokenEntry | null>(null);
 	let isRevoking = $state(false);
 
 	// Renew confirmation dialog
 	let isRenewOpen = $state(false);
-	let tokenToRenew = $state<AuthToken | null>(null);
+	let tokenToRenew = $state<AuthTokenEntry | null>(null);
 	let isRenewing = $state(false);
 
-	function isExpired(t: AuthToken): boolean {
+	function isExpired(t: AuthTokenEntry): boolean {
 		if (!t.expires_at) return false;
 		const nowSecs = Math.floor(Date.now() / 1000);
 		return toMillis(t.expires_at) / 1000 < nowSecs;
 	}
 
-	function confirmRevoke(token: AuthToken) {
+	function confirmRevoke(token: AuthTokenEntry) {
 		tokenToRevoke = token;
 		isRevokeOpen = true;
 	}
@@ -72,7 +72,7 @@
 		}
 	}
 
-	function confirmRenew(token: AuthToken) {
+	function confirmRenew(token: AuthTokenEntry) {
 		tokenToRenew = token;
 		isRenewOpen = true;
 	}
@@ -95,6 +95,11 @@
 		}
 	}
 
+	const API_SCOPES: ApiScope[] = ["admin", "monitoring", "upstream_write", "dns_query", "device_write", "config_write"];
+	function isApiScope(value: string): value is ApiScope {
+		return API_SCOPES.some((scope) => scope === value);
+	}
+
 	const filteredTokens = $derived(
 		tokens.filter((t) => {
 			const query = searchQuery.trim().toLowerCase();
@@ -102,7 +107,7 @@
 				!query ||
 				t.name.toLowerCase().includes(query) ||
 				String(t.id).toLowerCase().includes(query);
-			const matchesScope = scopeFilter === "all" || t.scopes.includes(scopeFilter);
+			const matchesScope = scopeFilter === "all" || (isApiScope(scopeFilter) && t.scopes.includes(scopeFilter));
 			return matchesSearch && matchesScope;
 		})
 	);

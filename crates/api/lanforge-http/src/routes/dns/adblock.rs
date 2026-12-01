@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use ts_rs::TS;
 
 use axum::{
     Json, Router,
@@ -17,13 +18,15 @@ use serde::{Deserialize, Deserializer};
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockSetRequest {
     pub enabled: bool,
     pub duration_secs: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockUrlRequest {
     #[serde(default)]
     pub name: Option<String>,
@@ -41,7 +44,8 @@ pub struct AdblockCheckQuery {
     pub client: Option<IpAddr>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockConfigSetRequest {
     pub blocking_mode: Option<BlockingMode>,
     /// Absent keeps the address, `null` clears it (`custom_ip` then answers `0.0.0.0`).
@@ -67,38 +71,44 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockUrlDeleteRequest {
     pub url: String,
     pub kind: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockRuleAddRequest {
     pub domain: String,
     pub action: String,
 }
 
 /// A pasted list: one rule or bare domain per line; `action` applies to bare domains.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockRulesImportRequest {
     pub text: String,
     pub action: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockRuleStatusRequest {
     pub enabled: bool,
 }
 
 /// A rule addressed by its text (the listing's `domain`): the id is a hash of it, and a 63-bit
 /// id does not survive a JavaScript client (JSON numbers are doubles there).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockRuleTextRequest {
     pub rule: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockRuleTextStatusRequest {
     pub rule: String,
     pub enabled: bool,
@@ -112,7 +122,8 @@ pub struct AdblockGroupQuery {
 }
 
 /// A group's lists (source names) and clients (`192.168.1.64/28`, `dev:<name|mac>`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockGroupRequest {
     #[serde(default)]
     pub lists: Vec<String>,
@@ -120,7 +131,8 @@ pub struct AdblockGroupRequest {
     pub clients: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockGroupCreateRequest {
     pub name: String,
     #[serde(default)]
@@ -129,13 +141,15 @@ pub struct AdblockGroupCreateRequest {
     pub clients: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockBypassRequest {
     pub clients: Vec<String>,
 }
 
 /// Clients to add to and take out of `bypass`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockBypassChangeRequest {
     #[serde(default)]
     pub add: Vec<String>,
@@ -144,7 +158,8 @@ pub struct AdblockBypassChangeRequest {
 }
 
 /// Groups for a device to join and leave; `bypass` absent leaves it as it is.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockDeviceChangeRequest {
     #[serde(default)]
     pub join: Vec<String>,
@@ -155,7 +170,8 @@ pub struct AdblockDeviceChangeRequest {
 }
 
 /// The groups a device is in, and whether it is bypassed.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AdblockDeviceRequest {
     pub groups: Vec<String>,
     #[serde(default)]

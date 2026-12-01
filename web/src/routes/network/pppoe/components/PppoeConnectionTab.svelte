@@ -10,14 +10,14 @@
 	import RouterIcon from "@lucide/svelte/icons/router";
 
 	import type {
-		PppoeAuthMethod,
+		AuthMethod,
 		NetworkInterfaceInfo,
 	} from "$lib/api/types";
 
 	let {
 		formEnabled = $bindable(false),
 		formWanIface = $bindable("eth1"),
-		formAuth = $bindable("chap_md5" as PppoeAuthMethod),
+		formAuth = $bindable("chap_md5" as AuthMethod),
 		formUsername = $bindable(""),
 		formPassword = $bindable(""),
 		formServiceName = $bindable(""),
@@ -33,7 +33,7 @@
 	}: {
 		formEnabled?: boolean;
 		formWanIface?: string;
-		formAuth?: PppoeAuthMethod;
+		formAuth?: AuthMethod;
 		formUsername?: string;
 		formPassword?: string;
 		formServiceName?: string;
@@ -140,7 +140,7 @@
 						type="single"
 						value={formAuth}
 						onValueChange={(val) => {
-							if (val) formAuth = val as PppoeAuthMethod;
+							if (val) formAuth = val as AuthMethod;
 						}}
 					>
 						<Select.Trigger class="h-9 text-xs">

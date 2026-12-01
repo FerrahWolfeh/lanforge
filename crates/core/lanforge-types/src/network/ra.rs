@@ -36,6 +36,7 @@ use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Formatter};
 use std::{net::Ipv6Addr, str::FromStr, time::Duration};
+use ts_rs::TS;
 
 // ---------------------------------------------------------------------------
 // RFC 4861 §6.2.1 and §10 Constants
@@ -86,7 +87,8 @@ pub const ICMPV6_TYPE_NA: u8 = 136;
 ///   - `h` (hours, e.g. `"12h"`)
 ///   - `d` (days, e.g. `"7d"`)
 ///   - `w` (weeks, e.g. `"4w"`)
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash, TS)]
+#[ts(type = "string")]
 #[serde(into = "String")]
 pub enum PrefixLifetime {
     /// Finite lifetime in seconds.
@@ -220,7 +222,7 @@ impl PrefixLifetime {
 }
 
 /// Source of the IPv6 address for the Prefix Information option.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PrefixSource {
     /// A statically configured subnet prefix.
@@ -239,7 +241,7 @@ pub enum PrefixSource {
 ///
 /// This specifies the options that the router places in its Router Advertisements to guide hosts
 /// in configuring their local addresses, determining routing table prefixes, and validating local links.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
 #[serde(default)]
 pub struct RAPrefix {
     /// Source category/mode of this prefix.
@@ -355,7 +357,7 @@ impl RAPrefix {
 /// As defined in RFC 8106, the `RDNSS` option enables IPv6 routers to advertise a list of
 /// one or more recursive DNS server IPv6 addresses directly inside Router Advertisement messages.
 /// This allows IPv6 hosts to discover local DNS servers without requiring `DHCPv6`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash, TS)]
 #[serde(default)]
 pub struct RdnssConfig {
     /// IPv6 addresses of the recursive DNS servers.
@@ -391,7 +393,7 @@ impl RdnssConfig {
 /// As defined in RFC 8106, the DNSSL option enables IPv6 routers to advertise a list of
 /// DNS suffix search domains to IPv6 hosts. Hosts append these domains to short, single-label
 /// hostnames when executing DNS name resolution queries.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, Hash, TS)]
 #[serde(default)]
 pub struct DnsslConfig {
     /// DNS suffix search domains (e.g. `["lan", "home.arpa"]`).
@@ -404,7 +406,7 @@ pub struct DnsslConfig {
 
 /// Default router priority (RFC 4191 §2.1).
 /// Influences which router is preferred when multiple are present on the network.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum RouterPriority {
     Low,
@@ -435,7 +437,7 @@ impl RouterPriority {
 pub struct PreviousLanPrefixes(pub Vec<Ipv6Prefix>);
 
 /// Full runtime configuration for the Router Advertisement service.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[allow(clippy::struct_excessive_bools)]
 #[serde(default)]
 pub struct RaServerConfig {

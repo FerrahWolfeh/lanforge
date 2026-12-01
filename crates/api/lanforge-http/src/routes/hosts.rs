@@ -7,11 +7,13 @@ use axum::{
 use lanforge_api::api::HostConfigEntry;
 use lanforge_types::identifiers::MacAddr;
 use serde::Deserialize;
+use ts_rs::TS;
 
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct HostSetPayload {
     pub field: String,
     pub value: String,

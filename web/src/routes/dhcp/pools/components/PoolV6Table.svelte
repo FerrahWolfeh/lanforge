@@ -6,7 +6,7 @@
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import GlobeIcon from "@lucide/svelte/icons/globe";
-	import type { Dhcpv6PoolConfig, DhcpPoolsResponse, DhcpPoolEntry } from "$lib/api/types";
+	import type { Dhcpv6Pool, DhcpPoolsResponse, DhcpPoolEntry } from "$lib/api/types";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 	import { formatIpv6Prefix } from "$lib/utils/format";
 
@@ -19,7 +19,7 @@
 		onEdit = (_idx: number) => {},
 		onDelete = (_idx: number) => {},
 	}: {
-		v6Pools?: Dhcpv6PoolConfig[];
+		v6Pools?: Dhcpv6Pool[];
 		poolStats?: DhcpPoolsResponse;
 		loading?: boolean;
 		activeUlaPrefix?: string | null;
@@ -55,7 +55,7 @@
 		};
 	}
 
-	function findV6LiveStats(pool: Dhcpv6PoolConfig): DhcpPoolEntry | undefined {
+	function findV6LiveStats(pool: Dhcpv6Pool): DhcpPoolEntry | undefined {
 		return poolStats.v6_pools.find((live) => {
 			if (pool.address && live.prefix && (live.prefix === pool.address || live.prefix.startsWith(pool.address)))
 				return true;

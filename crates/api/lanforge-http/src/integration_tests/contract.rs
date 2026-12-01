@@ -20,6 +20,7 @@ use axum::{
 };
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
+use lanforge_api::api::DnsQueryLogEntry;
 use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent};
 use lanforge_core::context::{LanforgeContext, state::State as CoreState};
 use lanforge_core::service::{AsyncService, ServiceHandle};
@@ -1258,15 +1259,27 @@ async fn test_adblock_rule_by_text_works_for_a_javascript_client() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0]["domain"], "||track.example^");
 
-    let seen_by_js = rules[0]["id"].as_f64().unwrap();
-    let (status, _) = app
-        .delete(&format!("/api/v1/dns/adblock/rules/{seen_by_js:.0}"))
+    // Rule ids are 63-bit hashes: as JSON numbers they reached JS rounded, so they are strings,
+    // in the rules listing and in the allowlist alike.
+    assert!(rules[0]["id"].is_string(), "{}", rules[0]);
+    let (status, body) = app
+        .post(
+            "/api/v1/dns/adblock/rules",
+            &json!({"domain": "ok.example", "action": "allow"}),
+        )
         .await;
-    assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "a rounded id matches no rule"
-    );
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, body) = app.get("/api/v1/dns/adblock/allowlist").await;
+    let allowed = &body["data"]["allowlist"][0];
+    assert_eq!(allowed["domain"], "ok.example");
+    assert!(allowed["id"].is_string(), "{allowed}");
+    let (status, body) = app
+        .delete_with(
+            "/api/v1/dns/adblock/rules",
+            &json!({"rule": "@@||ok.example^"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let (status, body) = app
         .put(
@@ -1332,12 +1345,11 @@ async fn the_live_dns_log_carries_repeats() {
         .unwrap();
     let text = String::from_utf8_lossy(frame.data_ref().unwrap()).to_string();
     let json: Value = serde_json::from_str(text.trim().trim_start_matches("data:").trim()).unwrap();
-    assert_eq!(json["domain"], "a.example");
-    assert_eq!(json["repeats"], 29, "{json}");
-    assert_eq!(
-        json["event"]["Dns"]["QueryResolved"]["repeats"], 29,
-        "{json}"
-    );
+    // Each line is a `DnsQueryLogEntry`, as the history endpoint lists them: the WebUI and the
+    // remote CLI read it as one.
+    let entry: DnsQueryLogEntry = serde_json::from_value(json.clone()).expect("a query log entry");
+    assert_eq!(&*entry.domain, "a.example");
+    assert_eq!(entry.repeats, 29, "{json}");
 }
 
 /// The TOML export is the daemon's config file as it is on disk (comments included), through

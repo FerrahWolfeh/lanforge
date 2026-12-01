@@ -17,7 +17,7 @@
 	import ArrowRightLeftIcon from "@lucide/svelte/icons/arrow-right-left";
 	import LaptopIcon from "@lucide/svelte/icons/laptop";
 	import GlobeIcon from "@lucide/svelte/icons/globe";
-	import type { DnsQueryLogEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsQueryLogEntry } from "$lib/api/types";
 	import DnsLogDetailDialog from "./DnsLogDetailDialog.svelte";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 
@@ -255,7 +255,7 @@
 		{#each entries as entry, i (`${entry.timestamp}-${entry.src_ip}-${entry.domain}-${entry.qtype}-${i}`)}
 			{@const domainClean = cleanDomain(entry.domain)}
 			{@const answerClean = cleanAnswer(entry.answer)}
-			{@const style = recordTypeClass(entry.qtype)}
+			{@const style = recordTypeClass(recordTypeName(entry.qtype))}
 			{@const badgeInfo = getResultBadge(entry.result, entry.cached, entry.filter)}
 			<div
 				class="flex items-start gap-2 px-4 py-3 {entry.coalesce_id != null ? 'border-l-4 border-l-info/70' : ''}"
@@ -299,7 +299,7 @@
 							</span>
 						{/if}
 						<Badge variant="outline" class="px-1.5 py-0 text-xs font-mono border font-semibold {style}">
-							{entry.qtype}
+							{recordTypeName(entry.qtype)}
 						</Badge>
 						<Badge variant="outline" class="px-1.5 py-0 text-xs font-mono border font-semibold {badgeInfo.class}">
 							{badgeInfo.label}
@@ -325,7 +325,7 @@
 	{#each entries as entry, i (`${entry.timestamp}-${entry.src_ip}-${entry.domain}-${entry.qtype}-${i}`)}
 						{@const domainClean = cleanDomain(entry.domain)}
 						{@const answerClean = cleanAnswer(entry.answer)}
-						{@const style = recordTypeClass(entry.qtype)}
+						{@const style = recordTypeClass(recordTypeName(entry.qtype))}
 						{@const badgeInfo = getResultBadge(
 							entry.result,
 							entry.cached,
@@ -465,7 +465,7 @@
 									variant="outline"
 									class="px-2 py-0.5 text-xs font-mono border font-semibold {style}"
 								>
-									{entry.qtype}
+									{recordTypeName(entry.qtype)}
 								</Badge>
 							</Table.Cell>
 

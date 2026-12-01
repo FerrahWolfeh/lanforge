@@ -1,9 +1,10 @@
 pub use lanforge_types::system::{Cap, ServerCapabilities, ServiceBanner};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use ts_rs::TS;
 
 /// Supported response encodings.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Encoding {
     /// JSON line-based (standard).
@@ -22,34 +23,34 @@ impl fmt::Display for Encoding {
 }
 
 /// Daemon capabilities payload.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct Capabilities {
     /// List of supported response encodings.
     pub encodings: Vec<Encoding>,
 }
 
 /// A simple success result containing a message.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct SimpleSuccess {
     /// Informational message about the operation.
     pub message: String,
 }
 
 /// Standard top-level wrapper for HTTP success responses containing data.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct HttpDataResponse<T> {
     pub data: T,
 }
 
 /// Standard top-level wrapper for HTTP paginated success responses containing data and metadata.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct HttpPaginatedResponse<T, M> {
     pub data: T,
     pub meta: M,
 }
 
 /// Metadata for DNS cache dump responses.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct CacheMeta {
     pub total: usize,
     pub limit: usize,
@@ -57,7 +58,7 @@ pub struct CacheMeta {
 }
 
 /// Metadata for DNS query log responses.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct LogMeta {
     pub total: usize,
     pub limit: usize,
@@ -65,7 +66,7 @@ pub struct LogMeta {
 }
 
 /// Standard top-level wrapper for HTTP error responses.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct HttpErrorResponse {
     pub error: String,
 }
@@ -115,7 +116,7 @@ impl HttpWrappedResponse for serde_json::Value {
 }
 
 /// Errors that can occur during RPC calls.
-#[derive(Debug, Serialize, Deserialize, thiserror::Error, Clone)]
+#[derive(Debug, Serialize, Deserialize, thiserror::Error, Clone, TS)]
 pub enum RpcCallError {
     #[error("Invalid MAC address: {0}")]
     InvalidMac(String),
@@ -144,7 +145,7 @@ use lanforge_types::events::{
 };
 
 /// Event categories used for filtering event streams.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     DeviceOnline,
@@ -243,9 +244,7 @@ impl EventKind {
             }
             Self::ConfigReloaded => matches!(
                 event,
-                LanforgeEvent::System(
-                    SystemEvent::ConfigChanged { .. } | SystemEvent::ConfigUpdate { .. }
-                )
+                LanforgeEvent::System(SystemEvent::ConfigChanged { .. })
             ),
         }
     }

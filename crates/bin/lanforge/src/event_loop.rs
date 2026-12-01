@@ -9,7 +9,6 @@ use lanforge_core::context::LanforgeContext;
 use lanforge_types::system::{ServiceId, ServiceState};
 
 use std::collections::HashSet;
-use std::fs;
 use std::hash::BuildHasher;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -268,15 +267,6 @@ where
                         match timed_event.event {
                             LanforgeEvent::System(SystemEvent::ServiceReady { id }) => {
                                 tracker.on_service_ready(id);
-                            }
-                            LanforgeEvent::System(SystemEvent::ConfigUpdate { password_hash }) => {
-                                let hash_path = cfg.get_password_hash_path();
-                                info!("ConfigUpdate: Saving new API password hash to {:?}...", hash_path);
-                                if let Err(e) = fs::write(&hash_path, password_hash) {
-                                    error!("Failed to save password hash: {e}");
-                                } else {
-                                    info!("Configuration updated and saved to {:?}", hash_path);
-                                }
                             }
                             LanforgeEvent::System(SystemEvent::Shutdown) => {
                                 debug!("EventLoop: shutdown received via bus");

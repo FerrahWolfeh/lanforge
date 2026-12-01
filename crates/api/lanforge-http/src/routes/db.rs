@@ -8,6 +8,9 @@ use axum::{
     routing::{delete, get, post},
 };
 
+use serde::Serialize;
+use ts_rs::TS;
+
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
@@ -19,16 +22,29 @@ pub fn router() -> Router<AppState> {
         .route("/", delete(handle_reset))
 }
 
+/// `GET /db/stats`: what the database worker has done since start.
+#[derive(Serialize, TS)]
+pub struct DbStats {
+    /// Unix seconds of the last flush; `0` before the first.
+    pub last_flush_ts: u64,
+    pub flush_count: u64,
+    pub devices_written: u64,
+    /// The last flush failed.
+    pub last_error: bool,
+    /// Log entries dropped because the worker's queue was full.
+    pub dropped_logs: u64,
+}
+
 async fn handle_stats(State(state): State<AppState>) -> impl IntoResponse {
     let metrics = state.ctx.db_metrics();
-    let metrics_json = serde_json::json!({
-        "last_flush_ts": metrics.last_flush_ts.load(Ordering::Relaxed),
-        "flush_count": metrics.flush_count.load(Ordering::Relaxed),
-        "devices_written": metrics.devices_written.load(Ordering::Relaxed),
-        "last_error": metrics.last_error.load(Ordering::Relaxed),
-        "dropped_logs": metrics.dropped_logs.load(Ordering::Relaxed),
-    });
-    (StatusCode::OK, Json(metrics_json)).into_response()
+    let body = DbStats {
+        last_flush_ts: metrics.last_flush_ts.load(Ordering::Relaxed),
+        flush_count: metrics.flush_count.load(Ordering::Relaxed),
+        devices_written: metrics.devices_written.load(Ordering::Relaxed),
+        last_error: metrics.last_error.load(Ordering::Relaxed),
+        dropped_logs: metrics.dropped_logs.load(Ordering::Relaxed),
+    };
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 async fn handle_prune(State(state): State<AppState>) -> impl IntoResponse {

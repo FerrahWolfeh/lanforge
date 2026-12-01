@@ -18,7 +18,7 @@
 	import LayersIcon from "@lucide/svelte/icons/layers";
 	import { toast } from "svelte-sonner";
 	import { dnsQuery, hostSet } from "$lib/api/client";
-	import type { DnsQueryLogEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsQueryLogEntry } from "$lib/api/types";
 	import { createSequence, copyToClipboard, formatFullDate, formatLatency, errorMessage } from "$lib/utils";
 
 	let {
@@ -59,7 +59,7 @@
 		testingQuery = true;
 		testQueryResult = null;
 		try {
-			const res = await dnsQuery(cleanDomain(entry.domain), entry.qtype);
+			const res = await dnsQuery(cleanDomain(entry.domain), recordTypeName(entry.qtype));
 			if (!testSeq.isCurrent(seq)) return;
 			testQueryResult = JSON.stringify(res, null, 2);
 			toast.success("Diagnostic query test executed");

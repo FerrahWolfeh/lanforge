@@ -16,16 +16,17 @@ use lanforge_types::system::{
     PppoeStatusResponse, RaStatusResponse, RuntimeTasks, ServiceId, TrafficStatusResponse,
 };
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// Interface information.
-#[derive(Debug, Serialize, Clone, Deserialize)]
+#[derive(Debug, Serialize, Clone, Deserialize, TS)]
 pub struct Interfaces {
     /// Lan interface name (e.g., "eth0").
     pub lan: String,
 }
 
 /// Full system status information.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct StatusResponse {
     /// Seconds since the daemon started.
     pub uptime_secs: u64,
@@ -53,14 +54,14 @@ pub struct StatusResponse {
 }
 
 /// Response containing all decoupled service banners.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct ServiceBannersResponse {
     pub banners: Vec<ServiceBanner>,
 }
 
 /// What stopping a service does to the running services that `Require` it (D-20): they keep
 /// running and apply their loss policy; none is stopped or restarted.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct ServiceStopImpactResponse {
     pub id: ServiceId,
     pub affected: Vec<StopImpactEntry>,
@@ -70,7 +71,7 @@ pub struct ServiceStopImpactResponse {
 }
 
 /// One running dependent of a service about to stop.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct StopImpactEntry {
     pub id: ServiceId,
     pub name: String,
@@ -78,7 +79,7 @@ pub struct StopImpactEntry {
 }
 
 /// What a dependent does while a service it requires is stopped (its `LossPolicy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum StopOutcome {
     /// Keeps running unchanged.
@@ -113,7 +114,7 @@ impl HttpWrappedResponse for ServiceStopImpactResponse {
 }
 
 /// Statistics and path information for the persistent database.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct DbStatus {
     /// Filesystem path to the database file.
     pub path: String,
@@ -124,7 +125,7 @@ pub struct DbStatus {
 }
 
 /// Statistics about daemon resource consumption.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct ResourcesStatus {
     /// Resident Set Size (RSS) in bytes.
     pub memory_rss_bytes: u64,
@@ -133,7 +134,7 @@ pub struct ResourcesStatus {
 }
 
 /// The daemon's memory, split by where it goes (`GET /memory`).
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct MemoryResponse {
     /// Resident set size.
     pub rss_bytes: u64,
@@ -165,7 +166,7 @@ impl HttpWrappedResponse for MemoryResponse {
 }
 
 /// glibc's heap accounting.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct HeapUsage {
     /// Bytes in allocated chunks.
     pub in_use_bytes: u64,
@@ -177,7 +178,7 @@ pub struct HeapUsage {
 }
 
 /// The runtime database (logs, analytics, runtime devices); on tmpfs its file is RAM.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct RuntimeDbUsage {
     pub path: String,
     /// Bytes the file occupies (on tmpfs, RAM).
@@ -191,7 +192,7 @@ pub struct RuntimeDbUsage {
 }
 
 /// Information about the host's current network configuration.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct NetworkStatus {
     /// Primary LAN interface being managed (e.g., "eth0").
     pub lan_iface: String,
@@ -208,7 +209,7 @@ pub struct NetworkStatus {
 }
 
 /// Device classification statistics.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default, TS)]
 pub struct DevicesStats {
     /// Combined total of all devices in database.
     pub total: usize,
@@ -233,7 +234,7 @@ use lanforge_types::network::DnsReverseResolver;
 use lanforge_types::network::dhcp::DhcpOptionsConfig;
 
 /// Unified system configuration export aggregating all persistent database tables.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct SystemConfigExport {
     pub hosts: Vec<HostConfigEntry>,
     pub dns_rewrites: Vec<RewriteRule>,
@@ -311,7 +312,7 @@ impl HttpWrappedResponse for SystemConfigExport {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportSection {
     Hosts,
@@ -358,7 +359,7 @@ impl ImportSection {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct ImportResult {
     pub section: ImportSection,
     pub success: bool,
@@ -366,7 +367,7 @@ pub struct ImportResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct SystemConfigImportResponse {
     pub results: Vec<ImportResult>,
     pub total_success: bool,
@@ -534,7 +535,7 @@ impl HttpWrappedResponse for TrafficTelemetryResponse {
 }
 
 /// A change of the daemon's log filter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetLogLevelRequest {
     /// The new filter; `None` drops the saved and any temporary filter (back to `RUST_LOG`).
     pub filter: Option<LogFilter>,

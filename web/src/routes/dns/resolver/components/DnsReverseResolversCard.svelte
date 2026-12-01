@@ -10,7 +10,7 @@
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import MoreHorizontalIcon from "@lucide/svelte/icons/more-horizontal";
 	import CopyIcon from "@lucide/svelte/icons/copy";
-	import type { ReverseResolverEntry } from "$lib/api/types";
+	import type { DnsReverseResolver } from "$lib/api/types";
 	import { formatSubnet, copyToClipboard } from "$lib/utils";
 
 	let {
@@ -21,14 +21,14 @@
 		canEdit = true,
 	}: {
 		loading?: boolean;
-		reverseResolvers?: ReverseResolverEntry[];
+		reverseResolvers?: DnsReverseResolver[];
 		onAddReverse?: () => void;
-		onRemoveReverse?: (item: ReverseResolverEntry) => void;
+		onRemoveReverse?: (item: DnsReverseResolver) => void;
 		/** False hides add and remove (the session lacks upstream_write). */
 		canEdit?: boolean;
 	} = $props();
 
-	function formatResolverUri(r: ReverseResolverEntry): string {
+	function formatResolverUri(r: DnsReverseResolver): string {
 		return r?.resolver ?? "—";
 	}
 </script>

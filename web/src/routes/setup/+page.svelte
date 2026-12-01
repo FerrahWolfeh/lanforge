@@ -322,6 +322,7 @@
 			? ADBLOCK_PRESET_OPTIONS
 				.filter((p) => selected_adblock_presets.includes(p.id))
 				.map((p) => ({
+					id: null,
 					name: p.title,
 					url: p.url,
 					kind: "blocklist" as const,

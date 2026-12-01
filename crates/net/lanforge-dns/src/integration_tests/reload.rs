@@ -97,8 +97,33 @@ async fn dns_reload_causes_full_cache_refresh_if_enabled() {
         "mixed-case query must hit the cache"
     );
 
+    // A record type the daemon has no name for (CAA) is cached too, and the cache stats still
+    // serialize to JSON: map keys must be strings there.
+    handle
+        .inject(
+            DnsPacketBuilder::query("example.com", DnsRecordType::Unknown(257))
+                .with_id(1236)
+                .build_bytes(),
+            client_addr,
+        )
+        .await;
+    timeout(Duration::from_secs(2), handle.recv_reply())
+        .await
+        .expect("reply in time")
+        .expect("Expected DNS reply");
+
     // Verify cache has entries
     let dns_handle = ctx.dns_handle().expect("DNS handle not found");
+    let DnsResponse::CacheStatsExt(stats) = dns_handle
+        .send_request(DnsRequest::CacheStatsExt)
+        .await
+        .unwrap()
+    else {
+        panic!("Expected CacheStatsExt response");
+    };
+    let json = serde_json::to_value(&stats).expect("cache stats serialize to JSON");
+    assert_eq!(json["entries_by_type"]["A"], 1);
+    assert_eq!(json["entries_by_type"]["TYPE257"], 1);
     let cache_dump_res = dns_handle
         .send_request(DnsRequest::CacheDump {
             limit: None,

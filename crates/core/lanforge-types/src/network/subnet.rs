@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
+use ts_rs::TS;
 
 /// A binary representation of an IP network subnet (CIDR block).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct IpSubnet {
     pub addr: IpAddr,
     pub prefix_len: u8,
@@ -76,7 +77,7 @@ impl fmt::Display for IpSubnet {
 }
 
 /// Dynamic PTR resolver routing rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DnsReverseResolver {
     pub subnet: IpSubnet,
     pub resolver: UpstreamTarget,

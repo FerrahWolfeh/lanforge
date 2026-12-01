@@ -26,8 +26,8 @@ import { formatSubnet, errorMessage } from "$lib/utils";
 	} from "$lib/api/client";
 	import type {
 		DnsStatsResponse,
-		DnsUpstreamEntry,
-		ReverseResolverEntry,
+		UpstreamHealthSnapshot,
+		DnsReverseResolver,
 		DnsAnalyticsResponse,
 	} from "$lib/api/types";
 
@@ -49,8 +49,8 @@ import { formatSubnet, errorMessage } from "$lib/utils";
 
 	let statsData = $state<DnsStatsResponse | null>(null);
 	let analyticsData = $state<DnsAnalyticsResponse | null>(null);
-	let upstreams = $state<DnsUpstreamEntry[]>([]);
-	let reverseResolvers = $state<ReverseResolverEntry[]>([]);
+	let upstreams = $state<UpstreamHealthSnapshot[]>([]);
+	let reverseResolvers = $state<DnsReverseResolver[]>([]);
 	let loading = $state(true);
 
 	// Modals State
@@ -151,15 +151,8 @@ import { formatSubnet, errorMessage } from "$lib/utils";
 		}
 	}
 
-	function getUpstreamAddrStr(u: DnsUpstreamEntry): string {
-		if (typeof u.addr === "string") return u.addr;
-		if (typeof u.target === "string") return u.target;
-		if (typeof u.url === "string") return u.url;
-		return String(u.target ?? u.addr ?? u.url ?? "");
-	}
-
-	async function handleRemoveUpstream(item: DnsUpstreamEntry) {
-		const addrStr = getUpstreamAddrStr(item);
+	async function handleRemoveUpstream(item: UpstreamHealthSnapshot) {
+		const addrStr = item.target;
 		const protoStr = item.protocol || "UDP";
 		try {
 			await dnsUpstreamRemove({
@@ -197,7 +190,7 @@ import { formatSubnet, errorMessage } from "$lib/utils";
 		}
 	}
 
-	async function handleRemoveReverse(item: ReverseResolverEntry) {
+	async function handleRemoveReverse(item: DnsReverseResolver) {
 		const subnetStr = formatSubnet(item.subnet);
 		try {
 			await dnsReverseResolverRemove(subnetStr);

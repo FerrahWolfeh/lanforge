@@ -1,8 +1,9 @@
 use crate::identifiers::MacAddr;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
+use ts_rs::TS;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct PppoeSessionUp {
     pub interface: String,
     pub ac_mac: Option<MacAddr>,
@@ -15,7 +16,7 @@ pub struct PppoeSessionUp {
     pub ipv6_link_local: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub enum PppoeEvent {
     SessionUp(Box<PppoeSessionUp>),
     SessionDown {

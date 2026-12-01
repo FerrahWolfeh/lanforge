@@ -24,8 +24,8 @@
 	import { ipv4Schema } from "$lib/utils/validation";
 	import type {
 		DhcpPoolsResponse,
-		Dhcpv4PoolConfig,
-		Dhcpv6PoolConfig,
+		Dhcpv4Pool,
+		Dhcpv6Pool,
 	} from "$lib/api/types";
 	import PoolV4Table from "./components/PoolV4Table.svelte";
 	import PoolV6Table from "./components/PoolV6Table.svelte";
@@ -42,8 +42,8 @@
 	let poolStats = $state<DhcpPoolsResponse>({ v4_pools: [], v6_pools: [] });
 	/** The configured scopes; edited through the dialogs, applied with the save bar. */
 	interface PoolsForm {
-		v4_pools: Dhcpv4PoolConfig[];
-		v6_pools: Dhcpv6PoolConfig[];
+		v4_pools: Dhcpv4Pool[];
+		v6_pools: Dhcpv6Pool[];
 	}
 	const d = new Draft<PoolsForm>("the DHCP scopes", { v4_pools: [], v6_pools: [] });
 	const v4Pools = $derived(d.form.v4_pools);
@@ -201,8 +201,8 @@
 			return;
 		}
 		// Fields the dialog does not show (domain, search domains, NTP) are kept as they were.
-		const pool: Dhcpv4PoolConfig = {
-			...(editingV4Index !== null ? v4Pools[editingV4Index] : {}),
+		const pool: Dhcpv4Pool = {
+			...(editingV4Index !== null ? v4Pools[editingV4Index] : { domain_name: null, search_domains: [], ntp_servers: [] }),
 			name: v4Name.trim() || null,
 			range_start: v4Start.trim(),
 			range_end: v4End.trim(),
@@ -254,7 +254,7 @@
 			toast.error("Either start/end suffix or static address/prefix is required");
 			return;
 		}
-		const pool: Dhcpv6PoolConfig = {
+		const pool: Dhcpv6Pool = {
 			...(editingV6Index !== null ? v6Pools[editingV6Index] : {}),
 			name: v6Name.trim() || null,
 			range_start: v6Start.trim() || null,

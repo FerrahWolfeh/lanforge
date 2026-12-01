@@ -12,9 +12,10 @@ use lanforge_types::{
     network::{dhcp::empty_string_as_none, dns::adblock::RewriteRule, firewall::PortForwardRule},
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use ts_rs::TS;
 
 /// A response containing a list of devices and metadata.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DevicesResponse {
     /// The list of device entries.
     pub devices: Vec<DeviceEntry>,
@@ -23,7 +24,7 @@ pub struct DevicesResponse {
 }
 
 /// Query parameters for listing devices with pagination and filtering.
-#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, TS)]
 pub struct DeviceListQuery {
     pub filter: Option<String>,
     pub vendor: Option<String>,
@@ -34,7 +35,7 @@ pub struct DeviceListQuery {
 }
 
 /// A response containing a list of manually configured hosts.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct HostsResponse {
     /// The list of host configurations.
     pub hosts: Vec<HostConfigEntry>,
@@ -56,7 +57,7 @@ where
 }
 
 /// A single entry in the host configuration list.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct HostConfigEntry {
     /// MAC address identifying the device.
     pub mac: MacAddr,
@@ -84,7 +85,7 @@ pub struct HostConfigEntry {
 }
 
 /// A single device discovered on the network.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct DeviceEntry {
     /// Device MAC address.
     pub mac: MacAddr,
@@ -133,7 +134,7 @@ pub struct DeviceEntry {
 }
 
 /// A single IPv6 address entry with its type category.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct Ipv6Entry {
     /// Full IPv6 address.
     pub addr: Ipv6Addr,
@@ -142,7 +143,7 @@ pub struct Ipv6Entry {
 }
 
 /// Details about a DHCP lease.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct LeaseInfo {
     /// Assigned IP address.
     pub ip: IpAddr,
@@ -153,7 +154,7 @@ pub struct LeaseInfo {
 }
 
 /// Statistical metadata for a devices list response.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DevicesMeta {
     /// Total number of devices in the database.
     pub total: usize,
@@ -162,7 +163,7 @@ pub struct DevicesMeta {
 }
 
 /// Detailed aggregated information for a single device.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct WhoisResponse {
     /// Current device state.
     pub entry: DeviceEntry,
@@ -170,7 +171,7 @@ pub struct WhoisResponse {
 
 /// A device's DNS activity over the last day, all its addresses (linked ones included)
 /// together.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DeviceDnsResponse {
     /// Start of the window, Unix seconds.
     pub since: u64,
@@ -192,7 +193,7 @@ pub struct DeviceDnsResponse {
 
 /// What the daemon itself resolves to one device: where forwards land, which forwards and
 /// rewrites reach it, and the names bound to it.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DeviceRulesResponse {
     /// Where port forwards to the device go now (its IPv4 reservation or lease).
     pub forward_v4: Option<Ipv4Addr>,
@@ -209,7 +210,7 @@ pub struct DeviceRulesResponse {
 }
 
 /// A port forward that reaches a device.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct DevicePortForward {
     /// Position in the configured `port_forwards` list.
     pub index: usize,
@@ -219,7 +220,7 @@ pub struct DevicePortForward {
 }
 
 /// A hostname refused because another device holds it.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct RefusedName {
     pub name: String,
     /// The device the name is bound to.
@@ -227,7 +228,7 @@ pub struct RefusedName {
 }
 
 /// Queries of one time bucket of a DNS activity view (`DeviceDnsResponse`, `DnsDomainResponse`).
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, TS)]
 pub struct DeviceDnsBucket {
     /// Bucket start, Unix seconds.
     pub timestamp: u64,
@@ -247,7 +248,7 @@ impl From<(u64, u64, u64)> for DeviceDnsBucket {
 }
 
 /// A single entry in the transient hosts list.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct TransientHostEntry {
     /// Resolved IP address of the transient host.
     pub ip: IpAddr,
@@ -274,7 +275,7 @@ impl Default for TransientHostEntry {
 }
 
 /// A response containing the list of transient hosts.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
 pub struct TransientHostsResponse {
     /// The list of transient hosts.
     pub hosts: Vec<TransientHostEntry>,
@@ -359,7 +360,7 @@ impl HttpWrappedResponse for TransientHostsResponse {
 }
 
 /// A representation of multiple network interfaces correlated/grouped into one physical device.
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, TS)]
 pub struct GroupedDevice {
     pub hostname: String,
     pub duid: Option<Duid>,

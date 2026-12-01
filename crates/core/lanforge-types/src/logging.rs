@@ -3,11 +3,12 @@
 
 use std::fmt;
 use std::str::FromStr;
+use ts_rs::TS;
 
 use serde::{Deserialize, Serialize};
 
 /// A log verbosity, from the quietest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Error,
@@ -73,7 +74,8 @@ pub struct LogTarget {
 /// `info,lanforge_dns=debug` is lanforge at `info` and its DNS at `debug`. A list without a
 /// bare level keeps `info` for the rest. Levels and `-all` are case-insensitive, targets are
 /// lowercase module paths, and each target appears once.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(type = "string")]
 #[serde(into = "String", try_from = "String")]
 pub struct LogFilter {
     /// Level of lanforge's own modules.
@@ -216,7 +218,7 @@ impl TryFrom<String> for LogFilter {
 }
 
 /// Where the filter in force comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LogSource {
     /// Neither saved nor in `RUST_LOG`: `info`.
@@ -230,7 +232,7 @@ pub enum LogSource {
 }
 
 /// The daemon's log filter and how it got there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct LogLevelStatus {
     /// The filter in force.
     pub active: LogFilter,

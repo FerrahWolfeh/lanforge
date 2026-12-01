@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
+use ts_rs::TS;
 
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +59,7 @@ pub struct RulesLine<'a> {
 }
 
 /// What a bulk import did: the file is written once with every accepted line.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct RulesImport {
     /// Rules appended, or re-enabled where they were commented out.
     pub added: usize,
@@ -76,7 +77,7 @@ pub struct RulesImport {
 }
 
 /// A pasted line that is not a rule the DNS can apply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct RejectedRuleLine {
     /// 1-based line of the pasted text.
     pub line: usize,
