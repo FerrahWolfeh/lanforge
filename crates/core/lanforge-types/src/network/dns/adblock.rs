@@ -663,7 +663,8 @@ impl FromStr for AdblockRuleAction {
 /// A custom adblock rule (allowlist or manual blocklist).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
 pub struct AdblockRuleEntry {
-    #[serde(default)]
+    /// 63-bit content hash of the rule line: a string in JSON.
+    #[serde(default, with = "crate::utils::serde::opt_id_as_string")]
     pub id: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,

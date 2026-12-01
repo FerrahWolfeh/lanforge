@@ -1219,7 +1219,8 @@ export interface DnsAdblockUrlEntry {
 }
 
 export interface AllowlistEntry {
-	id: number;
+	/** 63-bit content hash, sent as a string. */
+	id: string;
 	domain: string;
 }
 
@@ -1574,8 +1575,8 @@ export interface AdblockDbConfig {
 }
 
 export interface AdblockRuleEntry {
-	/** 63-bit content hash, rounded by JSON.parse: address a rule by its text (`domain`). */
-	id?: number;
+	/** 63-bit content hash, sent as a string; rules are addressed by their text (`domain`). */
+	id?: string | null;
 	domain: string;
 	action: 'block' | 'allow';
 	enabled: boolean;

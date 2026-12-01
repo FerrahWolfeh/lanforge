@@ -204,6 +204,8 @@ pub struct DnsRewritesResponse {
 /// A single entry in the DNS allowlist.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AllowlistEntry {
+    /// 63-bit content hash of the rule line: a string in JSON.
+    #[serde(with = "lanforge_types::utils::serde::id_as_string")]
     pub id: i64,
     pub domain: String,
 }
