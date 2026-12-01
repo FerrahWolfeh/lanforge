@@ -4,6 +4,8 @@
 	import { toast } from "svelte-sonner";
 	import {
 		listDevices,
+		whois,
+		ApiError,
 		purge,
 		wol,
 		scan,
@@ -129,8 +131,51 @@
 		}
 	}
 
+	// MACs named by device events since the last refresh; `null` when an event named none.
+	let pending: Set<string> | null = new Set();
+	// Past this many changed devices one list request is cheaper than one request each.
+	const PATCH_LIMIT = 16;
+
+	/** Refetches only the devices events named; a device the daemon no longer knows is dropped. */
+	async function refreshPending() {
+		const macs = pending;
+		pending = new Set();
+		if (macs === null || macs.size > PATCH_LIMIT) {
+			await loadDevices(false);
+			return;
+		}
+		const fetched = await Promise.all(
+			[...macs].map(async (mac) => {
+				try {
+					return { mac, entry: (await whois(mac)).entry, failed: false };
+				} catch (err) {
+					const gone = err instanceof ApiError && err.status === 404;
+					return { mac, entry: null, failed: !gone };
+				}
+			})
+		);
+		if (fetched.some((f) => f.failed)) {
+			await loadDevices(false);
+			return;
+		}
+		const next = [...devices];
+		for (const { mac, entry } of fetched) {
+			const i = next.findIndex((d) => d.mac.toLowerCase() === mac);
+			if (!entry) {
+				if (i >= 0) next.splice(i, 1);
+			} else if (i >= 0) {
+				next[i] = entry;
+			} else {
+				next.push(entry);
+			}
+		}
+		devices = next;
+		// The list is never paginated here, so its counts follow from the rows.
+		meta = { total: next.length, online: next.filter((d) => d.online).length };
+	}
+
 	const debouncedLoad = createDebounce(() => {
-		loadDevices(false);
+		refreshPending();
 	}, 300);
 
 	onMount(() => {
@@ -143,22 +188,16 @@
 			eventSource = openEventStream(url, {
 				onmessage: (e) => {
 				try {
+					// The stream carries device events only (`filter: device`); those about one
+					// device name it in `device_info`.
 					const data = JSON.parse(e.data);
-					const kindStr = typeof data?.kind === "string" ? data.kind : "";
-					const eventObj = data?.event;
-					const isDeviceUpdate =
-						kindStr.includes("Device") ||
-						kindStr.includes("Scan") ||
-						kindStr.includes("Neighbor") ||
-						kindStr.includes("Dhcp") ||
-						Boolean(
-							eventObj?.Device ||
-								eventObj?.Network ||
-								String(eventObj?.System?.ConfigChanged?.sections ?? '').includes('DHCP')
-						);
-					if (isDeviceUpdate) {
-						debouncedLoad();
+					const mac = data?.device_info?.mac;
+					if (typeof mac === "string") {
+						pending?.add(mac.toLowerCase());
+					} else {
+						pending = null;
 					}
+					debouncedLoad();
 				} catch {
 					// silent parse error
 				}
