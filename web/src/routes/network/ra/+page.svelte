@@ -15,7 +15,7 @@ import { errorMessage } from "$lib/utils";
 		RaServerConfig,
 		RaStatusResponse,
 		RouterPriority,
-		RaPrefix,
+		RAPrefix,
 		RdnssConfig,
 		DnsslConfig,
 		NetworkInterfaceInfo,
@@ -62,7 +62,7 @@ import { errorMessage } from "$lib/utils";
 		reachableTime: number;
 		retransTimer: number;
 		mtu: number | null;
-		prefixes: RaPrefix[];
+		prefixes: RAPrefix[];
 		rdnss: string[];
 		dnssl: string[];
 	}

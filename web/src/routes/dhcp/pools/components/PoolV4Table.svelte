@@ -7,7 +7,7 @@
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import ServerIcon from "@lucide/svelte/icons/server";
 	import HardDriveDownloadIcon from "@lucide/svelte/icons/hard-drive-download";
-	import type { Dhcpv4PoolConfig, DhcpPoolsResponse, DhcpPoolEntry } from "$lib/api/types";
+	import type { Dhcpv4Pool, DhcpPoolsResponse, DhcpPoolEntry } from "$lib/api/types";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 	import { formatUptime } from "$lib/utils/format";
 
@@ -22,7 +22,7 @@
 		onEdit = (_idx: number) => {},
 		onDelete = (_idx: number) => {},
 	}: {
-		v4Pools?: Dhcpv4PoolConfig[];
+		v4Pools?: Dhcpv4Pool[];
 		poolStats?: DhcpPoolsResponse;
 		loading?: boolean;
 		globalV4Router?: string;
@@ -52,7 +52,7 @@
 		};
 	}
 
-	function findV4LiveStats(pool: Dhcpv4PoolConfig): DhcpPoolEntry | undefined {
+	function findV4LiveStats(pool: Dhcpv4Pool): DhcpPoolEntry | undefined {
 		return poolStats.v4_pools.find(
 			(p) => p.range_start === pool.range_start && p.range_end === pool.range_end,
 		);

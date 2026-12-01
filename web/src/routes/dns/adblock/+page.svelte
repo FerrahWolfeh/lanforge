@@ -19,7 +19,7 @@ import { errorMessage } from "$lib/utils";
 	import type {
 		DnsStatsResponse,
 		DnsAnalyticsResponse,
-		DnsAdblockUrlEntry,
+		AdblockUrlEntry,
 		AdblockCheckResponse,
 	} from "$lib/api/types";
 
@@ -33,7 +33,7 @@ import { errorMessage } from "$lib/utils";
 	const status = $derived(shared.value);
 	let stats = $state<DnsStatsResponse | null>(null);
 	let analytics = $state<DnsAnalyticsResponse | null>(null);
-	let sources = $state<DnsAdblockUrlEntry[]>([]);
+	let sources = $state<AdblockUrlEntry[]>([]);
 
 	let checkDomainInput = $state("");
 	/** Optional client address: the check then applies its groups and bypass. */

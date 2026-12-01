@@ -9,7 +9,7 @@
 	import StatCardGrid from "$lib/components/StatCardGrid.svelte";
 	import StatCard from "$lib/components/StatCard.svelte";
 	import StatCardFooterItem from "$lib/components/StatCardFooterItem.svelte";
-	import type { PppoeStatusResponse, PppoeAuthMethod, PppoeConfig } from "$lib/api/types";
+	import type { PppoeStatusResponse, AuthMethod, PppoeConfig } from "$lib/api/types";
 
 	let {
 		status = null,
@@ -21,7 +21,7 @@
 		status?: PppoeStatusResponse | null;
 		config?: PppoeConfig | null;
 		formWanIface?: string;
-		formAuth?: PppoeAuthMethod;
+		formAuth?: AuthMethod;
 		formServiceName?: string;
 	} = $props();
 

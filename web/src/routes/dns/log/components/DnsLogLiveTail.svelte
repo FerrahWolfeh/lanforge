@@ -23,7 +23,10 @@
 	import LaptopIcon from "@lucide/svelte/icons/laptop";
 	import MoreHorizontalIcon from "@lucide/svelte/icons/more-horizontal";
 	import SnowflakeIcon from "@lucide/svelte/icons/snowflake";
-	import type { DnsQueryLogEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsQueryLogEntry } from "$lib/api/types";
+
+	/** A live entry: `_seq` keys the list (set by the parent page). */
+	type LiveEntry = DnsQueryLogEntry & { _seq: number };
 
 	// Block, allow and rewrites need dns_write.
 	const canDnsWrite = $derived(auth.can("dns_write"));
@@ -39,7 +42,7 @@
 		onAddRewrite = (domain: string, target: string) => {},
 		onBufferLimitChange = (limit: number) => {},
 	}: {
-		entries: DnsQueryLogEntry[];
+		entries: LiveEntry[];
 		isPaused: boolean;
 		isConnected: boolean;
 		bufferLimit: number;
@@ -53,7 +56,7 @@
 	let filterText = $state("");
 	let isHovered = $state(false);
 	let freezeOnHover = $state(true);
-	let frozenEntries = $state<DnsQueryLogEntry[] | null>(null);
+	let frozenEntries = $state<LiveEntry[] | null>(null);
 	let copiedItem = $state<string | null>(null);
 
 	async function copyItem(text: string, label: string) {
@@ -240,7 +243,7 @@
 					{#each displayEntries as entry (entry._seq)}
 						{@const domainClean = cleanDomain(entry.domain)}
 						{@const answerClean = cleanAnswer(entry.answer)}
-						{@const style = recordTypeClass(entry.qtype)}
+						{@const style = recordTypeClass(recordTypeName(entry.qtype))}
 						{@const badgeInfo = getResultBadge(entry.result, entry.cached, entry.filter)}
 						{@const isCoalesced = entry.result === "coalesced"}
 						<Table.Row
@@ -314,7 +317,7 @@
 							<!-- Type -->
 							<Table.Cell>
 								<Badge variant="outline" class="px-2 py-0.5 text-xs font-mono border font-semibold {style}">
-									{entry.qtype}
+									{recordTypeName(entry.qtype)}
 								</Badge>
 							</Table.Cell>
 

@@ -21,6 +21,7 @@
 	import {
 		type RewriteRule,
 		type DnsRecordType,
+		recordTypeName,
 		formatRewriteAnswer,
 	} from "$lib/api/types";
 
@@ -54,7 +55,7 @@
 
 	let copiedItem = $state<string | null>(null);
 
-	const RECORD_TYPES: DnsRecordType[] = ["A", "AAAA", "CNAME", "DEVICE"];
+	const RECORD_TYPES: Extract<DnsRecordType, string>[] = ["A", "AAAA", "CNAME", "DEVICE"];
 
 	function cleanDomain(raw: string): string {
 		if (!raw) return "";
@@ -72,7 +73,7 @@
 	async function handleTestResolution(rule: RewriteRule) {
 		const dom = cleanDomain(rule.domain);
 		try {
-			const res = await dnsQuery(dom, rule.rtype);
+			const res = await dnsQuery(dom, recordTypeName(rule.rtype));
 			toast.success(`Resolution test for ${dom}: ${JSON.stringify(res)}`);
 		} catch (err) {
 			toast.error(errorMessage(err, `Failed resolution test for ${dom}`));
@@ -161,7 +162,7 @@
 	{#each paginatedRules as rule, i (`${rule.id}-${rule.domain}-${rule.rtype}-${i}`)}
 						{@const domainClean = cleanDomain(rule.domain)}
 						{@const ans = formatRewriteAnswer(rule.answer)}
-						{@const style = rule.rtype === "DEVICE" ? RECORD_TYPE_CLASS : recordTypeClass(rule.rtype)}
+						{@const style = rule.rtype === "DEVICE" ? RECORD_TYPE_CLASS : recordTypeClass(recordTypeName(rule.rtype))}
 						{@const isDevice = ans.startsWith("dev:") || rule.rtype === "DEVICE"}
 
 						<Table.Row
@@ -209,9 +210,9 @@
 									class="px-2 py-0.5 text-xs font-mono border font-semibold {style}"
 									title={rule.rtype === "DEVICE"
 										? "Dynamic Dual-Stack A / AAAA Device Binding"
-										: rule.rtype}
+										: recordTypeName(rule.rtype)}
 								>
-									{rule.rtype}
+									{recordTypeName(rule.rtype)}
 								</Badge>
 							</Table.Cell>
 

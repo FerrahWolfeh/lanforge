@@ -20,7 +20,7 @@
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 
 	import { dnsUpstreamSetDefault } from "$lib/api/client";
-	import type { DnsUpstreamEntry } from "$lib/api/types";
+	import type { UpstreamHealthSnapshot } from "$lib/api/types";
 
 	let {
 		loading = true,
@@ -32,9 +32,9 @@
 		canEdit = true,
 	}: {
 		loading?: boolean;
-		upstreams?: DnsUpstreamEntry[];
+		upstreams?: UpstreamHealthSnapshot[];
 		onAddUpstream?: () => void;
-		onRemoveUpstream?: (item: DnsUpstreamEntry) => void;
+		onRemoveUpstream?: (item: UpstreamHealthSnapshot) => void;
 		onOpenDigModal?: () => void;
 		onReloadAll?: () => Promise<void>;
 		/** False hides presets, add and remove (the session lacks upstream_write). */
@@ -74,28 +74,21 @@
 		},
 	];
 
-	function getUpstreamAddr(u: DnsUpstreamEntry): string {
-		if (u.host_name && typeof u.target === "string") return `${u.host_name} (${u.target})`;
-		if (typeof u.addr === "string") return u.addr;
-		if (typeof u.target === "string") return u.target;
-		if (typeof u.url === "string") return u.url;
-		return String(u.target ?? u.addr ?? u.url ?? "");
+	function getUpstreamAddr(u: UpstreamHealthSnapshot): string {
+		if (u.host_name) return `${u.host_name} (${u.target})`;
+		return u.target;
 	}
 
-	function getUpstreamProtocol(u: DnsUpstreamEntry): string {
-		if (u.protocol) return u.protocol.toUpperCase();
-		if (u.url?.startsWith("https://")) return "DOH";
-		if (u.url?.startsWith("tls://")) return "DOT";
-		return "UDP";
+	function getUpstreamProtocol(u: UpstreamHealthSnapshot): string {
+		return u.protocol.toUpperCase();
 	}
 
-	function getUpstreamLatency(u: DnsUpstreamEntry): string {
+	function getUpstreamLatency(u: UpstreamHealthSnapshot): string {
 		// 0 = no sample yet (DNS not serving, or the upstream never answered).
 		if (u.rtt_ewma_us) {
 			const ms = (u.rtt_ewma_us / 1000).toFixed(1);
 			return `${ms} ms`;
 		}
-		if (u.latency_ms !== undefined) return `${u.latency_ms} ms`;
 		return "-";
 	}
 

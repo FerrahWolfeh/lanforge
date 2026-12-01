@@ -57,7 +57,7 @@
 			const q = searchQuery.toLowerCase().trim();
 			const macMatch = h.mac?.toLowerCase().includes(q);
 			const hostMatch = h.hostname?.toLowerCase().includes(q);
-			const v4Match = (h.v4_fixed || h.v4 || "").toLowerCase().includes(q);
+			const v4Match = (h.v4_fixed || "").toLowerCase().includes(q);
 			const v6Match = (h.v6_suffix || "").toLowerCase().includes(q);
 			return macMatch || hostMatch || v4Match || v6Match;
 		})
@@ -94,8 +94,8 @@
 				<CopyIcon class="size-3.5 text-muted-foreground" />
 				Copy MAC Address
 			</DropdownMenu.Item>
-			{#if host.v4_fixed || host.v4}
-				<DropdownMenu.Item onclick={() => copyToClipboard(host.v4_fixed || host.v4 || "", "Fixed IPv4")} class="gap-2">
+			{#if host.v4_fixed}
+				<DropdownMenu.Item onclick={() => copyToClipboard(host.v4_fixed || "", "Fixed IPv4")} class="gap-2">
 					<CopyIcon class="size-3.5 text-muted-foreground" />
 					Copy Fixed IPv4
 				</DropdownMenu.Item>
@@ -203,8 +203,8 @@
 							{host.origin || "Config"}
 						</Badge>
 					</span>
-					{#if host.v4_fixed || host.v4}
-						<span class="truncate font-mono text-xs text-foreground">{host.v4_fixed || host.v4}</span>
+					{#if host.v4_fixed}
+						<span class="truncate font-mono text-xs text-foreground">{host.v4_fixed}</span>
 					{/if}
 					{#if host.v6_suffix}
 						<span class="truncate font-mono text-xs text-muted-foreground">{host.v6_suffix}</span>
@@ -259,12 +259,12 @@
 
 			<!-- Fixed IPv4 -->
 			<Table.Cell>
-				{#if host.v4_fixed || host.v4}
+				{#if host.v4_fixed}
 					<div class="flex items-center gap-1.5">
-						<span class="text-foreground font-medium">{host.v4_fixed || host.v4}</span>
+						<span class="text-foreground font-medium">{host.v4_fixed}</span>
 						<button
 							class="text-muted-foreground hover:text-foreground transition-colors p-0.5 cursor-pointer"
-							onclick={() => copyToClipboard(host.v4_fixed || host.v4 || "", "IPv4")}
+							onclick={() => copyToClipboard(host.v4_fixed || "", "IPv4")}
 							title="Copy IPv4"
 						>
 							<CopyIcon class="size-3" />

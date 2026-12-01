@@ -7,13 +7,13 @@
 
 import type {
 	AdblockRuleEntry,
-	ServiceStopImpact,
+	ServiceStopImpactResponse,
 	LogLevelStatus,
 	SetLogLevelRequest,
-	AdblockRulesImport,
-	AuthStatusResponse,
-	AuthToken,
-	GeneratedToken,
+	RulesImport,
+	AuthStatusData,
+	AuthTokenEntry,
+	AuthTokenResponse,
 	SessionUser,
 	BlockingMode,
 	DeviceDnsResponse,
@@ -22,31 +22,31 @@ import type {
 	DeviceEntry,
 	DevicesMeta,
 	DevicesResponse,
-	DhcpLease,
+	LeaseEntry,
 	DhcpOptionsConfig,
 	DhcpOptionsResponse,
 	DhcpPoolsConfigResponse,
 	DhcpPoolsResponse,
 	DhcpReconcileResponse,
-	Dhcpv4PoolConfig,
-	Dhcpv6PoolConfig,
+	Dhcpv4Pool,
+	Dhcpv6Pool,
 	AdblockCheckResponse,
 	DnsAdblockGroupsResponse,
 	DnsAdblockSourcesResponse,
 	DnsAdblockStatusResponse,
-	DnsAdblockUrlEntry,
+	AdblockUrlEntry,
 	DnsAnalyticsResponse,
 	DnsCacheEntry,
-	DnsCacheStatsResponse,
+	DnsCacheStatsExtResponse,
 	DnsQueryLogEntry,
 	DnsStatsResponse,
-	DnsUpstreamEntry,
+	UpstreamHealthSnapshot,
 	HostConfigEntry,
 	LeaseTarget,
 	LoginRequest,
-	LoginResponse,
+	LoginResponseData,
 	MemoryResponse,
-	ReverseResolverEntry,
+	DnsReverseResolver,
 	RewriteRule,
 	DnsRecordType,
 	SetupPayload,
@@ -60,7 +60,7 @@ import type {
 	PppoeStatusResponse,
 	RaServerConfig,
 	RaStatusResponse,
-	DbMetrics,
+	DbStats,
 	GenerateTokenRequest,
 	FirewallConfig,
 	FirewallStatus,
@@ -70,6 +70,7 @@ import type {
 	TrafficConfig,
 	TrafficStatusResponse,
 	TrafficTelemetryResponse,
+	HttpEvent,
 	SseEvent,
 	TimeOfDay
 } from './types';
@@ -370,8 +371,8 @@ const del = <T>(path: string, body?: unknown, extraHeaders?: Record<string, stri
 // Auth
 // ---------------------------------------------------------------------------
 
-export const authStatus = () => get<AuthStatusResponse>('/auth/status');
-export const login = (req: LoginRequest) => post<LoginResponse>('/auth/login', req);
+export const authStatus = () => get<AuthStatusData>('/auth/status');
+export const login = (req: LoginRequest) => post<LoginResponseData>('/auth/login', req);
 export const logout = () => post<void>('/auth/logout');
 export const me = () => get<SessionUser>('/auth/me');
 /** Changing the password ends every session of the user; keep this one on the new token. */
@@ -382,16 +383,16 @@ export const changePassword = async (current_password: string, new_password: str
 	});
 	if (res?.token) setClientToken(res.token);
 };
-export const listTokens = async (): Promise<AuthToken[]> =>
-	(await get<{ tokens: AuthToken[] }>('/auth/tokens')).tokens;
+export const listTokens = async (): Promise<AuthTokenEntry[]> =>
+	(await get<{ tokens: AuthTokenEntry[] }>('/auth/tokens')).tokens;
 
-export const generateToken = (req: GenerateTokenRequest) => post<GeneratedToken>('/auth/tokens', req);
+export const generateToken = (req: GenerateTokenRequest) => post<AuthTokenResponse>('/auth/tokens', req);
 
 export const deleteToken = (idOrName: string | number) =>
 	del<void>(`/auth/tokens/${encodeURIComponent(String(idOrName))}`);
 
 export const renewToken = (idOrName: string | number) =>
-	post<GeneratedToken>(`/auth/tokens/${encodeURIComponent(String(idOrName))}/renew`, {});
+	post<AuthTokenResponse>(`/auth/tokens/${encodeURIComponent(String(idOrName))}/renew`, {});
 
 export const validateToken = (token: string) =>
 	post<{ valid: boolean }>('/auth/validate', { token });
@@ -511,8 +512,8 @@ function formatDnsAddr(addr: string): string {
 	return trimmed;
 }
 
-export const dnsUpstreams = async (): Promise<DnsUpstreamEntry[]> =>
-	(await get<{ upstreams: DnsUpstreamEntry[] }>('/dns/upstreams')).upstreams;
+export const dnsUpstreams = async (): Promise<UpstreamHealthSnapshot[]> =>
+	(await get<{ upstreams: UpstreamHealthSnapshot[] }>('/dns/upstreams')).upstreams;
 export const dnsUpstreamAdd = (entry: { addr: string; protocol: string; domain?: string }) => {
 	const formattedAddr = formatDnsAddr(entry.addr);
 	const proto = (entry.protocol || 'udp').toLowerCase();
@@ -551,8 +552,8 @@ export const dnsUpstreamTest = (entry: { addr: string; protocol?: string; domain
 	);
 };
 
-export const dnsReverseResolverList = async (): Promise<ReverseResolverEntry[]> =>
-	(await get<{ resolvers: ReverseResolverEntry[] }>('/dns/reverse-resolvers')).resolvers;
+export const dnsReverseResolverList = async (): Promise<DnsReverseResolver[]> =>
+	(await get<{ resolvers: DnsReverseResolver[] }>('/dns/reverse-resolvers')).resolvers;
 export const dnsReverseResolverAdd = (subnet: string, resolver_uri: string) => {
 	const s = subnet.trim();
 	const r = resolver_uri.trim();
@@ -577,7 +578,7 @@ export const dnsCacheDump = async (params?: {
 }): Promise<{ entries: DnsCacheEntry[]; total: number }> =>
 	paginated(await getRaw<Paginated<DnsCacheEntry>>('/dns/cache', params));
 export const dnsCacheFlush = () => del<void>('/dns/cache');
-export const dnsCacheStatsExt = () => get<DnsCacheStatsResponse>('/dns/cache/stats');
+export const dnsCacheStatsExt = () => get<DnsCacheStatsExtResponse>('/dns/cache/stats');
 
 // ---------------------------------------------------------------------------
 // DNS — adblock
@@ -589,8 +590,8 @@ export const dnsAdblockSet = (enabled: boolean, duration_secs?: number) =>
 export const dnsAdblockReload = () => post<void>('/dns/adblock/reload');
 export const dnsBlock = (domain: string) => dnsAdblockRuleAdd(domain, 'block');
 export const dnsAllow = (domain: string) => dnsAdblockRuleAdd(domain, 'allow');
-export const dnsAdblockUrls = async (): Promise<DnsAdblockUrlEntry[]> =>
-	(await get<{ urls: DnsAdblockUrlEntry[] }>('/dns/adblock/urls')).urls;
+export const dnsAdblockUrls = async (): Promise<AdblockUrlEntry[]> =>
+	(await get<{ urls: AdblockUrlEntry[] }>('/dns/adblock/urls')).urls;
 export const dnsAdblockSources = () => get<DnsAdblockSourcesResponse>('/dns/adblock/sources');
 export const dnsAdblockCheck = (domain: string, client?: string) =>
 	get<AdblockCheckResponse>(
@@ -601,9 +602,9 @@ export const dnsAdblockCheck = (domain: string, client?: string) =>
 const groupQuery = (group?: string | null) => (group ? `?group=${encodeURIComponent(group)}` : '');
 
 /** Adds a list to the global layer, or to `group`. */
-export const dnsAdblockUrlAdd = (entry: DnsAdblockUrlEntry, group?: string | null) =>
+export const dnsAdblockUrlAdd = (entry: AdblockUrlEntry, group?: string | null) =>
 	post<void>(`/dns/adblock/sources${groupQuery(group)}`, entry);
-export const dnsAdblockUrlRemove = (entry: DnsAdblockUrlEntry) =>
+export const dnsAdblockUrlRemove = (entry: AdblockUrlEntry) =>
 	del<void>('/dns/adblock/sources', entry);
 export const dnsAdblockConfigSet = (config: {
 	blocking_mode?: BlockingMode;
@@ -629,7 +630,7 @@ export const dnsAdblockRulesImport = (
 	text: string,
 	action: 'block' | 'allow',
 	group?: string | null
-) => post<AdblockRulesImport>(`/dns/adblock/rules/import${groupQuery(group)}`, { text, action });
+) => post<RulesImport>(`/dns/adblock/rules/import${groupQuery(group)}`, { text, action });
 
 // Adblock groups (overrides of the global layer for some clients) and bypass.
 export const dnsAdblockGroups = () => get<DnsAdblockGroupsResponse>('/dns/adblock/groups');
@@ -667,8 +668,8 @@ export const dnsRewriteImport = (rules: RewriteRule[]) => post<void>('/dns/rewri
 // DHCP
 // ---------------------------------------------------------------------------
 
-export const leases = async (): Promise<DhcpLease[]> =>
-	(await get<{ leases: DhcpLease[] }>('/dhcp/leases')).leases;
+export const leases = async (): Promise<LeaseEntry[]> =>
+	(await get<{ leases: LeaseEntry[] }>('/dhcp/leases')).leases;
 
 export const dhcpPools = () => get<DhcpPoolsResponse>('/dhcp/pools');
 
@@ -681,8 +682,8 @@ export const dhcpOptionsUpdate = (options: DhcpOptionsConfig) =>
 export const dhcpPoolsConfigGet = () => get<DhcpPoolsConfigResponse>('/dhcp/pools/config');
 
 export const dhcpPoolsConfigUpdate = (
-	v4_pools: Dhcpv4PoolConfig[],
-	v6_pools: Dhcpv6PoolConfig[]
+	v4_pools: Dhcpv4Pool[],
+	v6_pools: Dhcpv6Pool[]
 ) => {
 	const sanitizedV4 = v4_pools.map((p) => ({
 		...p,
@@ -720,7 +721,7 @@ export const dhcpReconcile = () => post<DhcpReconcileResponse>('/dhcp/reconcile'
 // Database & Configuration
 // ---------------------------------------------------------------------------
 
-export const dbStats = () => get<DbMetrics>('/db/stats');
+export const dbStats = () => get<DbStats>('/db/stats');
 export const dbPrune = () => post<void>('/db/prune');
 export const dbLogClean = () => post<void>('/db/log-clean');
 export const dbReset = () => del<void>('/db', undefined, { 'x-confirm': 'wipe' });
@@ -850,7 +851,7 @@ export const setLogLevel = (req: SetLogLevelRequest) =>
 
 /** What stopping `id` does to the running services that require it (dry-run, D-20). */
 export const serviceStopImpact = (id: string) =>
-	get<ServiceStopImpact>(`/service/${encodeURIComponent(id)}/stop-impact`);
+	get<ServiceStopImpactResponse>(`/service/${encodeURIComponent(id)}/stop-impact`);
 
 /**
  * Fetch historical system events via REST.
@@ -860,7 +861,7 @@ export const eventsHistory = async (params?: {
 	limit?: number;
 	offset?: number;
 }): Promise<{ entries: SseEvent[]; total: number }> => {
-	const page = paginated(await getRaw<Paginated<unknown>>('/events/history', params));
+	const page = paginated(await getRaw<Paginated<HttpEvent>>('/events/history', params));
 	return { entries: page.entries.map((item) => parseTimedEvent(item)), total: page.total };
 };
 

@@ -5,7 +5,7 @@
 	import ServerIcon from "@lucide/svelte/icons/server";
 	import AlertTriangleIcon from "@lucide/svelte/icons/triangle-alert";
 	import StatStrip, { type StatStripItem } from "$lib/components/StatStrip.svelte";
-	import type { DnsStatsResponse, DnsAnalyticsResponse, DnsUpstreamEntry } from "$lib/api/types";
+	import type { DnsStatsResponse, DnsAnalyticsResponse, UpstreamHealthSnapshot } from "$lib/api/types";
 
 	let {
 		loading = true,
@@ -16,7 +16,7 @@
 		loading?: boolean;
 		statsData?: DnsStatsResponse | null;
 		analyticsData?: DnsAnalyticsResponse | null;
-		upstreams?: DnsUpstreamEntry[];
+		upstreams?: UpstreamHealthSnapshot[];
 	} = $props();
 
 	const analytics24h = $derived.by(() => {

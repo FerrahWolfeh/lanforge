@@ -8,8 +8,11 @@
 	import * as Popover from "$lib/components/ui/popover";
 	import { Switch } from "$lib/components/ui/switch";
 	import { dnsQueryLog, dnsLogSseUrl, hostSet, openEventStream, type EventStream } from "$lib/api/client";
-	import type { DnsQueryLogEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsQueryLogEntry } from "$lib/api/types";
 	import { createSequence, toMillis, errorMessage } from "$lib/utils";
+
+	/** A listed query: `_seq` keys the list (client-only). */
+	type LiveEntry = DnsQueryLogEntry & { _seq: number };
 
 	/** The device's latest DNS queries, then live ones as they arrive. */
 	let {
@@ -33,7 +36,7 @@
 	} = $props();
 
 	const KEEP = 8;
-	let entries = $state<DnsQueryLogEntry[]>([]);
+	let entries = $state<LiveEntry[]>([]);
 	let live = $state(false);
 	let seq = 0;
 	let source: EventStream | null = null;
@@ -84,22 +87,8 @@
 				onerror: () => (live = false),
 				onmessage: (event) => {
 				try {
-					const e = JSON.parse(event.data);
-					entries = [
-						{
-							timestamp: Number(e.timestamp),
-							src_ip: String(e.src_ip),
-							src_mac: e.src_mac ?? null,
-							domain: String(e.domain ?? ""),
-							qtype: e.qtype,
-							result: String(e.result ?? "").toLowerCase(),
-							upstream_us: Number(e.upstream_us ?? 0),
-							cached: Boolean(e.cached),
-							repeats: Number(e.repeats ?? 1),
-							_seq: ++seq,
-						},
-						...entries,
-					].slice(0, KEEP);
+					const e: DnsQueryLogEntry = JSON.parse(event.data);
+					entries = [{ ...e, _seq: ++seq }, ...entries].slice(0, KEEP);
 				} catch {
 					// a malformed line is skipped
 				}
@@ -156,7 +145,7 @@
 					{#if e.repeats > 1}
 						<span class="shrink-0 tabular-nums text-muted-foreground" title="{e.repeats} identical queries, folded into one line">×{e.repeats}</span>
 					{/if}
-					<span class="hidden shrink-0 text-muted-foreground sm:inline">{e.qtype}</span>
+					<span class="hidden shrink-0 text-muted-foreground sm:inline">{recordTypeName(e.qtype)}</span>
 					<span class="shrink-0 rounded px-1.5 py-0.5 {tone(String(e.result))}">{label(String(e.result))}</span>
 				</li>
 			{/each}

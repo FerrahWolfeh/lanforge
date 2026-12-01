@@ -55,7 +55,7 @@ import { errorMessage } from "$lib/utils";
 		if (open) {
 			untrack(() => {
 				formName = initial.hostname ?? "";
-				formV4 = initial.v4_fixed ?? initial.v4 ?? "";
+				formV4 = initial.v4_fixed ?? "";
 				formV6 = initial.v6_suffix ?? "";
 				fieldErrors = {};
 			});
@@ -85,11 +85,12 @@ import { errorMessage } from "$lib/utils";
 			const entry: HostConfigEntry = {
 				mac,
 				hostname: formName.trim(),
-				v4_fixed: formV4.trim() || undefined,
-				v6_suffix: formV6.trim() || undefined,
+				v4_fixed: formV4.trim() || null,
+				v6_suffix: formV6.trim() || null,
 				origin: "Static",
 				ignore_dns_log: initial.ignore_dns_log ?? false,
 				ignored_log_domains: initial.ignored_log_domains ?? [],
+				boot_file: initial.boot_file,
 			};
 			await hostAdd(entry);
 			toast.success(reserved ? `Updated the reservation of ${name}` : `Reserved ${name} in lanforge.toml`);

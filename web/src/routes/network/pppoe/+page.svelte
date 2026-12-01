@@ -14,7 +14,7 @@ import { errorMessage } from "$lib/utils";
 	import type {
 		PppoeConfig,
 		PppoeStatusResponse,
-		PppoeAuthMethod,
+		AuthMethod,
 		NetworkInterfaceInfo,
 	} from "$lib/api/types";
 	import { toast } from "svelte-sonner";
@@ -72,7 +72,7 @@ import { errorMessage } from "$lib/utils";
 		wanIface: string;
 		username: string;
 		password: string;
-		auth: PppoeAuthMethod;
+		auth: AuthMethod;
 		serviceName: string;
 		acName: string;
 		mru: number;
@@ -124,7 +124,7 @@ import { errorMessage } from "$lib/utils";
 			wanIface: c.wan_iface || availableInterfaces[0]?.name || "eth1",
 			username: c.username,
 			password: c.password,
-			auth: (rawAuth === "chapmd5" ? "chap_md5" : rawAuth) as PppoeAuthMethod,
+			auth: (rawAuth === "chapmd5" ? "chap_md5" : rawAuth) as AuthMethod,
 			serviceName: c.service_name ?? "",
 			acName: c.ac_name ?? "",
 			mru: c.mru,
@@ -221,6 +221,7 @@ import { errorMessage } from "$lib/utils";
 				bypass_dns: true,
 				bypass_vowifi: true,
 				masquerade: true,
+				lan_ifaces: [],
 			},
 		};
 

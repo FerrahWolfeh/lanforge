@@ -40,11 +40,7 @@
 	/** Where the memory goes; null while loading or from a daemon without `/memory`. */
 	let mem = $state<MemoryResponse | null>(null);
 	const serverCaps = $derived<ServerCapabilities | null>(
-		data?.server_caps ??
-		(data?.capabilities && "compiled" in data.capabilities
-			? (data.capabilities as ServerCapabilities)
-			: null) ??
-		capabilitiesState.serverCaps
+		data?.server_caps ?? capabilitiesState.serverCaps
 	);
 	let loading = $state(true);
 	let reloading = $state(false);

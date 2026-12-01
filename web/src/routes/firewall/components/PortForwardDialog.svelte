@@ -270,6 +270,8 @@
 				internal_port: Number(internalPort),
 				protocol,
 				enable_hairpin: enableHairpin,
+				// An address target is its own family.
+				family: null,
 			};
 			const v6Rule: PortForwardRule = {
 				comment: comment.trim() ? `${comment.trim()} [IPv6]` : null,
@@ -280,6 +282,8 @@
 				internal_port: Number(externalPort),
 				protocol,
 				enable_hairpin: false,
+				// An address target is its own family.
+				family: null,
 			};
 			onSave([v4Rule, v6Rule]);
 		} else if (ipMode === "v4") {
@@ -291,6 +295,8 @@
 				internal_port: Number(internalPort),
 				protocol,
 				enable_hairpin: enableHairpin,
+				// An address target is its own family.
+				family: null,
 			});
 		} else {
 			onSave({
@@ -301,6 +307,8 @@
 				internal_port: Number(internalPort),
 				protocol,
 				enable_hairpin: false,
+				// An address target is its own family.
+				family: null,
 			});
 		}
 	}

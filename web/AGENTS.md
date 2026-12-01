@@ -11,7 +11,7 @@ SvelteKit + shadcn-svelte + Tailwind CSS SPA embedded via `crates/webui/lanforge
 - All user-facing text in `web/` (labels, placeholders, tooltips, modals/dialogs, toast notifications, table headers, descriptions, and code comments) must be written **exclusively in English**.
 
 ## API & Wire Contracts
-- `web/src/lib/api/` TypeScript types are **hand-written mirrors** of Rust HTTP/JSON DTOs: a backend serde rename, removed field, or changed shape breaks the UI silently and `pnpm check` cannot detect it.
+- `web/src/lib/api/generated.ts` is **generated** from the Rust HTTP/JSON DTOs (`cargo test -p lanforge-http ts_bindings`); never edit it. `types.ts` re-exports it and holds client-only types and helpers. After a DTO change, regenerate and run `pnpm check`: it points at every UI use that no longer fits.
 - JavaScript numbers are **53-bit**: never expect or send 64-bit IDs as JSON numbers (use string representations or text/hash endpoints where provided).
 
 ## WebUI-Only Releases

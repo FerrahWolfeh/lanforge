@@ -1,5 +1,5 @@
 import { status, dbStats, leases, userList, listTokens } from "$lib/api/client";
-import type { StatusResponse, DbMetrics } from "$lib/api/types";
+import type { StatusResponse, DbStats } from "$lib/api/types";
 import ServerIcon from "@lucide/svelte/icons/server";
 import NetworkIcon from "@lucide/svelte/icons/network";
 import UsersIcon from "@lucide/svelte/icons/users";
@@ -9,7 +9,7 @@ export { formatBytes, formatTimeAgo } from "$lib/utils";
 
 class DbStateManager {
 	systemStatus = $state<StatusResponse | null>(null);
-	metrics = $state<DbMetrics | null>(null);
+	metrics = $state<DbStats | null>(null);
 	/** null = not readable for this session (users and tokens are admin-only). */
 	leaseCount = $state<number | null>(null);
 	userCount = $state<number | null>(null);

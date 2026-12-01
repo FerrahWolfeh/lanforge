@@ -51,9 +51,12 @@ import { errorMessage } from "$lib/utils";
 			const entry: HostConfigEntry = {
 				mac: formMac.trim(),
 				hostname: formHostname.trim(),
-				v4_fixed: formV4.trim() || undefined,
-				v6_suffix: formV6Suffix.trim() || undefined,
+				v4_fixed: formV4.trim() || null,
+				v6_suffix: formV6Suffix.trim() || null,
 				origin: "Static",
+				ignore_dns_log: false,
+				ignored_log_domains: [],
+				boot_file: null,
 			};
 			await hostAdd(entry);
 			toast.success(`Converted ${formMac} into a static reservation!`);

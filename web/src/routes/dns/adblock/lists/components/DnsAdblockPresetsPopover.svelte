@@ -5,13 +5,13 @@
 	import BookmarkIcon from "@lucide/svelte/icons/bookmark";
 	import PlusIcon from "@lucide/svelte/icons/plus";
 	import CheckIcon from "@lucide/svelte/icons/check";
-	import type { AdblockSourceFormat, DnsAdblockUrlEntry } from "$lib/api/types";
+	import type { AdblockSourceFormat, AdblockUrlEntry } from "$lib/api/types";
 
 	let {
 		sources = [],
 		onAdd = () => {},
 	}: {
-		sources?: DnsAdblockUrlEntry[];
+		sources?: AdblockUrlEntry[];
 		onAdd?: (url: string, title: string, format?: AdblockSourceFormat) => void;
 	} = $props();
 

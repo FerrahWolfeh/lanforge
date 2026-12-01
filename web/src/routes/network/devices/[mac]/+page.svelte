@@ -317,10 +317,12 @@
 		hostEntry = existing ?? {
 			mac: device.mac,
 			hostname: named ? device.hostname : "",
-			v4_fixed: v4 ?? undefined,
-			v6_suffix: undefined,
+			v4_fixed: v4 ?? null,
+			v6_suffix: null,
+			origin: device.origin,
 			ignore_dns_log: device.ignore_dns_log,
 			ignored_log_domains: device.ignored_log_domains,
+			boot_file: null,
 		};
 		hostOpen = true;
 	}
@@ -588,7 +590,7 @@
 						{#each myRewrites as r (`${r.domain}-${r.rtype}`)}
 							{@render row("DNS name", r.domain, `${r.rtype} → ${formatRewriteAnswer(r.answer)}`, true)}
 						{/each}
-						{#if device.class && device.class !== "None" && device.class !== "Unknown"}
+						{#if device.class && device.class !== "None"}
 							{@render row("Type", device.class)}
 						{/if}
 						{#if device.duid}

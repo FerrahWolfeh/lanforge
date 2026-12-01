@@ -14,7 +14,7 @@
 	import ShieldAlertIcon from "@lucide/svelte/icons/shield-alert";
 	import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
 	import ArrowRightLeftIcon from "@lucide/svelte/icons/arrow-right-left";
-	import type { DnsCacheEntry } from "$lib/api/types";
+	import { recordTypeName, type DnsCacheEntry } from "$lib/api/types";
 	import DnsCacheRecordDialog from "./DnsCacheRecordDialog.svelte";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 
@@ -121,7 +121,7 @@
 	{#each entries as entry (entry.name + entry.kind + entry.data)}
 						{@const domainClean = cleanDomain(entry.name)}
 						{@const dataClean = cleanAnswer(entry.data)}
-						{@const style = recordTypeClass(entry.kind)}
+						{@const style = recordTypeClass(recordTypeName(entry.kind))}
 						{@const isExpiringSoon = entry.expires_in_secs < 30}
 						<Table.Row
 							class="hover:bg-muted/50 transition-colors cursor-pointer group"
@@ -167,7 +167,7 @@
 									variant="outline"
 									class="px-2 py-0.5 text-xs font-mono border font-semibold {style}"
 								>
-									{entry.kind}
+									{recordTypeName(entry.kind)}
 								</Badge>
 							</Table.Cell>
 

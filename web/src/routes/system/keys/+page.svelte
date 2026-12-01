@@ -5,7 +5,7 @@
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 
 	import { listTokens } from "$lib/api/client";
-	import type { AuthToken, GeneratedToken } from "$lib/api/types";
+	import type { AuthTokenEntry, AuthTokenResponse } from "$lib/api/types";
 	import { toast } from "svelte-sonner";
 	import { onMount } from "svelte";
 	import TokenTable from "./components/TokenTable.svelte";
@@ -16,13 +16,13 @@
 	import { accessTabs } from "../tabs";
 	import PageHeader from "$lib/components/PageHeader.svelte";
 
-	let tokens = $state<AuthToken[]>([]);
+	let tokens = $state<AuthTokenEntry[]>([]);
 	let isLoading = $state(true);
 	let isRefreshing = $state(false);
 
 	let isCreateOpen = $state(false);
 	let isSecretModalOpen = $state(false);
-	let newlyCreatedToken = $state<GeneratedToken | null>(null);
+	let newlyCreatedToken = $state<AuthTokenResponse | null>(null);
 
 	async function loadTokens(showSpinner = true) {
 		if (showSpinner) isRefreshing = true;
@@ -41,7 +41,7 @@
 		loadTokens(false);
 	});
 
-	function handleTokenCreatedOrRenewed(token: GeneratedToken) {
+	function handleTokenCreatedOrRenewed(token: AuthTokenResponse) {
 		newlyCreatedToken = token;
 		isSecretModalOpen = true;
 	}

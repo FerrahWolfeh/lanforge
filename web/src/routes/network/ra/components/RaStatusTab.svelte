@@ -9,7 +9,7 @@
 	import SlidersIcon from "@lucide/svelte/icons/sliders";
 	import AlertCircleIcon from "@lucide/svelte/icons/alert-circle";
 	import { formatIpv6Prefix } from "$lib/utils";
-	import type { RaStatusResponse, RaPrefix } from "$lib/api/types";
+	import type { RaStatusResponse, RAPrefix } from "$lib/api/types";
 
 	let {
 		status = null,
@@ -17,12 +17,12 @@
 		status?: RaStatusResponse | null;
 	} = $props();
 
-	function getPrefixKey(pref: RaPrefix, i: number): string {
+	function getPrefixKey(pref: RAPrefix, i: number): string {
 		return `${i}-${pref.source}-${pref.address || "none"}-${pref.prefix_len || 64}`;
 	}
 
 	function formatLifetime(sec: string | number | null | undefined): string {
-		if (sec === null || sec === undefined) return "Infinity";
+		if (sec === null || sec === undefined || sec === "infinity") return "Infinity";
 		const num = typeof sec === "string" ? Number(sec) : sec;
 		if (isNaN(num)) return String(sec);
 		if (num === 0) return "0s (Expired)";

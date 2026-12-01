@@ -111,16 +111,8 @@ class CapabilitiesState {
 	updateFromStatus(status?: StatusResponse | null) {
 		if (!status) return;
 		if (status.version) this.version = status.version;
-		const caps =
-			status.server_caps ??
-			(status.capabilities && "compiled" in status.capabilities
-				? (status.capabilities as ServerCapabilities)
-				: null);
-
-		if (caps && Array.isArray(caps.compiled) && Array.isArray(caps.enabled)) {
-			this.serverCaps = caps;
-			this.isLoaded = true;
-		}
+		this.serverCaps = status.server_caps;
+		this.isLoaded = true;
 	}
 
 	setCapabilities(caps: ServerCapabilities) {

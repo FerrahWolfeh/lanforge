@@ -2,7 +2,7 @@
 	import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
 	import ActivityIcon from "@lucide/svelte/icons/activity";
 	import StatStrip from "$lib/components/StatStrip.svelte";
-	import type { StatusResponse, DbMetrics } from "$lib/api/types";
+	import type { StatusResponse, DbStats } from "$lib/api/types";
 
 	let {
 		systemStatus = null,
@@ -14,7 +14,7 @@
 		formatTimeAgo = () => "Never",
 	}: {
 		systemStatus?: StatusResponse | null;
-		metrics?: DbMetrics | null;
+		metrics?: DbStats | null;
 		loading?: boolean;
 		isInMemory?: boolean;
 		isHealthy?: boolean;

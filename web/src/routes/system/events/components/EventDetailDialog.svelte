@@ -24,18 +24,12 @@
 	let copied = $state(false);
 
 	const rawJson = $derived(
-		event ? JSON.stringify(event.raw ?? event, null, 2) : "{}"
+		event ? JSON.stringify(event.event, null, 2) : "{}"
 	);
 
 	const formattedDescription = $derived(
 		event
-			? formatEventPayload(
-					event.data,
-					event.kind,
-					event.device_info,
-					event.interface_info,
-					event.service_info,
-				)
+			? formatEventPayload(event)
 			: "—"
 	);
 
@@ -76,7 +70,7 @@
 						<span class="font-medium text-foreground text-base">{event.kind}</span>
 						<span class="text-xs text-muted-foreground flex items-center gap-1.5 font-mono">
 							<ClockIcon class="size-3.5" />
-							{formatFullDate(event.ts, true)}
+							{formatFullDate(event.timestamp_ms, true)}
 						</span>
 					</div>
 					<p class="text-xs text-muted-foreground leading-relaxed">

@@ -14,7 +14,7 @@
 	import Trash2Icon from "@lucide/svelte/icons/trash-2";
 	import InfoPopover from "$lib/components/InfoPopover.svelte";
 
-	import type { RouterPriority, RaPrefix, PrefixSource, NetworkInterfaceInfo } from "$lib/api/types";
+	import type { RouterPriority, RAPrefix, PrefixSource, NetworkInterfaceInfo } from "$lib/api/types";
 
 	let {
 		formEnabled = $bindable(true),
@@ -30,7 +30,7 @@
 		formReachableTime = $bindable(0),
 		formRetransTimer = $bindable(0),
 		formMtu = $bindable<number | null>(null),
-		formPrefixes = $bindable<RaPrefix[]>([]),
+		formPrefixes = $bindable<RAPrefix[]>([]),
 		formRdnss = $bindable<string[]>([]),
 		formDnssl = $bindable<string[]>([]),
 		interfaceOptions = [],
@@ -48,7 +48,7 @@
 		formReachableTime?: number;
 		formRetransTimer?: number;
 		formMtu?: number | null;
-		formPrefixes?: RaPrefix[];
+		formPrefixes?: RAPrefix[];
 		formRdnss?: string[];
 		formDnssl?: string[];
 		interfaceOptions?: NetworkInterfaceInfo[];
@@ -61,11 +61,11 @@
 	let newRdnssAddr = $state("");
 	let newDnsslDomain = $state("");
 
-	function getPrefixKey(pref: RaPrefix, i: number): string {
+	function getPrefixKey(pref: RAPrefix, i: number): string {
 		return `${i}-${pref.source}-${pref.address || "none"}-${pref.prefix_len || 64}`;
 	}
 
-	function formatPrefixLabel(p: RaPrefix): string {
+	function formatPrefixLabel(p: RAPrefix): string {
 		if (p.source === "auto_gua" || p.source === "auto_ula") {
 			return `${p.source} (/${p.prefix_len || 64})`;
 		}
@@ -101,8 +101,8 @@
 					autonomous: newPrefixAutonomous,
 					on_link: newPrefixOnLink,
 					router_addr: true,
-					valid_lifetime: 2592000,
-					preferred_lifetime: 604800,
+					valid_lifetime: String(2592000),
+					preferred_lifetime: String(604800),
 				},
 			];
 			newPrefixStr = "";
@@ -162,8 +162,8 @@
 				autonomous: newPrefixAutonomous,
 				on_link: newPrefixOnLink,
 				router_addr: true,
-				valid_lifetime: 2592000,
-				preferred_lifetime: 604800,
+				valid_lifetime: String(2592000),
+				preferred_lifetime: String(604800),
 			},
 		];
 		newPrefixStr = "";
