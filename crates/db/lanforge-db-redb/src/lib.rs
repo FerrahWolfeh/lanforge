@@ -170,7 +170,7 @@ impl RedbDatabase {
             .create(p)
             .map_err(|e| DbError::Backend(e.to_string()))?;
         tracing::debug!("Redb database opened at {}", p.display());
-        let mut this = Self {
+        let this = Self {
             db: Arc::new(db),
             volatile,
             path: Some(p.to_path_buf()),
@@ -181,16 +181,6 @@ impl RedbDatabase {
         };
         this.ensure_schema_and_migrate()?;
         this.load_query_log()?;
-        if this.migrate_hourly_stats()? {
-            // The rewrite frees pages that redb only gives back by compacting; on tmpfs they
-            // would stay RAM. Nothing else holds the database yet.
-            if let Some(db) = Arc::get_mut(&mut this.db) {
-                match db.compact() {
-                    Ok(_) => tracing::info!(path = %p.display(), "Compacted the runtime database"),
-                    Err(e) => tracing::warn!("Could not compact the runtime database: {e}"),
-                }
-            }
-        }
         Ok(this)
     }
 
@@ -214,7 +204,6 @@ impl RedbDatabase {
         };
         this.ensure_schema_and_migrate()?;
         this.load_query_log()?;
-        this.migrate_hourly_stats()?;
         Ok(this)
     }
 
@@ -988,92 +977,6 @@ mod tests {
             .collect();
         let read: Vec<String> = rows.iter().map(|e| format!("{e:?}")).collect();
         assert_eq!(read, expected);
-    }
-
-    /// An hourly record from before `client_domains` became indexes (`"ip|domain"` text keys)
-    /// is rewritten at open, and every analytics reader returns what it held.
-    #[test]
-    fn hourly_stats_with_text_pairs_are_rewritten_at_open() {
-        use lanforge_db_core::LogStore;
-        use std::collections::BTreeMap;
-
-        #[derive(serde::Serialize)]
-        struct HourlyV1 {
-            total: u64,
-            blocked: u64,
-            domains: BTreeMap<String, u64>,
-            clients: BTreeMap<String, u64>,
-            qtypes: BTreeMap<u16, u64>,
-            protocols: BTreeMap<String, u64>,
-            blocked_domains: BTreeMap<String, u64>,
-            blocked_clients: BTreeMap<String, u64>,
-            others: [u64; 6],
-            client_domains: BTreeMap<String, u64>,
-            other_client_domains: u64,
-        }
-        let map = |rows: &[(&str, u64)]| -> BTreeMap<String, u64> {
-            rows.iter().map(|&(k, n)| (k.to_owned(), n)).collect()
-        };
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let hour = now / 3600 * 3600;
-        let v1 = HourlyV1 {
-            total: 9,
-            blocked: 2,
-            domains: map(&[("a.example", 4), ("b.example", 3)]),
-            clients: map(&[("192.168.1.5", 5), ("2001:db8::7", 4)]),
-            qtypes: [(1, 6), (28, 3)].into_iter().collect(),
-            protocols: map(&[("udp", 9)]),
-            blocked_domains: map(&[("ads.example", 2)]),
-            blocked_clients: map(&[("2001:db8::7", 2)]),
-            others: [0; 6],
-            client_domains: map(&[
-                ("192.168.1.5|a.example", 4),
-                ("192.168.1.5|b.example", 1),
-                ("2001:db8::7|b.example", 2),
-            ]),
-            other_client_domains: 0,
-        };
-        let db = RedbDatabase::open_in_memory();
-        let txn = db.db.begin_write().unwrap();
-        txn.open_table(TABLE_DNS_STATS_HOURLY)
-            .unwrap()
-            .insert(hour, encode(&v1).unwrap().as_slice())
-            .unwrap();
-        txn.commit().unwrap();
-        db.migrate_hourly_stats().unwrap();
-
-        let analytics = db.get_dns_analytics(10, None).unwrap();
-        assert_eq!(
-            analytics.top_domains,
-            vec![("a.example".into(), 4), ("b.example".into(), 3)]
-        );
-        assert_eq!(
-            analytics.top_clients,
-            vec![("192.168.1.5".into(), 5, 0), ("2001:db8::7".into(), 4, 2)]
-        );
-        assert_eq!(
-            analytics.top_blocked_domains,
-            vec![("ads.example".into(), 2)]
-        );
-        assert_eq!(analytics.query_types, vec![(1, 6), (28, 3)]);
-        assert_eq!(analytics.protocol_stats, vec![("udp".into(), 9)]);
-        assert_eq!(
-            db.get_dns_top_domains_for_client("192.168.1.5", 10)
-                .unwrap(),
-            vec![("a.example".into(), 4), ("b.example".into(), 1)]
-        );
-        assert_eq!(
-            db.get_dns_top_domains_for_client("2001:db8::7", 10)
-                .unwrap(),
-            vec![("b.example".into(), 2)]
-        );
-        assert_eq!(
-            db.get_dns_blocked_query_rate(hour, now).unwrap(),
-            vec![(hour, 2)]
-        );
     }
 
     /// Clients seen only blocked fill `clients` up to the cardinality cap without adding pairs;
