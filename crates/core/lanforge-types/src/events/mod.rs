@@ -72,7 +72,6 @@ impl TimedEvent {
                     | SystemEvent::ServiceReady { .. }
                     | SystemEvent::SystemReady
                     | SystemEvent::ConfigChanged { .. }
-                    | SystemEvent::ConfigUpdate { .. }
                     | SystemEvent::ServiceControl { .. }
             ),
             LanforgeEvent::Storage(e) => matches!(

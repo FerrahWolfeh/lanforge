@@ -244,9 +244,7 @@ impl EventKind {
             }
             Self::ConfigReloaded => matches!(
                 event,
-                LanforgeEvent::System(
-                    SystemEvent::ConfigChanged { .. } | SystemEvent::ConfigUpdate { .. }
-                )
+                LanforgeEvent::System(SystemEvent::ConfigChanged { .. })
             ),
         }
     }

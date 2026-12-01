@@ -125,14 +125,11 @@ impl AsyncService for ControlService {
                 }
                 msg = sys_rx.recv() => {
                     match msg {
-                        Ok(timed_event) => match timed_event.event {
-                            LanforgeEvent::System(SystemEvent::Shutdown) => break,
-                            LanforgeEvent::System(SystemEvent::ConfigUpdate { password_hash }) => {
-                                let path = Path::new("/var/lib/lanforge/.password_hash");
-                                let _ = fs::write(path, password_hash);
+                        Ok(timed_event) => {
+                            if let LanforgeEvent::System(SystemEvent::Shutdown) = timed_event.event {
+                                break;
                             }
-                            _ => {}
-                        },
+                        }
                         Err(RecvError::Lagged(n)) => {
                             warn!(service = "ControlAPI", lost = n, "System event bus lagged");
                         }

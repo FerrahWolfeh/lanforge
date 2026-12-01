@@ -198,12 +198,9 @@ function describeEvent(event: LanforgeEvent, ev: HttpEvent): string {
 			return filter ? `Log filter saved: ${filter}` : 'Saved log filter removed (back to RUST_LOG)';
 		}
 		if ('ServiceReady' in s) return `Service '${s.ServiceReady.id}' is ready and operational`;
-		if ('ServiceControl' in s) {
-			const svc = ev.service_info;
-			const state = svc ? ` [${svc.state}]` : '';
-			return `Service control command: ${s.ServiceControl.action} -> ${s.ServiceControl.id}${state}`;
-		}
-		return 'API password changed';
+		const svc = ev.service_info;
+		const state = svc ? ` [${svc.state}]` : '';
+		return `Service control command: ${s.ServiceControl.action} -> ${s.ServiceControl.id}${state}`;
 	}
 
 	if ('Traffic' in event) {

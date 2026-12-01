@@ -267,7 +267,6 @@ const fn event_topic_and_kind(event: &LanforgeEvent) -> (&'static str, &'static 
                 SystemEvent::Shutdown => "Shutdown",
                 SystemEvent::ServiceReady { .. } => "ServiceReady",
                 SystemEvent::SystemReady => "SystemReady",
-                SystemEvent::ConfigUpdate { .. } => "ConfigUpdate",
                 SystemEvent::ServiceControl { .. } => "ServiceControl",
                 SystemEvent::ConfigChanged { .. } => "ConfigChanged",
                 SystemEvent::LogFilterSaved { .. } => "LogFilterSaved",

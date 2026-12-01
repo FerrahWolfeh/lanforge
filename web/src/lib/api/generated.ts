@@ -2143,7 +2143,7 @@ export type SystemConfigExport = { hosts: Array<HostConfigEntry>, dns_rewrites: 
 
 export type SystemConfigImportResponse = { results: Array<ImportResult>, total_success: boolean, };
 
-export type SystemEvent = "Shutdown" | { "ServiceReady": { id: ServiceId, } } | "SystemReady" | { "ConfigChanged": { sections: DomainSet, } } | { "ConfigUpdate": { password_hash: string, } } | { "ServiceControl": { id: ServiceId, action: ServiceAction, } } | { "LogFilterSaved": { filter: LogFilter | null, } };
+export type SystemEvent = "Shutdown" | { "ServiceReady": { id: ServiceId, } } | "SystemReady" | { "ConfigChanged": { sections: DomainSet, } } | { "ServiceControl": { id: ServiceId, action: ServiceAction, } } | { "LogFilterSaved": { filter: LogFilter | null, } };
 
 /**
  * Space one database table takes.

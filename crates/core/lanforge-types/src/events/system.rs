@@ -17,9 +17,6 @@ pub enum SystemEvent {
     ConfigChanged {
         sections: DomainSet,
     },
-    ConfigUpdate {
-        password_hash: String,
-    },
     ServiceControl {
         id: ServiceId,
         action: ServiceAction,
