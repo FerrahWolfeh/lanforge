@@ -2,7 +2,7 @@
 
 use crate::bus::{
     AdminChange, DeviceEvent, DnsEvent, EventBus, FirewallEvent, LanforgeEvent, NetworkEvent,
-    PppoeEvent, StorageEvent, SystemEvent, TimedEvent, TrafficEvent,
+    PppoeEvent, SharedEvent, StorageEvent, SystemEvent, TrafficEvent,
 };
 use crate::context::LanforgeContext;
 use crate::context::state::State;
@@ -37,14 +37,14 @@ fn device_discovered_published_only_once() {
         events.push(ev);
     }
     assert!(
-        events.iter().any(|e: &TimedEvent| matches!(
+        events.iter().any(|e: &SharedEvent| matches!(
             e.event,
             LanforgeEvent::Device(DeviceEvent::Discovered { .. })
         )),
         "Must publish DeviceDiscovered for a newly observed device"
     );
     assert!(
-        events.iter().any(|e: &TimedEvent| matches!(
+        events.iter().any(|e: &SharedEvent| matches!(
             e.event,
             LanforgeEvent::Device(DeviceEvent::NetworkUpdate { .. })
         )),
@@ -62,7 +62,7 @@ fn device_discovered_published_only_once() {
         second_events.push(ev);
     }
     assert!(
-        !second_events.iter().any(|e: &TimedEvent| matches!(
+        !second_events.iter().any(|e: &SharedEvent| matches!(
             e.event,
             LanforgeEvent::Device(DeviceEvent::Discovered { .. })
         )),
@@ -143,7 +143,7 @@ fn cli_host_update_publishes_events() {
 fn topic_routing_and_shutdown_isolation() {
     macro_rules! expect {
         ($rx:expr, $pat:pat $(if $guard:expr)?) => {
-            assert!(matches!($rx.try_recv().unwrap().event, $pat $(if $guard)?));
+            assert!(matches!(&$rx.try_recv().unwrap().event, $pat $(if $guard)?));
         };
     }
 
@@ -229,7 +229,7 @@ fn topic_routing_and_shutdown_isolation() {
     let _ = bus.publish(LanforgeEvent::Traffic(Box::new(
         TrafficEvent::RulesetChanged,
     )));
-    expect!(trf_rx, LanforgeEvent::Traffic(t) if matches!(*t, TrafficEvent::RulesetChanged));
+    expect!(trf_rx, LanforgeEvent::Traffic(t) if matches!(**t, TrafficEvent::RulesetChanged));
     assert!(fw_rx.try_recv().is_err());
     assert!(sys_rx.try_recv().is_err());
 

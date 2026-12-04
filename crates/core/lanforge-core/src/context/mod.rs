@@ -53,7 +53,7 @@
 //! - **Interface Ready**: Network interfaces are configured
 //! - **Running**: System is operational (false = shutdown)
 
-use crate::bus::{EventBus, EventTopic, LanforgeEvent, SystemEvent, TimedEvent};
+use crate::bus::{EventBus, EventTopic, LanforgeEvent, SharedEvent, SystemEvent};
 use crate::context::state::State;
 use lanforge_types::build::BuildInfo;
 use lanforge_types::device::Device;
@@ -122,7 +122,7 @@ pub struct EventCounters {
 /// }
 /// ```
 pub struct BusHandle {
-    rx: Receiver<TimedEvent>,
+    rx: Receiver<SharedEvent>,
     ctx: LanforgeContext,
 }
 
@@ -133,7 +133,7 @@ impl BusHandle {
     /// - `Shutdown` event detection → returns `None`
     /// - `is_running()` check → returns `None`
     /// - Broadcast lag recovery → skips lagged events, continues
-    pub async fn next_event(&mut self) -> Option<TimedEvent> {
+    pub async fn next_event(&mut self) -> Option<SharedEvent> {
         loop {
             if !self.ctx.is_running() {
                 return None;

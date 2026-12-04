@@ -125,16 +125,18 @@ impl LanforgeContext {
         result
     }
 
-    /// Publishes the events a state write returned, after its lock is released.
+    /// Publishes the events a state write returned, after its lock is released; returns how
+    /// many. Each event moves to the bus, which shares it with every receiver.
     #[inline]
-    pub(crate) fn publish_events(&self, events: &EventVec) {
-        if events.is_empty() {
-            return;
+    pub(crate) fn publish_events(&self, events: EventVec) -> usize {
+        let count = events.len();
+        if count > 0 {
+            let bus = self.bus_ref();
+            for event in events {
+                let _ = bus.publish(event);
+            }
         }
-        let bus = self.bus_ref();
-        for event in events {
-            let _ = bus.publish(event.clone());
-        }
+        count
     }
 
     /// Edits the state outside the update protocol (maintenance, expiry, tests).
@@ -144,26 +146,43 @@ impl LanforgeContext {
 }
 
 impl LanforgeContext {
-    /// Applies a state mutation to the context.
+    /// Applies a state mutation to the context; returns whether it changed anything.
     #[must_use]
     pub fn apply(&self, update: DeviceUpdate) -> bool {
-        !self.apply_with_events(update).is_empty()
+        self.publish_events(self.write_update(update)) > 0
     }
 
-    /// Applies a batch of state mutations in a single transaction (single `CoW` clone)
-    /// and returns whether any state change occurred.
+    /// Applies a batch of state mutations in a single write and returns whether any state
+    /// change occurred.
     pub fn apply_batch<I>(&self, updates: I) -> bool
     where
         I: IntoIterator<Item = DeviceUpdate>,
     {
-        !self.apply_batch_with_events(updates).is_empty()
+        self.publish_events(self.write_batch(updates)) > 0
     }
 
-    /// Applies a batch of state mutations in a single transaction (single `CoW` clone)
-    /// and returns all events that were published to the bus.
+    /// Applies a batch of state mutations in a single write and returns a copy of the events
+    /// published to the bus.
     #[must_use]
-    #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub fn apply_batch_with_events<I>(&self, updates: I) -> EventVec
+    where
+        I: IntoIterator<Item = DeviceUpdate>,
+    {
+        let events = self.write_batch(updates);
+        self.publish_events(events.clone());
+        events
+    }
+
+    /// Applies a state mutation and returns a copy of the events published to the bus.
+    #[must_use]
+    pub fn apply_with_events(&self, update: DeviceUpdate) -> EventVec {
+        let events = self.write_update(update);
+        self.publish_events(events.clone());
+        events
+    }
+
+    #[cfg_attr(feature = "hotpath", hotpath::measure)]
+    fn write_batch<I>(&self, updates: I) -> EventVec
     where
         I: IntoIterator<Item = DeviceUpdate>,
     {
@@ -179,22 +198,17 @@ impl LanforgeContext {
             return EventVec::new();
         }
 
-        let events = self.write_state(&BATCH_SCOPE, |state| {
+        self.write_state(&BATCH_SCOPE, |state| {
             let mut all_events = EventVec::new();
             for update in filtered {
                 all_events.extend(state.apply_update(update, &self.inner.discovery));
             }
             all_events
-        });
-
-        self.publish_events(&events);
-        events
+        })
     }
 
-    /// Applies a state mutation and returns any events that were published to the bus.
-    #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn apply_with_events(&self, update: DeviceUpdate) -> EventVec {
+    fn write_update(&self, update: DeviceUpdate) -> EventVec {
         // 1. Update Metrics
         self.update_metrics(&update);
 
@@ -204,16 +218,9 @@ impl LanforgeContext {
         };
 
         // 3. Apply to State
-        let events = self.write_state(&SINGLE_SCOPE, |state| {
+        self.write_state(&SINGLE_SCOPE, |state| {
             state.apply_update(update, &self.inner.discovery)
-        });
-
-        if events.is_empty() {
-            return EventVec::new();
-        }
-
-        self.publish_events(&events);
-        events
+        })
     }
 
     /// Internal helper to update discovery metrics based on incoming updates.

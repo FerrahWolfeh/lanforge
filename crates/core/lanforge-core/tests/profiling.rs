@@ -44,7 +44,7 @@ fn profiling_feature_collects_real_core_updates() -> Result<(), Box<dyn Error>> 
     assert!(timing.iter().any(|row| {
         row["name"]
             .as_str()
-            .is_some_and(|name| name.contains("apply_with_events"))
+            .is_some_and(|name| name.contains("write_update"))
             && row["calls"].as_u64().is_some_and(|calls| calls > 0)
     }));
     #[cfg(feature = "hotpath-alloc")]

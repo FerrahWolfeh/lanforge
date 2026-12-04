@@ -471,7 +471,7 @@ pub trait LogStore: Send + Sync {
     /// Appends a batch of events.
     fn record_logs_batch(
         &self,
-        events: &[TimedEvent],
+        events: &[Arc<TimedEvent>],
         bytes_buf: &mut Vec<u8>,
     ) -> Result<(), DbError>;
 

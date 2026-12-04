@@ -230,7 +230,7 @@ async fn test_dhcpv4_synthetic_full_lifecycle() -> Result<(), Box<dyn Error>> {
             msg_type: DhcpV4MessageType::Request,
             details,
             ..
-        }) = timed.event
+        }) = timed.event.clone()
         {
             request_details = details;
         }

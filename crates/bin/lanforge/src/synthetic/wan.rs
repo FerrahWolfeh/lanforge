@@ -190,7 +190,7 @@ impl AsyncService for WanService {
 
                 pppoe_res = pppoe_rx.recv() => {
                     if let Ok(timed_event) = pppoe_res {
-                        match timed_event.event {
+                        match &timed_event.event {
                             LanforgeEvent::Pppoe(PppoeEvent::SessionUp(up)) => {
                                 generation += 1;
                                 current_snapshot = Self::session_snapshot(

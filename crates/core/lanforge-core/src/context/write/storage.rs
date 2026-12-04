@@ -102,7 +102,7 @@ impl LanforgeContext {
             return EventVec::new();
         }
         let events = self.with_state_mut(|state| state.prune_zombies(discovery, now));
-        self.publish_events(&events);
+        self.publish_events(events.clone());
         events
     }
 

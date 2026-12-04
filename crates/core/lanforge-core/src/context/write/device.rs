@@ -117,7 +117,7 @@ impl LanforgeContext {
     pub fn refresh_name_references(&self) {
         let names = self.referenced_device_names();
         let events = self.with_state_mut(|state| state.set_name_references(names));
-        self.publish_events(&events);
+        self.publish_events(events);
     }
 
     /// Restores the name bindings saved in redb. Call it at start, before `[hosts]` and the
@@ -170,7 +170,7 @@ impl LanforgeContext {
         let events = self.with_state_mut(|state| state.expire_stale(interval));
         self.inner.discovery.prune_stale(Duration::from_hours(2));
 
-        self.publish_events(&events);
+        self.publish_events(events);
     }
 
     /// Attempts a Just-In-Time lookup for a hostname.

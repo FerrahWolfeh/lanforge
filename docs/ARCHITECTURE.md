@@ -139,7 +139,7 @@ Services implement `AsyncService` (or `SyncService`) and declare a `ServiceSpec`
 - **Readiness**: the daemon reports `READY=1` to systemd once every service is `Online` or settled `Inactive`.
 
 ### 4. Event Bus
-A topic-isolated broadcast bus (`subscribe_system`, `subscribe_network`, `subscribe_dns`, ...) carries events between tasks; a service subscribes only to the topics it needs so unrelated events never wake it. High-frequency events such as neighbor sightings are aggregated before they are published.
+A topic-isolated broadcast bus (`subscribe_system`, `subscribe_network`, `subscribe_dns`, ...) carries events between tasks; a service subscribes only to the topics it needs so unrelated events never wake it. An event is allocated once and every receiver gets the same `Arc` (`SharedEvent`); nothing is allocated when no one listens. High-frequency events such as neighbor sightings are aggregated before they are published.
 
 ---
 

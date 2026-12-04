@@ -231,7 +231,7 @@ pub fn lanforge_rpc(_args: TokenStream, input: TokenStream) -> TokenStream {
         #[derive(serde::Serialize, serde::Deserialize, Debug)]
         pub enum RpcResponse {
             #(#response_variants),*,
-            Event(lanforge_types::events::TimedEvent),
+            Event(std::sync::Arc<lanforge_types::events::TimedEvent>),
             Error(#global_error_type),
         }
 

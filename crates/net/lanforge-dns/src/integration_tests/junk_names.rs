@@ -117,8 +117,8 @@ async fn root_goes_upstream_and_a_junk_loop_is_one_counted_log_line() {
 
     let mut lines: Vec<Arc<QueryLogEntry>> = Vec::new();
     while let Ok(event) = dns_rx.try_recv() {
-        if let LanforgeEvent::Dns(DnsEvent::QueryResolved(entry)) = event.event {
-            lines.push(entry);
+        if let LanforgeEvent::Dns(DnsEvent::QueryResolved(entry)) = &event.event {
+            lines.push(Arc::clone(entry));
         }
     }
     let junk: Vec<_> = lines.iter().filter(|e| e.domain.as_ref() == ":0").collect();

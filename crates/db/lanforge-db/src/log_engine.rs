@@ -160,7 +160,7 @@ impl LogStore for LogDb {
 
     fn record_logs_batch(
         &self,
-        events: &[TimedEvent],
+        events: &[Arc<TimedEvent>],
         bytes_buf: &mut Vec<u8>,
     ) -> Result<(), DbError> {
         self.inner.record_logs_batch(events, bytes_buf)

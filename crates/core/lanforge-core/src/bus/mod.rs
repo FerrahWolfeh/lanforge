@@ -1,12 +1,15 @@
 //! `EventBus` — The internal event communication system for Lanforge.
 //!
 //! This module uses `tokio::sync::broadcast` to provide a thread-safe,
-//! multi-producer multi-consumer event bus.
+//! multi-producer multi-consumer event bus. An event is allocated once and shared: every
+//! receiver (and the global stream) gets the same `Arc`, and a ring slot holds a pointer.
 
 #[cfg(test)]
 pub mod tests;
 
 pub use lanforge_types::events::{LanforgeEvent, TimedEvent};
+use std::sync::Arc;
+
 use tokio::sync::broadcast::{self, Receiver};
 
 pub use lanforge_types::events::{
@@ -49,9 +52,12 @@ impl EventTopic {
     }
 }
 
+/// An event as receivers get it: one allocation shared by every receiver.
+pub type SharedEvent = Arc<TimedEvent>;
+
 pub struct EventBus {
-    global: broadcast::Sender<TimedEvent>,
-    topics: [broadcast::Sender<TimedEvent>; EventTopic::COUNT],
+    global: broadcast::Sender<SharedEvent>,
+    topics: [broadcast::Sender<SharedEvent>; EventTopic::COUNT],
 }
 
 impl EventBus {
@@ -73,61 +79,61 @@ impl EventBus {
 
     /// Subscribes to the global event stream (receives all system events).
     #[must_use]
-    pub fn subscribe(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe(&self) -> Receiver<SharedEvent> {
         self.global.subscribe()
     }
 
     /// Subscribes to an explicit domain topic.
     #[must_use]
-    pub fn subscribe_topic(&self, topic: EventTopic) -> Receiver<TimedEvent> {
+    pub fn subscribe_topic(&self, topic: EventTopic) -> Receiver<SharedEvent> {
         self.topics[topic.index()].subscribe()
     }
 
     /// Subscribes exclusively to system lifecycle and ready events.
     #[must_use]
-    pub fn subscribe_system(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_system(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::System)
     }
 
     /// Subscribes exclusively to network interface, prefix, and discovery trigger events.
     #[must_use]
-    pub fn subscribe_network(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_network(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Network)
     }
 
     /// Subscribes exclusively to host device mutations and DHCP transactions.
     #[must_use]
-    pub fn subscribe_device(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_device(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Device)
     }
 
     /// Subscribes exclusively to DNS resolution, cache, and adblock events.
     #[must_use]
-    pub fn subscribe_dns(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_dns(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Dns)
     }
 
     /// Subscribes exclusively to storage and database lifecycle events.
     #[must_use]
-    pub fn subscribe_storage(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_storage(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Storage)
     }
 
     /// Subscribes exclusively to `PPPoE` connection and keepalive events.
     #[must_use]
-    pub fn subscribe_pppoe(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_pppoe(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Pppoe)
     }
 
     /// Subscribes exclusively to firewall ruleset and dynamic port events.
     #[must_use]
-    pub fn subscribe_firewall(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_firewall(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Firewall)
     }
 
     /// Subscribes exclusively to traffic, NIC tuning, and SQM events.
     #[must_use]
-    pub fn subscribe_traffic(&self) -> Receiver<TimedEvent> {
+    pub fn subscribe_traffic(&self) -> Receiver<SharedEvent> {
         self.subscribe_topic(EventTopic::Traffic)
     }
 
@@ -141,55 +147,42 @@ impl EventBus {
         self.publish_timed(TimedEvent::new(event))
     }
 
-    #[inline]
-    fn send_if_subscribed(tx: &broadcast::Sender<TimedEvent>, event: &TimedEvent) {
-        if tx.receiver_count() > 0 {
-            let _ = tx.send(event.clone());
+    /// The topics `event` goes to (besides the global stream).
+    const fn topics_of(event: &LanforgeEvent) -> &'static [EventTopic] {
+        match event {
+            LanforgeEvent::System(SystemEvent::Shutdown) => &EventTopic::ALL,
+            LanforgeEvent::System(_) => &[EventTopic::System],
+            LanforgeEvent::Network(_) => &[EventTopic::Network],
+            LanforgeEvent::Device(_) => &[EventTopic::Device],
+            LanforgeEvent::Dns(_) => &[EventTopic::Dns],
+            LanforgeEvent::Storage(_) => &[EventTopic::Storage],
+            LanforgeEvent::Pppoe(_) => &[EventTopic::Pppoe, EventTopic::Dns],
+            LanforgeEvent::Firewall(_) => &[EventTopic::Firewall],
+            LanforgeEvent::Traffic(_) => &[EventTopic::Traffic],
         }
     }
 
-    #[inline]
-    fn send_topic(&self, topic: EventTopic, event: &TimedEvent) {
-        Self::send_if_subscribed(&self.topics[topic.index()], event);
-    }
-
+    /// Sends `event` to its topics and the global stream; returns how many global receivers
+    /// got it. Nothing is allocated when nobody listens.
     #[must_use]
     pub fn publish_timed(&self, event: TimedEvent) -> usize {
-        // Dispatch to domain topic channel only when receivers exist
-        match &event.event {
-            LanforgeEvent::System(SystemEvent::Shutdown) => {
-                for topic in EventTopic::ALL {
-                    self.send_topic(topic, &event);
-                }
-            }
-            LanforgeEvent::System(_) => {
-                self.send_topic(EventTopic::System, &event);
-            }
-            LanforgeEvent::Network(_) => {
-                self.send_topic(EventTopic::Network, &event);
-            }
-            LanforgeEvent::Device(_) => {
-                self.send_topic(EventTopic::Device, &event);
-            }
-            LanforgeEvent::Dns(_) => {
-                self.send_topic(EventTopic::Dns, &event);
-            }
-            LanforgeEvent::Storage(_) => {
-                self.send_topic(EventTopic::Storage, &event);
-            }
-            LanforgeEvent::Pppoe(_) => {
-                self.send_topic(EventTopic::Pppoe, &event);
-                self.send_topic(EventTopic::Dns, &event);
-            }
-            LanforgeEvent::Firewall(_) => {
-                self.send_topic(EventTopic::Firewall, &event);
-            }
-            LanforgeEvent::Traffic(_) => {
-                self.send_topic(EventTopic::Traffic, &event);
+        let topics = Self::topics_of(&event.event);
+        let global = self.global.receiver_count() > 0;
+        if !global
+            && !topics
+                .iter()
+                .any(|topic| self.topics[topic.index()].receiver_count() > 0)
+        {
+            return 0;
+        }
+        let event = Arc::new(event);
+        for topic in topics {
+            let tx = &self.topics[topic.index()];
+            if tx.receiver_count() > 0 {
+                let _ = tx.send(Arc::clone(&event));
             }
         }
-
-        if self.global.receiver_count() > 0 {
+        if global {
             self.global.send(event).unwrap_or(0)
         } else {
             0

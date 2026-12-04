@@ -640,7 +640,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             }
                             Err(RecvError::Closed) => break,
                         };
-                        match event.event {
+                        match &event.event {
                             LanforgeEvent::Pppoe(PppoeEvent::SessionUp(session)) => {
                                 if self.active_wan.as_deref() != Some(session.interface.as_str()) {
                                     debug!(wan = %session.interface, "WAN session is up; applying firewall ruleset");
@@ -705,7 +705,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             }
                             Err(RecvError::Closed) => break,
                         };
-                        match event.event {
+                        match &event.event {
                             LanforgeEvent::Firewall(FirewallEvent::PortOpenRequested(req)) => {
                                 debug!(
                                     service = %req.service,

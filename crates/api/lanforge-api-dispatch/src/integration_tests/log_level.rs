@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::ClientContext;
 use lanforge_api::api::{Response, SetLogLevelRequest};
-use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent, TimedEvent};
+use lanforge_core::bus::{EventBus, LanforgeEvent, SharedEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::logging::LogLevels;
@@ -17,7 +17,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 struct Setup {
     client: ClientContext,
     applied: Arc<Mutex<Vec<String>>>,
-    system: Receiver<TimedEvent>,
+    system: Receiver<SharedEvent>,
 }
 
 fn setup(rust_log: Option<&str>) -> Setup {
@@ -56,7 +56,7 @@ fn status(resp: Response) -> LogLevelStatus {
 }
 
 /// The `LogFilterSaved` events published so far.
-fn saved_events(rx: &mut Receiver<TimedEvent>) -> Vec<Option<LogFilter>> {
+fn saved_events(rx: &mut Receiver<SharedEvent>) -> Vec<Option<LogFilter>> {
     let mut out = Vec::new();
     loop {
         match rx.try_recv() {

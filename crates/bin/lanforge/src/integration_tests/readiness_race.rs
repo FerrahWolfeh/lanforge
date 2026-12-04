@@ -234,7 +234,7 @@ async fn test_wan_dependent_waits_hold_readiness() {
         ctx.set_service_detail(held, None);
         tracker.check_pending_at(start + Duration::from_secs(2));
         assert!(matches!(
-            sys_listener.try_recv().map(|e| e.event),
+            sys_listener.try_recv().map(|e| e.event.clone()),
             Ok(LanforgeEvent::System(SystemEvent::SystemReady))
         ));
     }

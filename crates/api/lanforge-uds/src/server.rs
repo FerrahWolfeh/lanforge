@@ -113,7 +113,7 @@ impl AsyncService for ControlService {
                 msg = net_rx.recv() => {
                     match msg {
                         Ok(timed_event) => {
-                            if let LanforgeEvent::Network(NetworkEvent::PrefixChanged(details)) = timed_event.event {
+                            if let LanforgeEvent::Network(NetworkEvent::PrefixChanged(details)) = &timed_event.event {
                                 current_gua = details.gua.map(|p| p.to_addr());
                             }
                         }
@@ -314,7 +314,7 @@ where
         {
             continue;
         }
-        write_rpc_response(writer, &RpcResponse::Event(event), buf).await?;
+        write_rpc_response(writer, &RpcResponse::Event(Arc::new(event)), buf).await?;
     }
 
     if !follow {

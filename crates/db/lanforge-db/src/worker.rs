@@ -14,8 +14,8 @@
 //! All loggable events are immediately recorded in the in-memory `LogDb`.
 
 use lanforge_core::bus::{
-    DeviceEvent, DnsEvent, EventTopic, LanforgeEvent, NetworkEvent, StorageEvent, SystemEvent,
-    TimedEvent,
+    DeviceEvent, DnsEvent, EventTopic, LanforgeEvent, NetworkEvent, SharedEvent, StorageEvent,
+    SystemEvent,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ pub struct DbWorker {
     log_db: Arc<LogDb>,
     full_flush_requested: bool,
     pending_devices: HashMap<MacAddr, PendingDeviceOp>,
-    log_buffer: VecDeque<TimedEvent>,
+    log_buffer: VecDeque<SharedEvent>,
     dns_log_buffer: VecDeque<Arc<QueryLogEntry>>,
     bytes_buf: Vec<u8>,
     storage_rx: Option<mpsc::Receiver<StorageCommand>>,
@@ -385,7 +385,7 @@ impl AsyncService for DbWorker {
                             self.log_buffer.pop_front();
                             self.ctx.db_metrics().dropped_logs.fetch_add(1, Ordering::Relaxed);
                         }
-                        self.log_buffer.push_back(timed_event.clone());
+                        self.log_buffer.push_back(Arc::clone(&timed_event));
                         if self.log_buffer.len() >= 100 {
                             let slice = self.log_buffer.make_contiguous();
                             if let Err(e) = log_db.record_logs_batch(slice, &mut self.bytes_buf) {
