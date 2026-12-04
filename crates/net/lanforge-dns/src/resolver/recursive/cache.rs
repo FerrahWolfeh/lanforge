@@ -65,6 +65,9 @@ pub struct CachedResponse {
     pub is_block: bool,
 }
 
+/// Most entries one insert into a full cache looks at to make room.
+const EVICTION_BATCH: usize = 10;
+
 pub struct DnsCache {
     pub cache: DashMap<CacheKey, CachedResponse>,
     stats: Option<Arc<DnsStats>>,
@@ -154,26 +157,18 @@ impl DnsCache {
     ) {
         let ttl_offsets = ttl_offsets.into();
         key.qname.make_ascii_lowercase();
-        // Enforce capacity (batch random eviction if full)
-        if self.cache.len() as u64 >= self.capacity && self.capacity > 0 {
-            let mut evicted: u64 = 0;
-            let batch_size = 10;
-            let now = Instant::now();
-
-            // First try to find expired ones
-            let before_retain = self.cache.len() as u64;
-            self.cache.retain(|_, v| v.expires_at > now);
-            evicted += before_retain.saturating_sub(self.cache.len() as u64);
-
-            // If still over capacity, remove random ones
-            let keys_to_remove: Vec<CacheKey> = self
+        // Full: drop arbitrary entries until there is room. Expired ones go in the periodic
+        // `cleanup` sweep, never here: a sweep per insert made every miss on a full cache scan
+        // and write-lock every shard.
+        if self.capacity > 0 && self.cache.len() as u64 >= self.capacity {
+            let victims: SmallVec<[CacheKey; EVICTION_BATCH]> = self
                 .cache
                 .iter()
-                .take(batch_size)
+                .take(EVICTION_BATCH)
                 .map(|entry| entry.key().clone())
                 .collect();
-
-            for k in keys_to_remove {
+            let mut evicted: u64 = 0;
+            for k in victims {
                 if (self.cache.len() as u64) < self.capacity {
                     break;
                 }
@@ -181,7 +176,6 @@ impl DnsCache {
                     evicted += 1;
                 }
             }
-
             if evicted > 0
                 && let Some(stats) = &self.stats
             {
@@ -359,13 +353,24 @@ mod tests {
     }
 
     #[test]
-    fn eviction_is_counted() {
+    fn insert_into_a_full_cache_evicts_one_entry_and_counts_it() {
         let stats = Arc::new(DnsStats::new());
-        let cache = DnsCache::new(2, 30, Some(Arc::clone(&stats)));
-        for i in 1..=3 {
-            let key = CacheKey::new(format!("\x05test{i}\x00").into_bytes(), 1, 1);
-            cache.insert(key, vec![0; 64], vec![], 30, CacheEntryKind::Answer);
+        let cache = DnsCache::new(4, 30, Some(Arc::clone(&stats)));
+        let key = |i: u32| CacheKey::new(format!("\x05test{i}\x00").into_bytes(), 1, 1);
+        for i in 1..=4 {
+            cache.insert(key(i), vec![0; 64], vec![], 30, CacheEntryKind::Answer);
         }
-        assert!(stats.cache_evictions.load(Ordering::Relaxed) > 0);
+        // Expired entries wait for the periodic sweep: the insert makes room for itself only.
+        for i in 1..=3 {
+            cache.cache.get_mut(&key(i)).unwrap().expires_at =
+                Instant::now() - Duration::from_secs(1);
+        }
+        cache.insert(key(5), vec![0; 64], vec![], 30, CacheEntryKind::Answer);
+
+        assert!(cache.cache.contains_key(&key(5)));
+        assert_eq!(cache.cache.len(), 4);
+        assert_eq!(stats.cache_evictions.load(Ordering::Relaxed), 1);
+        cache.cleanup();
+        assert!(cache.cache.len() < 4, "the sweep drops the expired ones");
     }
 }
