@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 
 use lanforge_api::api::{HeapUsage, MemoryResponse, Response, RuntimeDbUsage};
 use lanforge_db_core::Stores;
-#[cfg(target_env = "gnu")]
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
 use lanforge_transport::sys::malloc_info;
 
 use crate::ClientContext;
@@ -55,7 +55,7 @@ impl ClientContext {
     }
 }
 
-#[cfg(target_env = "gnu")]
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
 fn heap_usage() -> Option<HeapUsage> {
     let info = malloc_info();
     let bytes = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
@@ -66,7 +66,7 @@ fn heap_usage() -> Option<HeapUsage> {
     })
 }
 
-#[cfg(not(target_env = "gnu"))]
+#[cfg(any(not(target_env = "gnu"), feature = "jemalloc"))]
 const fn heap_usage() -> Option<HeapUsage> {
     None
 }
