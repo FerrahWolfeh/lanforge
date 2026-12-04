@@ -154,7 +154,7 @@ impl BusHandle {
     /// Publishes an event to the bus.
     #[must_use]
     pub fn publish(&self, event: LanforgeEvent) -> usize {
-        self.ctx.bus().publish(event)
+        self.ctx.bus_ref().publish(event)
     }
 }
 
@@ -354,17 +354,23 @@ impl LanforgeContext {
     /// `InterfaceSnapshot::lacks_link`). For service conditions.
     #[must_use]
     pub fn lan_link_wait(&self) -> Option<DormantReason> {
-        let name = self.inner.target_ifname.read().clone()?;
-        self.interfaces_snapshot()
-            .lacks_link(&name)
-            .then_some(DormantReason::WaitingForLink(name))
+        let ifname = self.inner.target_ifname.read();
+        let name = ifname.as_deref()?;
+        let waiting = self
+            .inner
+            .runtime
+            .with_interfaces(|ifaces| ifaces.lacks_link(name))
+            .then(|| DormantReason::WaitingForLink(name.to_owned()));
+        drop(ifname);
+        waiting
     }
 
     /// Why the WAN service must wait: its link `iface` is known to be absent.
     #[must_use]
     pub fn wan_link_wait(&self, iface: &str) -> Option<DormantReason> {
-        self.interfaces_snapshot()
-            .lacks_link(iface)
+        self.inner
+            .runtime
+            .with_interfaces(|ifaces| ifaces.lacks_link(iface))
             .then(|| DormantReason::WaitingForWan(iface.to_string()))
     }
 

@@ -395,7 +395,7 @@ impl Dhcpv4Service {
         let mut cleanup_timer = interval(Duration::from_mins(1));
         // The announced DNS follows the local DNS server being switched and the WAN session.
         let mut dns_listen_sub = self.ctx.config_subscription::<DnsListenConfig>();
-        let mut pppoe_rx = self.ctx.bus().subscribe_pppoe();
+        let mut pppoe_rx = self.ctx.bus_ref().subscribe_pppoe();
 
         loop {
             tokio::select! {

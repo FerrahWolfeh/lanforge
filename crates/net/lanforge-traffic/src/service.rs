@@ -213,7 +213,7 @@ impl<H: TrafficHost> TrafficService<H> {
                 .await;
             self.effective_cpu_mask = resolve_effective_cpu_mask(&self.cfg.tuning.cpu_mask);
             self.tuned_interfaces.clone_from(&tuned);
-            let _ = ctx.bus().publish(LanforgeEvent::Traffic(Box::new(
+            let _ = ctx.bus_ref().publish(LanforgeEvent::Traffic(Box::new(
                 TrafficEvent::TuningApplied {
                     interfaces: tuned,
                     cpu_mask: self.effective_cpu_mask.clone(),
@@ -365,8 +365,8 @@ impl<H: TrafficHost> TrafficService<H> {
         h: &ServiceHandle,
         mut config_sub: ConfigSubscription<TrafficConfig>,
     ) {
-        let mut sys_rx = ctx.bus().subscribe_system();
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
         let mut if_rx = ctx.watch_interfaces();
         let mut wan_rx = ctx.watch_wan();
         // `changed()` only reports later updates: a WAN already up when we subscribe (a PPPoE
@@ -387,7 +387,7 @@ impl<H: TrafficHost> TrafficService<H> {
                             debug!("Stop/shutdown command received");
                             let history = get_traffic_history_snapshot().await;
                             if !history.is_empty() {
-                                let _ = ctx.bus().publish(LanforgeEvent::Storage(
+                                let _ = ctx.bus_ref().publish(LanforgeEvent::Storage(
                                     StorageEvent::SaveTrafficHistory(history),
                                 ));
                             }
@@ -398,7 +398,7 @@ impl<H: TrafficHost> TrafficService<H> {
                             h.request_restart();
                             let history = get_traffic_history_snapshot().await;
                             if !history.is_empty() {
-                                let _ = ctx.bus().publish(LanforgeEvent::Storage(
+                                let _ = ctx.bus_ref().publish(LanforgeEvent::Storage(
                                     StorageEvent::SaveTrafficHistory(history),
                                 ));
                             }
@@ -449,7 +449,7 @@ impl<H: TrafficHost> TrafficService<H> {
                                 debug!("Shutdown signal received");
                                 let history = get_traffic_history_snapshot().await;
                                 if !history.is_empty() {
-                                    let _ = ctx.bus().publish(LanforgeEvent::Storage(
+                                    let _ = ctx.bus_ref().publish(LanforgeEvent::Storage(
                                         StorageEvent::SaveTrafficHistory(history),
                                     ));
                                 }

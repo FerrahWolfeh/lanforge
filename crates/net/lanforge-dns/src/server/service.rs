@@ -424,9 +424,9 @@ impl AsyncService for DnsService {
             None
         };
 
-        let mut bus_rx = ctx.bus().subscribe_dns();
-        let mut sys_rx = ctx.bus().subscribe_system();
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
+        let mut bus_rx = ctx.bus_ref().subscribe_dns();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
         let mut wan_rx = ctx.watch_wan();
         let mut upstreams_sub = ctx.config_subscription::<Vec<UpstreamTarget>>();
         let mut mode_sub = ctx.config_subscription::<UpstreamMode>();

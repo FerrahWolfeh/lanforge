@@ -257,6 +257,11 @@ impl ServiceRuntime {
         self.interfaces_tx.borrow().clone()
     }
 
+    /// Reads the current interface snapshot in place (no copy).
+    pub fn with_interfaces<R>(&self, f: impl FnOnce(&InterfaceSnapshot) -> R) -> R {
+        f(&self.interfaces_tx.borrow())
+    }
+
     #[must_use]
     pub fn watch_interfaces(&self) -> watch::Receiver<InterfaceSnapshot> {
         self.interfaces_tx.subscribe()

@@ -138,8 +138,8 @@ impl AsyncService for WanService {
         // Subscribe before reading the current state: a session that comes up in between is
         // then seen as an event, and one already up is read from the status (PPPoE writes it
         // before publishing `SessionUp`).
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
-        let mut net_rx = ctx.bus().subscribe_network();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
+        let mut net_rx = ctx.bus_ref().subscribe_network();
         let mut if_rx = ctx.watch_interfaces();
 
         let mut current_snapshot = if pppoe_enabled {

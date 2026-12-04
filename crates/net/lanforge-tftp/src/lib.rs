@@ -109,7 +109,7 @@ impl AsyncService for TftpService {
             if !self.cfg.enabled {
                 info!("TFTP service is disabled in configuration.");
                 h.dormant(DormantReason::disabled("tftp.enabled"));
-                let mut bus_rx = ctx.bus().subscribe_system();
+                let mut bus_rx = ctx.bus_ref().subscribe_system();
                 loop {
                     tokio::select! {
                         cmd = h.next_command() => {
@@ -191,7 +191,7 @@ impl AsyncService for TftpService {
 
             let (shutdown_tx, _) = watch::channel(());
             let shutdown_tx_clone = shutdown_tx.clone();
-            let mut bus_rx = ctx.bus().subscribe_system();
+            let mut bus_rx = ctx.bus_ref().subscribe_system();
 
             let cfg_shared = Arc::new(self.cfg.clone());
             let mut reader_handles = Vec::new();

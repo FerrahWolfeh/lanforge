@@ -83,7 +83,7 @@ pub(crate) async fn run_keepalive(
     let mut carrier = wan_carrier(&links.borrow_and_update(), &wan_iface);
     let mut confirming = false;
 
-    let mut bus_rx = ctx.bus().subscribe_system();
+    let mut bus_rx = ctx.bus_ref().subscribe_system();
     let mut read_buf = [0u8; 1500];
 
     loop {
@@ -159,7 +159,7 @@ pub(crate) async fn run_keepalive(
                         max = limit,
                         "Missing LCP Echo-Reply from ISP Access Concentrator"
                     );
-                    let _ = ctx.bus().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveWarning {
+                    let _ = ctx.bus_ref().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveWarning {
                         consecutive_failures: missed,
                         max_failures: limit,
                     }));
@@ -207,7 +207,7 @@ pub(crate) async fn run_keepalive(
                         }
                         // Pairs every KeepaliveWarning run with its end.
                         if missed_before > 0 && failed_echoes == 0 {
-                            let _ = ctx.bus().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveRestored));
+                            let _ = ctx.bus_ref().publish(LanforgeEvent::Pppoe(PppoeEvent::KeepaliveRestored));
                         }
                         if confirming && failed_echoes == 0 {
                             info!("Session confirmed after the WAN carrier returned");

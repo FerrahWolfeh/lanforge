@@ -304,14 +304,14 @@ impl AsyncService for DbWorker {
             ctx.set_storage_handle(StorageHandle::new(tx));
             rx
         });
-        let mut system_rx = ctx.bus().subscribe_system();
-        let mut network_rx = ctx.bus().subscribe_network();
-        let mut device_rx = ctx.bus().subscribe_device();
-        let mut dns_rx = ctx.bus().subscribe_dns();
-        let mut storage_rx_events = ctx.bus().subscribe_storage();
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
-        let mut firewall_rx = ctx.bus().subscribe_firewall();
-        let mut traffic_rx = ctx.bus().subscribe_traffic();
+        let mut system_rx = ctx.bus_ref().subscribe_system();
+        let mut network_rx = ctx.bus_ref().subscribe_network();
+        let mut device_rx = ctx.bus_ref().subscribe_device();
+        let mut dns_rx = ctx.bus_ref().subscribe_dns();
+        let mut storage_rx_events = ctx.bus_ref().subscribe_storage();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
+        let mut firewall_rx = ctx.bus_ref().subscribe_firewall();
+        let mut traffic_rx = ctx.bus_ref().subscribe_traffic();
         let mut flush_interval: Interval = interval(Duration::from_secs(self.cfg.flush_interval));
         let stores = db.stores(Arc::clone(&log_db) as _);
 

@@ -65,8 +65,8 @@ impl Daemon {
 
     /// Runs the daemon's main execution cycle.
     pub async fn run(mut self) -> Result<()> {
-        let sys_rx = self.ctx.bus().subscribe_system();
-        let net_rx = self.ctx.bus().subscribe_network();
+        let sys_rx = self.ctx.bus_ref().subscribe_system();
+        let net_rx = self.ctx.bus_ref().subscribe_network();
 
         self.validate_features();
         self.spawn_services();

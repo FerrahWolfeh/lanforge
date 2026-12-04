@@ -347,7 +347,7 @@ fn handle_events_stream(
     filter: Option<String>,
     initial: Option<usize>,
 ) -> impl Stream<Item = Result<Event, Infallible>> + use<> {
-    let mut rx = state.ctx.bus().subscribe();
+    let mut rx = state.ctx.bus_ref().subscribe();
 
     async_stream::try_stream! {
         // 1. Replay initial history from log_db if requested

@@ -522,12 +522,12 @@ impl<A: NftApplier> AsyncService for NftService<A> {
         ctx: &LanforgeContext,
         h: &ServiceHandle,
     ) -> impl Future<Output = Result<(), CoreError>> + Send {
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
-        let mut fw_rx = ctx.bus().subscribe_firewall();
-        let mut sys_rx = ctx.bus().subscribe_system();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
+        let mut fw_rx = ctx.bus_ref().subscribe_firewall();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
         // `dev:` port forwards follow their device's addresses and the LAN prefix.
-        let mut net_rx = ctx.bus().subscribe_network();
-        let mut dev_rx = ctx.bus().subscribe_device();
+        let mut net_rx = ctx.bus_ref().subscribe_network();
+        let mut dev_rx = ctx.bus_ref().subscribe_device();
         let mut wan_rx = ctx.watch_wan();
         let mut traffic_sub = ctx.config_subscription::<TrafficConfig>();
         let mut pppoe_sub = ctx.config_subscription::<PppoeConfig>();
@@ -699,7 +699,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             // next `recv` lags by one, reapplies, lags... for as long as the ring
                             // stays full.
                             Err(RecvError::Lagged(_)) => {
-                                fw_rx = ctx.bus().subscribe_firewall();
+                                fw_rx = ctx.bus_ref().subscribe_firewall();
                                 self.reapply(&ctx, "bus_lagged").await;
                                 continue;
                             }

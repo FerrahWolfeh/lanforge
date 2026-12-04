@@ -897,7 +897,7 @@ mod tests {
         }
 
         // 2. Noop apply produces zero changes and wakes neither subscription nor bus.
-        let mut sys_rx = ctx.bus().subscribe_system();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
         let before = ctx.config_guard();
         let report = ctx.apply_config(ConfigPatch::new().with_pppoe(initial_pppoe));
         assert!(report.changed.is_empty());
@@ -946,7 +946,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn multi_section_patch_and_burst_coalescing() {
         let ctx = create_test_context();
-        let mut sys_rx = ctx.bus().subscribe_system();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
 
         let patch = ConfigPatch::new()
             .with_ra_prefixes(vec![RAPrefix::ula_dynamic()])

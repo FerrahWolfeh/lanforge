@@ -86,7 +86,7 @@ impl ClientContext {
                 Ok(true) => {}
             }
         }
-        let _ = self.ctx.bus().publish(LanforgeEvent::Network(
+        let _ = self.ctx.bus_ref().publish(LanforgeEvent::Network(
             NetworkEvent::LeaseReleaseRequested { mac, target },
         ));
 
