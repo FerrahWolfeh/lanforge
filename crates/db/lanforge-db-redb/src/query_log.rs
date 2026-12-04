@@ -16,6 +16,7 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 use std::hash::Hash;
 use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -41,14 +42,32 @@ enum StoredAnswer<'a> {
     Text(&'a str),
 }
 
+/// A [`fmt::Write`] that only checks the text written is exactly `rest`, without a buffer.
+struct Spells<'a> {
+    rest: &'a str,
+}
+
+impl fmt::Write for Spells<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.rest = self.rest.strip_prefix(s).ok_or(fmt::Error)?;
+        Ok(())
+    }
+}
+
+/// Whether `value` displays as exactly `text`.
+fn displays_as(value: &dyn fmt::Display, text: &str) -> bool {
+    let mut check = Spells { rest: text };
+    fmt::write(&mut check, format_args!("{value}")).is_ok() && check.rest.is_empty()
+}
+
 impl<'a> StoredAnswer<'a> {
     fn of(answer: Option<&'a str>) -> Self {
         let Some(text) = answer else {
             return Self::None;
         };
         match text.parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) if ip.to_string() == text => Self::V4(ip.octets()),
-            Ok(IpAddr::V6(ip)) if ip.to_string() == text => Self::V6(ip.octets()),
+            Ok(IpAddr::V4(ip)) if displays_as(&ip, text) => Self::V4(ip.octets()),
+            Ok(IpAddr::V6(ip)) if displays_as(&ip, text) => Self::V6(ip.octets()),
             _ => Self::Text(text),
         }
     }
