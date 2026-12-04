@@ -199,6 +199,10 @@ pub struct AdblockFile {
     /// `HH:MM`, local time of the daily list update.
     #[serde(default = "default_refresh_time")]
     pub refresh_time: String,
+    /// Most domains (block and allow rules) one list may compile to; a longer list is refused
+    /// whole. Absent: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_domains: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +225,7 @@ impl Default for AdblockFile {
             blocking_ip_v4: None,
             blocking_ip_v6: None,
             refresh_time: default_refresh_time(),
+            max_domains: None,
             lists: Vec::new(),
             rules: None,
             bypass: Vec::new(),
@@ -299,6 +304,7 @@ impl AdblockFile {
             blocking_ip_v4: cfg.blocking_ip_v4.map(|ip| ip.to_string()),
             blocking_ip_v6: cfg.blocking_ip_v6.map(|ip| ip.to_string()),
             refresh_time: cfg.refresh_time.to_string(),
+            max_domains: cfg.max_domains,
             lists: adblock.lists.clone(),
             rules: adblock.rules.clone(),
             bypass: adblock.bypass.iter().map(ToString::to_string).collect(),
@@ -500,6 +506,7 @@ impl AdblockFile {
                     blocking_ip_v4,
                     blocking_ip_v6,
                     refresh_time,
+                    max_domains: self.max_domains,
                 },
                 sources,
                 lists,
@@ -609,6 +616,7 @@ format = "hosts"
                 blocking_ip_v4: Some(Ipv4Addr::new(192, 0, 2, 1)),
                 blocking_ip_v6: Some("2001:db8::1".parse().unwrap()),
                 refresh_time: TimeOfDay::new(4, 30).unwrap(),
+                max_domains: Some(500_000),
             },
             sources: vec![
                 // File order, not name order.

@@ -19,7 +19,6 @@ use lanforge_types::storage::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::slice;
@@ -37,17 +36,18 @@ pub struct BlockedQueryEntry {
 
 const MAX_HOURLY_CARDINALITY: usize = 2_000;
 
-/// One hour of DNS analytics, stored as an [`HourlyRecord`].
-#[derive(Clone, Default)]
-struct HourlyDnsStats {
+/// One hour of DNS analytics, stored as an [`HourlyRecord`]. Keys decoded from a stored record
+/// borrow its bytes; only keys new in a batch are allocated.
+#[derive(Default)]
+struct HourlyDnsStats<'a> {
     total: u64,
     blocked: u64,
-    domains: BTreeMap<String, u64>,
-    clients: BTreeMap<String, u64>,
+    domains: BTreeMap<Cow<'a, str>, u64>,
+    clients: BTreeMap<Cow<'a, str>, u64>,
     qtypes: BTreeMap<u16, u64>,
-    protocols: BTreeMap<String, u64>,
-    blocked_domains: BTreeMap<String, u64>,
-    blocked_clients: BTreeMap<String, u64>,
+    protocols: BTreeMap<Cow<'a, str>, u64>,
+    blocked_domains: BTreeMap<Cow<'a, str>, u64>,
+    blocked_clients: BTreeMap<Cow<'a, str>, u64>,
     other_domains: u64,
     other_clients: u64,
     other_qtypes: u64,
@@ -55,7 +55,7 @@ struct HourlyDnsStats {
     other_blocked_domains: u64,
     other_blocked_clients: u64,
     /// Answered queries per (client, domain).
-    client_domains: BTreeMap<(String, String), u64>,
+    client_domains: BTreeMap<(Cow<'a, str>, Cow<'a, str>), u64>,
     other_client_domains: u64,
 }
 
@@ -66,17 +66,19 @@ const HOURLY_CODEC: u8 = 2;
 /// An [`HourlyDnsStats`] as stored, positional postcard: `total` and `blocked` stay the first
 /// two fields (see [`HourlyDnsHead`]) and the maps up to `blocked_clients` the next ones (see
 /// [`HourlyView`]); new fields go at the end. `client_domains` holds indexes into `clients` and
-/// `domains` (in key order) instead of repeating their text.
+/// `domains` (in key order) instead of repeating their text. A postcard map is a length and
+/// then its pairs, byte for byte a sequence of tuples, so `M` is a map when writing and a list
+/// of borrowed pairs when reading.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct HourlyRecord<'a> {
+struct HourlyRecord<M, Q> {
     total: u64,
     blocked: u64,
-    domains: Cow<'a, BTreeMap<String, u64>>,
-    clients: Cow<'a, BTreeMap<String, u64>>,
-    qtypes: Cow<'a, BTreeMap<u16, u64>>,
-    protocols: Cow<'a, BTreeMap<String, u64>>,
-    blocked_domains: Cow<'a, BTreeMap<String, u64>>,
-    blocked_clients: Cow<'a, BTreeMap<String, u64>>,
+    domains: M,
+    clients: M,
+    qtypes: Q,
+    protocols: M,
+    blocked_domains: M,
+    blocked_clients: M,
     other_domains: u64,
     other_clients: u64,
     other_qtypes: u64,
@@ -86,6 +88,9 @@ struct HourlyRecord<'a> {
     client_domains: Vec<(u32, u32, u64)>,
     other_client_domains: u64,
 }
+
+/// An [`HourlyRecord`] as read: its maps as stored pairs borrowing their keys.
+type StoredHourly<'a> = HourlyRecord<Vec<(&'a str, u64)>, Vec<(u16, u64)>>;
 
 fn hourly_payload(bytes: &[u8]) -> Result<&[u8], DbError> {
     match bytes.split_first() {
@@ -97,11 +102,18 @@ fn hourly_payload(bytes: &[u8]) -> Result<&[u8], DbError> {
 }
 
 /// Positions of `keys` in iteration order.
-fn key_positions<'a>(keys: impl Iterator<Item = &'a String>) -> HashMap<&'a str, u32> {
-    keys.zip(0..).map(|(key, i)| (key.as_str(), i)).collect()
+fn key_positions<'k>(keys: impl Iterator<Item = &'k Cow<'k, str>>) -> HashMap<&'k str, u32> {
+    keys.zip(0..).map(|(key, i)| (key.as_ref(), i)).collect()
 }
 
-impl HourlyDnsStats {
+/// Stored pairs, in key order, as a map borrowing their keys.
+fn borrowed_map<'a>(rows: &[(&'a str, u64)]) -> BTreeMap<Cow<'a, str>, u64> {
+    rows.iter()
+        .map(|&(key, n)| (Cow::Borrowed(key), n))
+        .collect()
+}
+
+impl<'a> HourlyDnsStats<'a> {
     fn encode(&self) -> Result<Vec<u8>, DbError> {
         let clients = key_positions(self.clients.keys());
         let domains = key_positions(self.domains.keys());
@@ -112,8 +124,8 @@ impl HourlyDnsStats {
             .iter()
             .filter_map(|((client, domain), &n)| {
                 let pair = clients
-                    .get(client.as_str())
-                    .zip(domains.get(domain.as_str()))
+                    .get(client.as_ref())
+                    .zip(domains.get(domain.as_ref()))
                     .map(|(&c, &d)| (c, d, n));
                 if pair.is_none() {
                     other_client_domains += n;
@@ -124,12 +136,12 @@ impl HourlyDnsStats {
         let record = HourlyRecord {
             total: self.total,
             blocked: self.blocked,
-            domains: Cow::Borrowed(&self.domains),
-            clients: Cow::Borrowed(&self.clients),
-            qtypes: Cow::Borrowed(&self.qtypes),
-            protocols: Cow::Borrowed(&self.protocols),
-            blocked_domains: Cow::Borrowed(&self.blocked_domains),
-            blocked_clients: Cow::Borrowed(&self.blocked_clients),
+            domains: &self.domains,
+            clients: &self.clients,
+            qtypes: &self.qtypes,
+            protocols: &self.protocols,
+            blocked_domains: &self.blocked_domains,
+            blocked_clients: &self.blocked_clients,
             other_domains: self.other_domains,
             other_clients: self.other_clients,
             other_qtypes: self.other_qtypes,
@@ -142,20 +154,18 @@ impl HourlyDnsStats {
         Ok(postcard::to_extend(&record, vec![HOURLY_CODEC])?)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self, DbError> {
-        let record: HourlyRecord<'_> = postcard::from_bytes(hourly_payload(bytes)?)?;
-        let clients: Vec<&String> = record.clients.keys().collect();
-        let domains: Vec<&String> = record.domains.keys().collect();
+    fn decode(bytes: &'a [u8]) -> Result<Self, DbError> {
+        let record: StoredHourly<'a> = postcard::from_bytes(hourly_payload(bytes)?)?;
+        let key = |rows: &[(&'a str, u64)], i: u32| {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| rows.get(i))
+                .map(|&(key, _)| Cow::Borrowed(key))
+        };
         let mut other_client_domains = record.other_client_domains;
         let mut client_domains = BTreeMap::new();
         for &(c, d, n) in &record.client_domains {
-            let at = |list: &[&String], i: u32| {
-                usize::try_from(i)
-                    .ok()
-                    .and_then(|i| list.get(i))
-                    .map(|key| (*key).clone())
-            };
-            match at(&clients, c).zip(at(&domains, d)) {
+            match key(&record.clients, c).zip(key(&record.domains, d)) {
                 Some(pair) => {
                     client_domains.insert(pair, n);
                 }
@@ -165,12 +175,12 @@ impl HourlyDnsStats {
         Ok(Self {
             total: record.total,
             blocked: record.blocked,
-            domains: record.domains.into_owned(),
-            clients: record.clients.into_owned(),
-            qtypes: record.qtypes.into_owned(),
-            protocols: record.protocols.into_owned(),
-            blocked_domains: record.blocked_domains.into_owned(),
-            blocked_clients: record.blocked_clients.into_owned(),
+            domains: borrowed_map(&record.domains),
+            clients: borrowed_map(&record.clients),
+            qtypes: record.qtypes.into_iter().collect(),
+            protocols: borrowed_map(&record.protocols),
+            blocked_domains: borrowed_map(&record.blocked_domains),
+            blocked_clients: borrowed_map(&record.blocked_clients),
             other_domains: record.other_domains,
             other_clients: record.other_clients,
             other_qtypes: record.other_qtypes,
@@ -189,7 +199,8 @@ impl RedbDatabase {
     pub(crate) fn hourly_pair_counts(&self, hour: u64) -> (usize, usize, u64) {
         let txn = self.db.begin_read().unwrap();
         let table = txn.open_table(TABLE_DNS_STATS_HOURLY).unwrap();
-        let stats = HourlyDnsStats::decode(table.get(hour).unwrap().unwrap().value()).unwrap();
+        let value = table.get(hour).unwrap().unwrap();
+        let stats = HourlyDnsStats::decode(value.value()).unwrap();
         (
             stats.clients.len(),
             stats.client_domains.len(),
@@ -450,20 +461,33 @@ impl RedbDatabase {
             let mut hourly = write_txn
                 .open_table(TABLE_DNS_STATS_HOURLY)
                 .map_err(|e| DbError::Backend(e.to_string()))?;
-            let mut buckets: HashMap<u64, HourlyDnsStats> = HashMap::with_capacity(2);
+            // The stored records of the batch's hours (one, two at an hour boundary), copied
+            // out so the decoded keys can borrow them while the table is written.
+            let mut stored: Vec<(u64, Option<Vec<u8>>)> = Vec::with_capacity(2);
             for entry in entries {
                 let hour_ts = (entry.timestamp / 3600) * 3600;
-                let stats = match buckets.entry(hour_ts) {
-                    Entry::Occupied(row) => row.into_mut(),
-                    Entry::Vacant(row) => {
-                        let existing = hourly
-                            .get(hour_ts)
-                            .map_err(|e| DbError::Backend(e.to_string()))?
-                            .map(|value| HourlyDnsStats::decode(value.value()))
-                            .transpose()?
-                            .unwrap_or_default();
-                        row.insert(existing)
-                    }
+                if !stored.iter().any(|(hour, _)| *hour == hour_ts) {
+                    let bytes = hourly
+                        .get(hour_ts)
+                        .map_err(|e| DbError::Backend(e.to_string()))?
+                        .map(|value| value.value().to_vec());
+                    stored.push((hour_ts, bytes));
+                }
+            }
+            let mut buckets: HashMap<u64, HourlyDnsStats<'_>> =
+                HashMap::with_capacity(stored.len());
+            for (hour_ts, bytes) in &stored {
+                let stats = bytes
+                    .as_deref()
+                    .map(HourlyDnsStats::decode)
+                    .transpose()?
+                    .unwrap_or_default();
+                buckets.insert(*hour_ts, stats);
+            }
+            for entry in entries {
+                let hour_ts = (entry.timestamp / 3600) * 3600;
+                let Some(stats) = buckets.get_mut(&hour_ts) else {
+                    continue;
                 };
                 // One line stands for `repeats` queries.
                 let n = u64::from(entry.repeats);
@@ -471,7 +495,7 @@ impl RedbDatabase {
                 let client = entry.src_ip.to_string();
                 bump_capped(
                     &mut stats.clients,
-                    client.clone(),
+                    Cow::Owned(client.clone()),
                     n,
                     &mut stats.other_clients,
                 );
@@ -484,7 +508,7 @@ impl RedbDatabase {
                 let protocol = entry.protocol.to_string().to_ascii_lowercase();
                 bump_capped(
                     &mut stats.protocols,
-                    protocol,
+                    Cow::Owned(protocol),
                     n,
                     &mut stats.other_protocols,
                 );
@@ -496,26 +520,26 @@ impl RedbDatabase {
                     stats.blocked += n;
                     bump_capped(
                         &mut stats.blocked_domains,
-                        entry.domain.to_string(),
+                        Cow::Borrowed(&*entry.domain),
                         n,
                         &mut stats.other_blocked_domains,
                     );
                     bump_capped(
                         &mut stats.blocked_clients,
-                        client,
+                        Cow::Owned(client),
                         n,
                         &mut stats.other_blocked_clients,
                     );
                 } else {
                     bump_capped(
                         &mut stats.domains,
-                        entry.domain.to_string(),
+                        Cow::Borrowed(&*entry.domain),
                         n,
                         &mut stats.other_domains,
                     );
                     bump_capped(
                         &mut stats.client_domains,
-                        (entry.src_ip.to_string(), entry.domain.to_string()),
+                        (Cow::Owned(client), Cow::Borrowed(&*entry.domain)),
                         n,
                         &mut stats.other_client_domains,
                     );
@@ -572,15 +596,6 @@ fn for_each_recent_hourly(
     Ok(())
 }
 
-fn load_recent_hourly_stats(db: &RedbDatabase) -> Result<Vec<HourlyDnsStats>, DbError> {
-    let mut buckets = Vec::new();
-    for_each_recent_hourly(db, &mut |bytes| {
-        buckets.push(HourlyDnsStats::decode(bytes)?);
-        Ok(())
-    })?;
-    Ok(buckets)
-}
-
 fn tally_recent_hourly(db: &RedbDatabase) -> Result<HourlyTally, DbError> {
     let mut tally = HourlyTally::default();
     for_each_recent_hourly(db, &mut |bytes| {
@@ -599,17 +614,28 @@ fn ranked(counts: HashMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
     rows
 }
 
-fn top_domains_of_ip(buckets: &[HourlyDnsStats], ip: IpAddr, limit: usize) -> Vec<(String, u64)> {
+/// The domains `ip` queried over the recent hourly buckets.
+fn top_domains_of_ip(
+    db: &RedbDatabase,
+    ip: IpAddr,
+    limit: usize,
+) -> Result<Vec<(String, u64)>, DbError> {
     let ip = ip.to_string();
     let mut counts = HashMap::<String, u64>::new();
-    for bucket in buckets {
+    for_each_recent_hourly(db, &mut |bytes| {
+        let bucket = HourlyDnsStats::decode(bytes)?;
         for ((client, domain), count) in &bucket.client_domains {
             if *client == ip {
-                *counts.entry(domain.clone()).or_default() += count;
+                if let Some(total) = counts.get_mut(domain.as_ref()) {
+                    *total += count;
+                } else {
+                    counts.insert(domain.to_string(), *count);
+                }
             }
         }
-    }
-    ranked(counts, limit)
+        Ok(())
+    })?;
+    Ok(ranked(counts, limit))
 }
 
 /// Per client: queries and blocked queries, a client seen only blocked included.
@@ -1005,11 +1031,7 @@ impl LogStore for RedbDatabase {
         limit: usize,
     ) -> Result<Vec<(String, u64)>, DbError> {
         if let Ok(ip) = client.parse::<IpAddr>() {
-            return Ok(top_domains_of_ip(
-                &load_recent_hourly_stats(self)?,
-                ip,
-                limit,
-            ));
+            return top_domains_of_ip(self, ip, limit);
         }
         let client_ip: Option<IpAddr> = client.parse().ok();
         let client_mac: Option<MacAddr> = client.parse().ok();

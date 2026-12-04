@@ -3,6 +3,7 @@ use lanforge_types::identifiers::{Duid, MacAddr};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// High-performance DNS hot-path indices.
 ///
@@ -12,9 +13,9 @@ use std::net::IpAddr;
 pub struct Indices {
     /// DUID to MAC index for `DHCPv6` correlation.
     pub duid_index: HashMap<Duid, MacAddr>,
-    /// Hostname (lowercase) → MAC index.
+    /// Hostname (lowercase) → MAC index. Shared keys: every state write clones the indices.
     #[serde(skip)]
-    pub name_index: HashMap<String, MacAddr>,
+    pub name_index: HashMap<Arc<str>, MacAddr>,
     /// IP address → MAC index.
     #[serde(skip)]
     pub ip_index: HashMap<IpAddr, MacAddr>,
@@ -40,6 +41,15 @@ impl Indices {
         }
     }
 
+    /// Points `name` at `mac`, allocating the key only for a name not indexed yet.
+    fn bind_name(&mut self, name: &str, mac: MacAddr) {
+        if let Some(held) = self.name_index.get_mut(name) {
+            *held = mac;
+        } else {
+            self.name_index.insert(Arc::from(name), mac);
+        }
+    }
+
     /// Indexes `dev` under `mac`. A name follows the last device indexed with it, except that a
     /// non-static device never takes a static host's name (`is_static` tells which MACs are):
     /// the admin named that host in `[hosts]`, and `dev:<name>` already resolves it first.
@@ -50,20 +60,22 @@ impl Indices {
         is_static: impl Fn(&MacAddr) -> bool,
     ) {
         if !dev.hostname.name.is_empty() {
+            let lower;
             let key = if dev.hostname.name.bytes().any(|b| b.is_ascii_uppercase()) {
-                dev.hostname.name.to_ascii_lowercase()
+                lower = dev.hostname.name.to_ascii_lowercase();
+                lower.as_str()
             } else {
-                dev.hostname.name.clone()
+                dev.hostname.name.as_str()
             };
             let static_holder = self
                 .name_index
-                .get(&key)
+                .get(key)
                 .is_some_and(|held| *held != mac && is_static(held));
             if dev.is_static() || !static_holder {
-                self.name_index.insert(key, mac);
+                self.bind_name(key, mac);
             }
         }
-        self.name_index.insert(dev.dns_fallback.clone(), mac);
+        self.bind_name(&dev.dns_fallback, mac);
 
         if let Some(duid) = &dev.duid {
             self.duid_index.insert(duid.clone(), mac);

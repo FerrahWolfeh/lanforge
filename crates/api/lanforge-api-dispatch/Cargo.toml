@@ -31,6 +31,8 @@ hotpath = [
     "dep:hotpath",
     "lanforge-core/hotpath",
 ]
+# The daemon allocates with jemalloc: glibc's malloc statistics describe nothing.
+jemalloc = []
 [dev-dependencies]
 lanforge-db = { workspace = true }
 tempfile = { workspace = true }

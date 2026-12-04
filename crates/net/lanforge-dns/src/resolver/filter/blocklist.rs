@@ -8,9 +8,7 @@ use lanforge_types::network::dns::adblock::syntax::MatchFlags;
 use tracing::{error, warn};
 
 use crate::error::DnsError;
-use crate::resolver::filter::engine::{
-    DiskFilterMap, build_fst_map, encode_reversed_domain, encode_val, reverse_domain_key,
-};
+use crate::resolver::filter::engine::{DiskFilterMap, FstKeys, encode_reversed_domain};
 
 /// Most lists one index holds: one bit each in a `u64` mask.
 pub const MAX_LISTS: usize = 64;
@@ -109,13 +107,11 @@ impl DiskBlocklist {
 
     /// A single block list from a set of domains (wildcard rules), written to `path`.
     pub fn build(domains: HashSet<String>, path: &Path, _lru_cap: usize) -> Result<Self, DnsError> {
-        let mut rules = Vec::with_capacity(domains.len());
-        for domain in domains {
-            if let Some(rev_key) = reverse_domain_key(&domain) {
-                rules.push((rev_key, encode_val(MatchFlags::wildcard(), 0)));
-            }
+        let mut keys = FstKeys::new(0);
+        for domain in &domains {
+            keys.push(domain, MatchFlags::wildcard());
         }
-        build_fst_map(rules, path)?;
+        keys.write_fst(path)?;
         Ok(Self {
             lists: Box::new([ListIndex {
                 id: 0,

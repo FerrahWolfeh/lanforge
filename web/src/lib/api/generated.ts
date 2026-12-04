@@ -44,7 +44,12 @@ blocking_ip_v6?: string | null | null, refresh_time?: TimeOfDay | null, };
 /**
  * Adblock configuration as stored in DB.
  */
-export type AdblockDbConfig = { enabled: boolean, blocking_mode: BlockingMode, blocking_ip_v4: string | null, blocking_ip_v6: string | null, refresh_time: TimeOfDay, };
+export type AdblockDbConfig = { enabled: boolean, blocking_mode: BlockingMode, blocking_ip_v4: string | null, blocking_ip_v6: string | null, refresh_time: TimeOfDay, 
+/**
+ * Most block/allow rules one list may compile to; a longer list is refused whole.
+ * `None` = no limit.
+ */
+max_domains: number | null, };
 
 /**
  * Groups for a device to join and leave; `bypass` absent leaves it as it is.

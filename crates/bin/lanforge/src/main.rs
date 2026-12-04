@@ -27,8 +27,11 @@ use sd_notify::{NotifyState, notify};
 use std::time::{Duration, Instant};
 use std::{env, process};
 use tokio::runtime::{Builder, Handle};
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
 use tokio::task::spawn_blocking;
-use tokio::time::{MissedTickBehavior, interval};
+#[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
+use tokio::time::MissedTickBehavior;
+use tokio::time::interval;
 use tracing::{info, warn};
 use tracing_subscriber::util::SubscriberInitExt;
 

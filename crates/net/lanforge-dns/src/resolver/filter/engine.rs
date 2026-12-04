@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
+use std::mem;
 use std::path::Path;
 
 use fst::raw::{Fst, Output};
@@ -185,74 +186,142 @@ impl DiskFilterMap {
     }
 }
 
-/// Builds an FST Map from parsed rules into a file atomically.
-pub fn build_fst_map(
-    mut rules: Vec<(String, u64)>, // (reversed_key, encoded_val)
-    target_path: &Path,
-) -> Result<(), DnsError> {
-    // Sort uniquely by reversed key
-    rules.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+/// One entry of [`FstKeys`]: its key's place in the shared buffer and its rule's flags.
+#[derive(Clone, Copy)]
+struct FstKey {
+    start: u32,
+    len: u8,
+    flags: MatchFlags,
+}
 
-    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        let _ = fs::create_dir_all(parent);
+/// The reversed-domain keys of one list's FST, packed in a single buffer with an 8-byte index
+/// entry each (the list's index is the same for all): a list of a million domains costs a few
+/// tens of MB to compile, not one `String` per domain twice over.
+pub struct FstKeys {
+    source_idx: u16,
+    bytes: Vec<u8>,
+    keys: Vec<FstKey>,
+}
+
+impl FstKeys {
+    #[must_use]
+    pub const fn new(source_idx: u16) -> Self {
+        Self {
+            source_idx,
+            bytes: Vec::new(),
+            keys: Vec::new(),
+        }
     }
 
-    let tmp_file = tempfile::Builder::new()
-        .prefix("lanforge-filter-")
-        .suffix(".fst.tmp")
-        .tempfile_in(parent)
-        .map_err(|e| DnsError::Generic(format!("Failed to create tempfile: {e}")))?;
+    /// Room for `bytes` of key text and `keys` entries. A large allocation is mapped lazily,
+    /// so reserving the list's size up front costs only the pages the keys fill.
+    #[must_use]
+    pub fn with_capacity(source_idx: u16, bytes: usize, keys: usize) -> Self {
+        Self {
+            source_idx,
+            bytes: Vec::with_capacity(bytes),
+            keys: Vec::with_capacity(keys),
+        }
+    }
 
-    let mut writer = BufWriter::new(tmp_file);
-    let mut builder = MapBuilder::new(&mut writer)
-        .map_err(|e| DnsError::Generic(format!("MapBuilder creation failed: {e}")))?;
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
 
-    let mut last_key: Option<String> = None;
-    let mut last_val: u64 = 0;
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
 
-    for (key, val) in rules {
-        if let Some(prev) = &last_key {
-            if prev == &key {
-                // Combine flags for duplicate key
-                let (prev_flags, prev_src) = decode_val(last_val);
-                let (cur_flags, _) = decode_val(val);
-                let combined_flags = MatchFlags(prev_flags.0 | cur_flags.0);
-                last_val = encode_val(combined_flags, prev_src);
-                continue;
-            } else {
-                builder
-                    .insert(prev.as_bytes(), last_val)
-                    .map_err(|e| DnsError::Generic(format!("FST insertion error: {e}")))?;
+    /// Adds `domain` (reversed) with `flags`; `false` when it is not a valid domain key.
+    pub fn push(&mut self, domain: &str, flags: MatchFlags) -> bool {
+        let mut buf = [0u8; 256];
+        let (Some(len), Ok(start)) = (
+            encode_reversed_domain(domain, &mut buf),
+            u32::try_from(self.bytes.len()),
+        ) else {
+            return false;
+        };
+        let Ok(len8) = u8::try_from(len) else {
+            return false;
+        };
+        self.bytes.extend_from_slice(&buf[..len]);
+        self.keys.push(FstKey {
+            start,
+            len: len8,
+            flags,
+        });
+        true
+    }
+
+    fn key(&self, k: FstKey) -> &[u8] {
+        let start = k.start as usize;
+        &self.bytes[start..start + usize::from(k.len)]
+    }
+
+    /// Writes the keys to `target_path` as an FST map (via a tempfile renamed into place). A key
+    /// added more than once maps to the union of its flags.
+    pub fn write_fst(mut self, target_path: &Path) -> Result<(), DnsError> {
+        let mut keys = mem::take(&mut self.keys);
+        keys.sort_unstable_by(|a, b| self.key(*a).cmp(self.key(*b)));
+
+        let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let tmp_file = tempfile::Builder::new()
+            .prefix("lanforge-filter-")
+            .suffix(".fst.tmp")
+            .tempfile_in(parent)
+            .map_err(|e| DnsError::Generic(format!("Failed to create tempfile: {e}")))?;
+
+        let mut writer = BufWriter::new(tmp_file);
+        let mut builder = MapBuilder::new(&mut writer)
+            .map_err(|e| DnsError::Generic(format!("MapBuilder creation failed: {e}")))?;
+
+        let mut pending: Option<(&[u8], MatchFlags)> = None;
+        for k in keys {
+            let key = self.key(k);
+            match pending {
+                Some((prev, flags)) if prev == key => {
+                    pending = Some((prev, MatchFlags(flags.0 | k.flags.0)));
+                }
+                _ => {
+                    if let Some((prev, flags)) = pending {
+                        builder
+                            .insert(prev, encode_val(flags, self.source_idx))
+                            .map_err(|e| DnsError::Generic(format!("FST insertion error: {e}")))?;
+                    }
+                    pending = Some((key, k.flags));
+                }
             }
         }
-        last_key = Some(key);
-        last_val = val;
-    }
+        if let Some((prev, flags)) = pending {
+            builder
+                .insert(prev, encode_val(flags, self.source_idx))
+                .map_err(|e| DnsError::Generic(format!("FST insertion error: {e}")))?;
+        }
 
-    if let Some(prev) = last_key {
         builder
-            .insert(prev.as_bytes(), last_val)
-            .map_err(|e| DnsError::Generic(format!("FST insertion error: {e}")))?;
+            .finish()
+            .map_err(|e| DnsError::Generic(format!("MapBuilder finish failed: {e}")))?;
+
+        writer
+            .flush()
+            .map_err(|e| DnsError::Generic(format!("MapBuilder flush failed: {e}")))?;
+
+        let tmp_file = writer
+            .into_inner()
+            .map_err(|e| DnsError::Generic(format!("Buffer unwrap failed: {e}")))?;
+
+        tmp_file
+            .persist(target_path)
+            .map_err(|e| DnsError::Generic(format!("Atomic persist failed: {e}")))?;
+
+        Ok(())
     }
-
-    builder
-        .finish()
-        .map_err(|e| DnsError::Generic(format!("MapBuilder finish failed: {e}")))?;
-
-    writer
-        .flush()
-        .map_err(|e| DnsError::Generic(format!("MapBuilder flush failed: {e}")))?;
-
-    let tmp_file = writer
-        .into_inner()
-        .map_err(|e| DnsError::Generic(format!("Buffer unwrap failed: {e}")))?;
-
-    tmp_file
-        .persist(target_path)
-        .map_err(|e| DnsError::Generic(format!("Atomic persist failed: {e}")))?;
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -264,46 +333,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fst_path = dir.path().join("test.fst");
 
-        let mut entries = Vec::new();
+        let mut entries = FstKeys::new(7);
 
         // 1. Wildcard: example.com (SELF | SUBDOMAINS)
-        let k1 = reverse_domain_key("example.com").unwrap();
-        entries.push((k1, encode_val(MatchFlags::wildcard(), 1)));
+        entries.push("example.com", MatchFlags::wildcard());
 
         // 2. Exact only: exact-only.com (SELF)
-        let k2 = reverse_domain_key("exact-only.com").unwrap();
-        entries.push((k2, encode_val(MatchFlags::exact(), 2)));
+        entries.push("exact-only.com", MatchFlags::exact());
 
         // 3. Subdomains only: *.subonly.com (SUBDOMAINS)
-        let k3 = reverse_domain_key("subonly.com").unwrap();
-        entries.push((k3, encode_val(MatchFlags::subdomains_only(), 3)));
+        entries.push("subonly.com", MatchFlags::subdomains_only());
 
         // 4. Important: important.com (SELF | SUBDOMAINS | IMPORTANT)
-        let k4 = reverse_domain_key("important.com").unwrap();
-        entries.push((k4, encode_val(MatchFlags::wildcard().with_important(), 4)));
+        entries.push("important.com", MatchFlags::wildcard().with_important());
 
-        build_fst_map(entries, &fst_path).unwrap();
+        // 5. A key listed twice maps to the union of its flags.
+        entries.push("dup.com", MatchFlags::exact());
+        entries.push("dup.com", MatchFlags::subdomains_only());
+
+        entries.write_fst(&fst_path).unwrap();
 
         let filter = DiskFilterMap::open(&fst_path).unwrap();
 
         // Check 1: example.com -> matches exact
         let m = filter.match_domain("example.com").unwrap();
-        assert_eq!(m.source_idx, 1);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_self());
 
         // Check 1b: sub.example.com -> matches wildcard
         let m = filter.match_domain("sub.example.com").unwrap();
-        assert_eq!(m.source_idx, 1);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_subdomains());
 
         // Check 1c: deep.sub.example.com -> matches wildcard
         let m = filter.match_domain("deep.sub.example.com").unwrap();
-        assert_eq!(m.source_idx, 1);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_subdomains());
 
         // Check 2: exact-only.com -> matches exact
         let m = filter.match_domain("exact-only.com").unwrap();
-        assert_eq!(m.source_idx, 2);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_self());
 
         // Check 2b: sub.exact-only.com -> SHOULD NOT MATCH (exact only!)
@@ -314,13 +383,23 @@ mod tests {
 
         // Check 3b: sub.subonly.com -> matches!
         let m = filter.match_domain("sub.subonly.com").unwrap();
-        assert_eq!(m.source_idx, 3);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_subdomains());
 
         // Check 4: important.com and sub.important.com -> matches with important
         let m = filter.match_domain("sub.important.com").unwrap();
-        assert_eq!(m.source_idx, 4);
+        assert_eq!(m.source_idx, 7);
         assert!(m.flags.is_important());
+
+        // Check 5: both entries of dup.com count
+        assert!(filter.match_domain("dup.com").unwrap().flags.is_self());
+        assert!(
+            filter
+                .match_domain("a.dup.com")
+                .unwrap()
+                .flags
+                .is_subdomains()
+        );
 
         // Check clean domain -> None
         assert_eq!(filter.match_domain("google.com"), None);

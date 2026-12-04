@@ -18,6 +18,8 @@ use tokio::time::sleep;
 use tokio::time::{self, interval_at};
 
 #[cfg(feature = "adblock")]
+use crate::error::DnsError;
+#[cfg(feature = "adblock")]
 use crate::resolver::AdBlocker;
 #[cfg(feature = "adblock")]
 use crate::resolver::filter::DiskBlocklist;
@@ -313,6 +315,7 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
                                 let url = entry.url.clone();
                                 let s_dir = sources_dir.clone();
                                 let format = entry.format;
+                                let max_domains = db_cfg.max_domains.map(u64::from);
 
                                 let comp_res = spawn_blocking(move || {
                                     let text = String::from_utf8_lossy(&body);
@@ -325,6 +328,7 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
                                         etag,
                                         last_modified,
                                         &s_dir,
+                                        max_domains,
                                     )
                                 })
                                 .await;
@@ -341,8 +345,16 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
                                         manifest.sources.insert(source_id, s_entry);
                                     }
                                     Ok(Err(e)) => {
-                                        failed_sources += 1;
-                                        error!(url = %entry.url, error = %e, "Adblock: compilation error");
+                                        // A list over `max_domains` stays over it until the
+                                        // list or the limit changes (the latter refreshes):
+                                        // retrying sooner would only download it again.
+                                        let refused = matches!(e, DnsError::ListTooLarge { .. });
+                                        if refused {
+                                            warn!(url = %entry.url, error = %e, "Adblock: list refused");
+                                        } else {
+                                            failed_sources += 1;
+                                            error!(url = %entry.url, error = %e, "Adblock: compilation error");
+                                        }
                                         let m_entry = manifest
                                             .sources
                                             .entry(source_id)
@@ -372,7 +384,9 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
                                             .unwrap_or_default()
                                             .as_secs();
                                         m_entry.last_error = Some(e.to_string());
-                                        m_entry.consecutive_failures += 1;
+                                        if !refused {
+                                            m_entry.consecutive_failures += 1;
+                                        }
                                     }
                                     Err(e) => {
                                         failed_sources += 1;
@@ -442,7 +456,7 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
 
                     if active_source_ids.is_empty() && !configured_sources.is_empty() {
                         warn!(
-                            "Adblock: all configured sources failed to download and no cached artifacts exist; preserving existing blocklist"
+                            "Adblock: no configured list could be loaded (download failed or list refused) and none is cached; preserving existing blocklist"
                         );
                         let _ = manifest.save_atomic(&manifest_path);
                     } else if let Some(bl) = load_lists(&sources_dir, active_lists).await {
@@ -567,6 +581,14 @@ pub fn spawn_adblock_manager(ctx: Arc<DnsContext>) -> JoinHandle<()> {
                                     target = %target_time.format("%Y-%m-%d %H:%M:%S"),
                                     "Adblock: refresh time changed, rescheduled"
                                 );
+                            }
+                            if delta.new.max_domains != delta.old.max_domains {
+                                info!(
+                                    max_domains = ?delta.new.max_domains,
+                                    "Adblock: max_domains changed, recompiling the lists"
+                                );
+                                force_refresh = true;
+                                break;
                             }
                             if delta.new.enabled && filter.blocklist_size() == 0 {
                                 info!("Adblock: enabled with no list loaded, refreshing");

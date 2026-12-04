@@ -76,7 +76,7 @@ hotpath-alloc = [
     "lanforge-discovery/hotpath-alloc",
     "lanforge-db/hotpath-alloc",
 ]
-jemalloc = ["dep:tikv-jemallocator"]
+jemalloc = ["dep:tikv-jemallocator", "lanforge-api-dispatch/jemalloc"]
 
 
 # DNS Upstream Protocols (Forwarding)

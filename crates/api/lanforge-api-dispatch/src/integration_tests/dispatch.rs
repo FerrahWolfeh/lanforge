@@ -282,6 +282,7 @@ async fn test_dispatch_system_config_import_export() {
                 hour: 4,
                 minute: 30,
             },
+            max_domains: None,
         },
         dns_adblock_urls: if cfg!(feature = "adblock") {
             vec![AdblockUrlEntry {

@@ -76,6 +76,9 @@ enabled = true
 blocking_mode = "nxdomain"
 # Daily list update, local time.
 refresh_time = "03:00"
+# Most domains one list may compile to: a longer list is refused whole (and reported), which
+# bounds the memory a list update takes on a small router. Absent: no limit.
+# max_domains = 500000
 # The global layer: lists and a rules file every client gets.
 lists = ["stevenblack"]
 # Manual rules, one per line: `||ads.example^` blocks, `@@||bank.example^` allows.
