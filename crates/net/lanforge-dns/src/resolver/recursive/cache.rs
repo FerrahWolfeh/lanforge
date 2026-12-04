@@ -60,9 +60,21 @@ pub enum CacheEntryKind {
 pub struct CachedResponse {
     pub data: Bytes,
     pub created_at: Instant,
-    pub expires_at: Instant,
-    pub ttl_offsets: SmallVec<[usize; 8]>,
+    /// Seconds from `created_at` until the entry expires.
+    pub ttl: u32,
+    pub ttl_offsets: SmallVec<[u16; 8]>,
     pub is_block: bool,
+}
+
+// The table holds `cache_size` of these inline (rounded up to a power of two per shard).
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<CachedResponse>() <= 80);
+
+impl CachedResponse {
+    #[must_use]
+    pub fn expires_at(&self) -> Instant {
+        self.created_at + Duration::from_secs(u64::from(self.ttl))
+    }
 }
 
 /// Most entries one insert into a full cache looks at to make room.
@@ -98,7 +110,7 @@ impl DnsCache {
 
         let entry = self.cache.get(&key)?;
         let now = Instant::now();
-        if now >= entry.expires_at {
+        if now >= entry.expires_at() {
             drop(entry);
             self.cache.remove(&key);
             return None;
@@ -116,7 +128,7 @@ impl DnsCache {
 
         // 2. TTL Scrubbing
         if elapsed > 0 {
-            for &offset in &entry.ttl_offsets {
+            for offset in entry.ttl_offsets.iter().map(|&o| usize::from(o)) {
                 if offset + 4 <= out.len() {
                     let current_ttl = u32::from_be_bytes([
                         out[offset],
@@ -151,11 +163,10 @@ impl DnsCache {
         &self,
         mut key: CacheKey,
         response_data: Vec<u8>,
-        ttl_offsets: impl Into<SmallVec<[usize; 8]>>,
+        ttl_offsets: SmallVec<[u16; 8]>,
         min_ttl_found: u32,
         kind: CacheEntryKind,
     ) {
-        let ttl_offsets = ttl_offsets.into();
         key.qname.make_ascii_lowercase();
         // Full: drop arbitrary entries until there is room. Expired ones go in the periodic
         // `cleanup` sweep, never here: a sweep per insert made every miss on a full cache scan
@@ -193,12 +204,10 @@ impl DnsCache {
             min_ttl_found
         };
 
-        let ttl_secs = u64::from(effective_ttl.max(self.min_ttl));
-
         let cached_response = CachedResponse {
             data: Bytes::from(response_data),
             created_at: now,
-            expires_at: now + Duration::from_secs(ttl_secs),
+            ttl: effective_ttl.max(self.min_ttl),
             ttl_offsets,
             is_block: kind == CacheEntryKind::Block,
         };
@@ -240,7 +249,7 @@ impl DnsCache {
                 } else {
                     "wire-error".to_string()
                 };
-                let ttl = value.expires_at.saturating_duration_since(now).as_secs();
+                let ttl = value.expires_at().saturating_duration_since(now).as_secs();
                 (name, kind, data, ttl)
             })
             .collect()
@@ -248,7 +257,7 @@ impl DnsCache {
 
     pub fn cleanup(&self) {
         let now = Instant::now();
-        self.cache.retain(|_, v| v.expires_at > now);
+        self.cache.retain(|_, v| v.expires_at() > now);
         #[cfg(feature = "hotpath")]
         {
             hotpath::gauge!("dns_cache_size").set(self.cache.len() as f64);
@@ -270,7 +279,7 @@ impl DnsCache {
 
             // Heuristic memory usage: key size + data size + fixed overhead
             total_mem += (key.qname.len() + value.data.len() + 64) as u64;
-            total_ttl += value.expires_at.saturating_duration_since(now).as_secs();
+            total_ttl += value.expires_at().saturating_duration_since(now).as_secs();
         }
 
         let avg_ttl = total_ttl.checked_div(count).unwrap_or(0);
@@ -319,7 +328,7 @@ mod tests {
         cache.insert(
             key.clone(),
             resp_data,
-            vec![ttl_offset],
+            smallvec::smallvec![ttl_offset as u16],
             60,
             CacheEntryKind::Answer,
         );
@@ -342,8 +351,14 @@ mod tests {
     fn expired_entries_miss() {
         let cache = DnsCache::new(10, 30, None);
         let key = CacheKey::new(b"\x04test\x00", 1, 1);
-        cache.insert(key.clone(), vec![0; 64], vec![], 1, CacheEntryKind::Answer);
-        cache.cache.get_mut(&key).unwrap().expires_at = Instant::now() - Duration::from_secs(1);
+        cache.insert(
+            key.clone(),
+            vec![0; 64],
+            SmallVec::new(),
+            1,
+            CacheEntryKind::Answer,
+        );
+        cache.cache.get_mut(&key).unwrap().created_at -= Duration::from_secs(31);
 
         let mut data = vec![0u8; 12];
         data[5] = 1; // QDCOUNT = 1
@@ -358,14 +373,25 @@ mod tests {
         let cache = DnsCache::new(4, 30, Some(Arc::clone(&stats)));
         let key = |i: u32| CacheKey::new(format!("\x05test{i}\x00").into_bytes(), 1, 1);
         for i in 1..=4 {
-            cache.insert(key(i), vec![0; 64], vec![], 30, CacheEntryKind::Answer);
+            cache.insert(
+                key(i),
+                vec![0; 64],
+                SmallVec::new(),
+                30,
+                CacheEntryKind::Answer,
+            );
         }
         // Expired entries wait for the periodic sweep: the insert makes room for itself only.
         for i in 1..=3 {
-            cache.cache.get_mut(&key(i)).unwrap().expires_at =
-                Instant::now() - Duration::from_secs(1);
+            cache.cache.get_mut(&key(i)).unwrap().created_at -= Duration::from_secs(31);
         }
-        cache.insert(key(5), vec![0; 64], vec![], 30, CacheEntryKind::Answer);
+        cache.insert(
+            key(5),
+            vec![0; 64],
+            SmallVec::new(),
+            30,
+            CacheEntryKind::Answer,
+        );
 
         assert!(cache.cache.contains_key(&key(5)));
         assert_eq!(cache.cache.len(), 4);

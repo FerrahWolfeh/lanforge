@@ -497,9 +497,9 @@ impl<'a> WireResponseScanner<'a> {
     }
 
     /// Identifies all TTL field offsets in the response (Answers, Authorities, and Additionals).
-    /// Returns (offsets, `min_ttl`).
+    /// Returns (offsets, `min_ttl`); a DNS message is at most 65535 bytes, so offsets fit `u16`.
     #[must_use]
-    pub fn scan_ttls(&self) -> (SmallVec<[usize; 8]>, u32) {
+    pub fn scan_ttls(&self) -> (SmallVec<[u16; 8]>, u32) {
         let Some(header) = WireHeader::parse(self.data) else {
             return (SmallVec::new(), 0);
         };
@@ -514,7 +514,7 @@ impl<'a> WireResponseScanner<'a> {
 
         let record_count =
             header.ancount() as usize + header.nscount() as usize + header.arcount() as usize;
-        let mut offsets = SmallVec::<[usize; 8]>::with_capacity(record_count);
+        let mut offsets = SmallVec::<[u16; 8]>::with_capacity(record_count);
         let mut min_ttl = u32::MAX;
 
         for _ in 0..record_count {
@@ -537,6 +537,9 @@ impl<'a> WireResponseScanner<'a> {
             }
 
             let ttl_offset = pos + 4;
+            let Ok(ttl_at) = u16::try_from(ttl_offset) else {
+                break;
+            };
             let mut ttl = u32::from_be_bytes([
                 self.data[ttl_offset],
                 self.data[ttl_offset + 1],
@@ -570,7 +573,7 @@ impl<'a> WireResponseScanner<'a> {
             if ttl < min_ttl {
                 min_ttl = ttl;
             }
-            offsets.push(ttl_offset);
+            offsets.push(ttl_at);
 
             let rdlen = u16::from_be_bytes([self.data[pos + 8], self.data[pos + 9]]) as usize;
             pos += 10 + rdlen;
