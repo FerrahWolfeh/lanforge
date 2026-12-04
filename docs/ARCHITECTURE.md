@@ -12,7 +12,7 @@ The system is built on a **device-first** philosophy. Lanforge maintains the pri
 
 ### Key Design Decisions:
 - **Reactive State Machine**: Services are actors that react to events or query a central context.
-- **CoW (Copy-on-Write) State**: The global state uses `Arc::make_mut` to allow lock-free reads for most services while maintaining safe, atomic updates.
+- **Double-buffered State**: readers load the published copy wait-free; the writer edits a second copy in place and swaps it in, so a write moves only what it changes.
 - **Intent-Based Mutations**: State changes are never direct; they are requested via a `DeviceUpdate` protocol.
 - **Files are config, redb is state**: `/etc/lanforge/lanforge.toml` (plus line-oriented bulk files such as `adblock/*.rules`) is the only source of configuration. The embedded database holds state only: devices, leases, users, tokens, statistics, the last known LAN prefix.
 - **Bad config never takes the network down**: an invalid entry is skipped and reported as a config issue; a section that cannot be read is set aside and the live value stays as it was.
@@ -89,7 +89,7 @@ graph TD
 | :--- | :---: | :--- |
 | `lanforge-types` | L0 | Fundamental domain types (`Device`, `MacAddr`, `Duid`), shared events, and update protocols. No workspace dependencies. |
 | `lanforge-macros` | L0 | Internal procedural macros (`EnumRepr`, `Identifier`) and boilerplate. |
-| `lanforge-core` | L1 | The "Brain". Manages the `LanforgeContext`, Copy-on-Write state, the configuration store and the topic-isolated `EventBus`. |
+| `lanforge-core` | L1 | The "Brain". Manages the `LanforgeContext`, the double-buffered state, the configuration store and the topic-isolated `EventBus`. |
 | `lanforge-crypto` | L1 | Foundational security: Argon2id password hashing, key derivation, token utilities and the shared TLS loader. |
 | `lanforge-transport` | L1 | Dual-stack Y-architecture transports (`UdpTransport`, `DualTcpListener`, `Icmp6Transport`), lock-free rate limiting, atomic metrics, pure DI (`InertHandle`), and Wake-on-LAN. |
 | `lanforge-api` | L1 | Shared API definitions, DTOs, RPC contracts, and the config file forms (`config_file/`) used by CLI and daemon. |
@@ -119,10 +119,10 @@ graph TD
 
 The core engine is the reactive heart of the system. It orchestrates data flow between modules without performing direct I/O.
 
-### 1. The CoW State Model
-To ensure that high-frequency services (like DNS) are never blocked by slow updates (like DB writes), Lanforge uses a **Copy-on-Write** state model.
-- **Reads**: services read through scoped closures (`ctx.with_state`, `ctx.with_config`). Reading is a pointer dereference—virtually zero cost and no lock contention.
-- **Writes**: every change is a `ctx.apply(DeviceUpdate::...)`. `Arc::make_mut` clones the state only if other readers still hold it, so a snapshot stays consistent for any given task.
+### 1. The Double-Buffered State Model
+To ensure that high-frequency services (like DNS) are never blocked by slow updates (like DB writes), the state lives in two copies behind an `ArcSwap`.
+- **Reads**: services read through scoped closures (`ctx.with_state`, `ctx.with_config`). Reading is a pointer dereference—virtually zero cost and no lock contention. A reader sees the old or the new state, never a mix.
+- **Writes**: every change is a `ctx.apply(DeviceUpdate::...)`. The writer keeps the copy readers no longer see (the spare), catches it up by copying only the entries the previous write changed, edits it in place and publishes it; the replaced copy becomes the next spare. The changed entries are recorded by the tracked state fields (`state/tracked.rs`): never assign a whole tracked field. If a reader still holds the spare, the write copies the published state instead (it never waits).
 - `DeviceUpdate::InterfaceIpsChanged` carries a full snapshot of an interface's addresses; when an interface holds several addresses of a class, the best one is kept (not deprecated, not temporary, DAD finished, fixed over dynamic).
 
 ### 2. Live Configuration

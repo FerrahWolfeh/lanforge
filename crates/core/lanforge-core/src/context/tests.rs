@@ -466,3 +466,213 @@ fn static_host_names_resist_binding_hijack_and_shared_drop() {
     ctx.with_state_mut(State::rebuild_indices);
     assert_eq!(ctx.get_by_hostname("nas").map(|d| d.mac), Some(nas));
 }
+
+/// The spare copy caught up with what the last write changed, compared field by field with the
+/// published state.
+fn assert_spare_matches(ctx: &LanforgeContext, step: &str) {
+    let published = ctx.read();
+    let spare = ctx
+        .inner
+        .writer
+        .lock()
+        .caught_up_spare(&published)
+        .expect("a spare copy");
+    assert_eq!(*spare.devices, *published.devices, "{step}: devices");
+    assert_eq!(
+        *spare.indices.duid_index, *published.indices.duid_index,
+        "{step}: duid index"
+    );
+    assert_eq!(
+        *spare.indices.name_index, *published.indices.name_index,
+        "{step}: name index"
+    );
+    assert_eq!(
+        *spare.indices.ip_index, *published.indices.ip_index,
+        "{step}: ip index"
+    );
+    assert_eq!(
+        *spare.interfaces, *published.interfaces,
+        "{step}: interfaces"
+    );
+    assert_eq!(
+        *spare.transient_hosts, *published.transient_hosts,
+        "{step}: transient hosts"
+    );
+    assert_eq!(
+        *spare.static_registry, *published.static_registry,
+        "{step}: static registry"
+    );
+    assert_eq!(
+        *spare.name_references, *published.name_references,
+        "{step}: name references"
+    );
+    assert_eq!(
+        *spare.name_bindings, *published.name_bindings,
+        "{step}: name bindings"
+    );
+    assert_eq!(
+        *spare.hostname_refusals, *published.hostname_refusals,
+        "{step}: hostname refusals"
+    );
+    assert_eq!(
+        *spare.linked_addresses, *published.linked_addresses,
+        "{step}: linked addresses"
+    );
+    assert_eq!(
+        spare.indexing_enabled, published.indexing_enabled,
+        "{step}: indexing flag"
+    );
+}
+
+type WriteStep = (&'static str, Box<dyn Fn(&LanforgeContext)>);
+
+/// One write of each kind, through the entry points services and the API use.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one write per tracked field, listed together"
+)]
+fn every_kind_of_write() -> Vec<WriteStep> {
+    use lanforge_types::device::{StaticHost, TransientOrigin};
+    use lanforge_types::identifiers::Duid;
+    use lanforge_types::network::{Hostname, HostnameOrigin};
+    use lanforge_types::update::{InterfaceState, TransientHostUpdate};
+    use std::net::{IpAddr, Ipv6Addr};
+
+    let lease = |ip: u8| DeviceUpdate::V4LeaseGranted {
+        mac: SERVER,
+        ip: Ipv4Addr::new(192, 168, 1, ip),
+        expires: SystemTime::now() + Duration::from_hours(1),
+    };
+    let tailnet = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 7));
+    vec![
+        ("lease", Box::new(move |c| assert!(c.apply(lease(10))))),
+        (
+            "hostname",
+            Box::new(|c| assert!(!hint(c, SERVER, "servidor").is_empty())),
+        ),
+        (
+            "duid",
+            Box::new(|c| {
+                let _ = c.apply(DeviceUpdate::DuidAssociated {
+                    mac: Some(SERVER),
+                    duid: Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, 1]),
+                    iaid: 1,
+                });
+            }),
+        ),
+        (
+            "ndp",
+            Box::new(|c| {
+                let _ = c.apply(DeviceUpdate::NdpSeen {
+                    mac: SERVER,
+                    ip: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                    is_active: true,
+                });
+                assert!(c.with_state(|s| !s.devices[&SERVER].v6.is_empty()));
+            }),
+        ),
+        ("forward binds", Box::new(|c| forward_to(c, &["servidor"]))),
+        (
+            "refusal",
+            Box::new(|c| assert_eq!(refused_by(&hint(c, INTRUDER, "servidor")), Some(SERVER))),
+        ),
+        (
+            "transient host",
+            Box::new(move |c| {
+                let _ = c.apply(DeviceUpdate::TransientHostResolved(Box::new(
+                    TransientHostUpdate {
+                        ip: tailnet,
+                        hostname: Hostname::new("archie".to_string(), HostnameOrigin::Static),
+                        origin: TransientOrigin::Tailscale,
+                    },
+                )));
+            }),
+        ),
+        (
+            "linked",
+            Box::new(|c| {
+                assert!(c.apply(DeviceUpdate::LinkedAddressesSet {
+                    mac: SERVER,
+                    addresses: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 9))],
+                }));
+            }),
+        ),
+        (
+            "interfaces",
+            Box::new(|c| {
+                let _ = c.apply(DeviceUpdate::InterfaceIpsChanged {
+                    ifindex: 2,
+                    state: Box::new(InterfaceState {
+                        gua: Some(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1)),
+                        ..InterfaceState::default()
+                    }),
+                });
+            }),
+        ),
+        (
+            "static host",
+            Box::new(|c| {
+                let nas = StaticHost {
+                    mac: MacAddr([2, 0, 0, 0, 5, 1]),
+                    hostname: "nas".to_string(),
+                    v4: Some(Ipv4Addr::new(192, 168, 1, 5)),
+                    v6: None,
+                    boot_file: None,
+                };
+                assert_eq!(c.apply_static_hosts(&[nas]), Vec::<String>::new());
+            }),
+        ),
+        (
+            "address change",
+            Box::new(move |c| assert!(c.apply(lease(11)))),
+        ),
+        (
+            "device removed",
+            Box::new(|c| assert!(c.apply(DeviceUpdate::HostRemoved { mac: SERVER }))),
+        ),
+        ("forward dropped", Box::new(|c| forward_to(c, &[]))),
+        (
+            "rebuild",
+            Box::new(|c| c.with_state_mut(State::rebuild_indices)),
+        ),
+        ("indexing off", Box::new(|c| c.set_indexing_enabled(false))),
+        ("reset", Box::new(LanforgeContext::reset)),
+    ]
+}
+
+/// A write edits the writer's spare copy and the copy it replaces catches up by copying only
+/// what changed: after every kind of write, the caught-up spare equals the published state.
+#[test]
+fn writer_spare_catches_up_after_every_kind_of_write() {
+    let ctx = new_ctx();
+    for (step, write) in &every_kind_of_write() {
+        write(&ctx);
+        assert_spare_matches(&ctx, step);
+    }
+    // The sequence really moved data through every tracked field.
+    assert!(ctx.read().devices.is_empty(), "reset clears");
+}
+
+/// A reader holding a published copy across writes keeps it unchanged and never blocks the
+/// writer: when the spare is still held, the write copies the published state instead.
+#[test]
+fn writer_never_waits_on_a_reader_holding_the_spare() {
+    let ctx = new_ctx();
+    let lease = |ip: u8| DeviceUpdate::V4LeaseGranted {
+        mac: SERVER,
+        ip: Ipv4Addr::new(192, 168, 1, ip),
+        expires: SystemTime::now() + Duration::from_hours(1),
+    };
+    let v4 = |state: &State| state.devices.get(&SERVER).and_then(|d| d.v4.ip());
+
+    assert!(ctx.apply(lease(10)));
+    let held = ctx.read();
+    assert!(ctx.apply(lease(20)), "edits the unheld spare");
+    assert!(ctx.apply(lease(30)), "the spare is the held copy");
+    assert_eq!(v4(&held), Some(Ipv4Addr::new(192, 168, 1, 10)));
+    assert_eq!(ctx.with_state(v4), Some(Ipv4Addr::new(192, 168, 1, 30)));
+    drop(held);
+    assert_spare_matches(&ctx, "after the held copy");
+    assert!(ctx.apply(lease(40)));
+    assert_spare_matches(&ctx, "back on the spare");
+}

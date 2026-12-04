@@ -102,7 +102,7 @@ impl State {
             keep
         });
         let mut changed = self.name_bindings.len() != before;
-        self.name_references = references;
+        *self.name_references = references;
         let unbound: Vec<String> = self
             .name_references
             .iter()
@@ -126,7 +126,7 @@ impl State {
         &mut self,
         bindings: impl IntoIterator<Item = (String, MacAddr)>,
     ) {
-        self.name_bindings = bindings.into_iter().collect();
+        self.name_bindings.assign(bindings.into_iter().collect());
     }
 
     /// The device `name` (lowercase) is bound to, if it still exists.

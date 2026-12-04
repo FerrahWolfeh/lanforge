@@ -1,11 +1,8 @@
 use lanforge_types::update::InterfaceState;
-use serde::{Deserialize, Serialize, de::Error};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fmt::Display,
-    hash::{BuildHasher, Hash},
     net::{IpAddr, Ipv6Addr},
-    str::FromStr,
 };
 
 /// Simplified DHCP pool metrics for state tracking.
@@ -41,13 +38,9 @@ impl DhcpPoolStats {
 }
 
 /// Managed network interface states.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkState {
     /// Interface configurations indexed by ifindex.
-    #[serde(
-        serialize_with = "serialize_int_map",
-        deserialize_with = "deserialize_int_map"
-    )]
     pub interface_ips: HashMap<u32, InterfaceState>,
     /// Fallback ULA prefix from Router Advertisement.
     pub ra_ula_fallback: Option<Ipv6Addr>,
@@ -61,49 +54,4 @@ impl NetworkState {
         self.ra_ula_fallback = None;
         self.ra_gua_fallback = None;
     }
-}
-
-/// Serializes a map with integer keys.
-///
-/// # Errors
-///
-/// Returns a serialization error if the map cannot be serialized.
-pub fn serialize_int_map<S, K, V, H>(
-    map: &HashMap<K, V, H>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-    K: Display + Hash + Eq,
-    V: Serialize,
-    H: BuildHasher,
-{
-    use serde::ser::SerializeMap;
-    let mut s = serializer.serialize_map(Some(map.len()))?;
-    for (k, v) in map {
-        s.serialize_entry(&k.to_string(), v)?;
-    }
-    s.end()
-}
-
-/// Deserializes a map with integer keys.
-///
-/// # Errors
-///
-/// Returns a deserialization error if the input data is invalid.
-pub fn deserialize_int_map<'de, D, K, V, H>(deserializer: D) -> Result<HashMap<K, V, H>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    K: FromStr + Hash + Eq,
-    K::Err: Display,
-    V: Deserialize<'de>,
-    H: BuildHasher + Default,
-{
-    let raw = HashMap::<String, V, H>::deserialize(deserializer)?;
-    let mut res = HashMap::with_capacity_and_hasher(raw.len(), H::default());
-    for (k, v) in raw {
-        let key = k.parse::<K>().map_err(Error::custom)?;
-        res.insert(key, v);
-    }
-    Ok(res)
 }

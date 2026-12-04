@@ -1,7 +1,6 @@
+use super::tracked::TrackedMap;
 use lanforge_types::device::Device;
 use lanforge_types::identifiers::{Duid, MacAddr};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -9,16 +8,14 @@ use std::sync::Arc;
 ///
 /// Encapsulates all lookup tables used for O(1) resolution of devices
 /// by name, IP, or DUID.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Indices {
     /// DUID to MAC index for `DHCPv6` correlation.
-    pub duid_index: HashMap<Duid, MacAddr>,
-    /// Hostname (lowercase) → MAC index. Shared keys: every state write clones the indices.
-    #[serde(skip)]
-    pub name_index: HashMap<Arc<str>, MacAddr>,
+    pub duid_index: TrackedMap<Duid, MacAddr>,
+    /// Hostname (lowercase) → MAC index. Shared keys: the writer's two state copies share them.
+    pub name_index: TrackedMap<Arc<str>, MacAddr>,
     /// IP address → MAC index.
-    #[serde(skip)]
-    pub ip_index: HashMap<IpAddr, MacAddr>,
+    pub ip_index: TrackedMap<IpAddr, MacAddr>,
 }
 
 impl Indices {

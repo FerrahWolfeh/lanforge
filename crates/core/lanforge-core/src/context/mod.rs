@@ -181,8 +181,8 @@ pub(crate) struct LanforgeContextInner {
     pub(crate) bus: Arc<EventBus>,
     /// The device and interface state, protected by an `ArcSwap` for wait-free reads.
     pub(crate) state: ArcSwap<state::State>,
-    /// Serializes state mutations without blocking readers.
-    pub(crate) writer_mutex: Mutex<()>,
+    /// Serializes state mutations without blocking readers; holds the spare state copy.
+    pub(crate) writer: Mutex<write::Writer>,
     /// Volatile network discovery store (NDP cache, orphaned v6 leases).
     pub(crate) discovery: Arc<state::cache::DiscoveryStore>,
     /// The network interface index to monitor for RA/DHCP.
@@ -224,11 +224,12 @@ impl LanforgeContext {
     /// assert!(ctx.target_ifindex().is_none());
     /// ```
     #[must_use]
-    pub fn new(bus: Arc<EventBus>, state: State, target_ifindex: Option<u32>) -> Self {
+    pub fn new(bus: Arc<EventBus>, mut state: State, target_ifindex: Option<u32>) -> Self {
+        let writer = write::Writer::new(&mut state);
         let inner = Arc::new(LanforgeContextInner {
             bus: Arc::clone(&bus),
             state: ArcSwap::from_pointee(state),
-            writer_mutex: Mutex::new(()),
+            writer: Mutex::new(writer),
             discovery: Arc::new(state::cache::DiscoveryStore::default()),
             target_ifindex,
             target_ifname: RwLock::new(None),
@@ -492,7 +493,7 @@ impl LanforgeContext {
     pub fn snapshot_for_persistence(&self) -> PersistenceSnapshot {
         let state = self.read();
         PersistenceSnapshot {
-            devices: state.devices.clone(),
+            devices: (*state.devices).clone(),
             timestamp: SystemTime::now(),
         }
     }
