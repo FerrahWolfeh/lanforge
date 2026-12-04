@@ -299,7 +299,7 @@ impl State {
             } else {
                 self.indices
                     .name_index
-                    .get(&hostname.to_ascii_lowercase())?
+                    .get(hostname.to_ascii_lowercase().as_str())?
             }
         } else {
             self.indices.name_index.get(hostname)?
