@@ -380,7 +380,7 @@ impl Ipv6Pool {
         let (static_ips, sticky_ips) = ctx.with_state(|state| {
             let dev = state
                 .get_by_duid(duid)
-                .or_else(|| mac.and_then(|m| state.devices.get(&m).cloned()));
+                .or_else(|| mac.and_then(|m| state.devices.get(&m)));
 
             let Some(dev) = dev else {
                 return (Vec::new(), Vec::new());
@@ -554,49 +554,36 @@ impl Ipv6Pool {
 
     #[must_use]
     pub fn has_binding(&self, ctx: &LanforgeContext, duid: &Duid, iaid: u32) -> bool {
-        let device_opt = ctx.with_state(|t| t.get_by_duid(duid));
-
-        if let Some(dev) = device_opt {
-            for state in &dev.v6 {
-                if let IPv6State::Dynamic(lease) = state
-                    && lease.iaid == iaid
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        ctx.with_state(|t| {
+            t.get_by_duid(duid).is_some_and(|dev| {
+                dev.v6
+                    .iter()
+                    .any(|state| matches!(state, IPv6State::Dynamic(lease) if lease.iaid == iaid))
+            })
+        })
     }
 
     #[must_use]
     pub fn has_prefix_binding(&self, ctx: &LanforgeContext, duid: &Duid, iaid: u32) -> bool {
-        let device_opt = ctx.with_state(|t| t.get_by_duid(duid));
-
-        if let Some(dev) = device_opt {
-            for pref in &dev.v6_prefixes {
-                if pref.iaid == iaid {
-                    return true;
-                }
-            }
-        }
-        false
+        ctx.with_state(|t| {
+            t.get_by_duid(duid)
+                .is_some_and(|dev| dev.v6_prefixes.iter().any(|pref| pref.iaid == iaid))
+        })
     }
 
     #[must_use]
     pub fn lookup(&self, ctx: &LanforgeContext, duid: &Duid, iaid: u32) -> Vec<Ipv6Addr> {
-        let mut ips = Vec::new();
-        let device_opt = ctx.with_state(|t| t.get_by_duid(duid));
-
-        if let Some(dev) = device_opt {
-            for state in &dev.v6 {
-                if let IPv6State::Dynamic(lease) = state
-                    && lease.iaid == iaid
-                {
-                    ips.push(lease.ip);
-                }
-            }
-        }
-        ips
+        ctx.with_state(|t| {
+            t.get_by_duid(duid).map_or_else(Vec::new, |dev| {
+                dev.v6
+                    .iter()
+                    .filter_map(|state| match state {
+                        IPv6State::Dynamic(lease) if lease.iaid == iaid => Some(lease.ip),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        })
     }
 
     #[must_use]
@@ -606,22 +593,26 @@ impl Ipv6Pool {
         duid: &Duid,
         iaid: u32,
     ) -> Option<(Ipv6Addr, u8)> {
-        let device_opt = ctx.with_state(|t| t.get_by_duid(duid));
-
-        if let Some(dev) = device_opt {
-            for pref in &dev.v6_prefixes {
-                if pref.iaid == iaid {
-                    return Some((pref.prefix, pref.len));
-                }
-            }
+        let sticky = ctx.with_state(|t| {
+            t.get_by_duid(duid).and_then(|dev| {
+                dev.v6_prefixes
+                    .iter()
+                    .find(|pref| pref.iaid == iaid)
+                    .map(|pref| (pref.prefix, pref.len))
+            })
+        });
+        if sticky.is_some() {
+            return sticky;
         }
         None
     }
 
+    #[must_use]
     pub fn lookup_by_mac_legacy(&self, ctx: &LanforgeContext, mac: MacAddr) -> Vec<Ipv6Addr> {
-        ctx.get_device(&mac).map_or_else(Vec::new, |dev| {
+        ctx.with_device(&mac, |dev| {
             dev.v6.iter().filter_map(IPv6State::ip).collect()
         })
+        .unwrap_or_default()
     }
 
     fn combine_pref_suf(prefix: &Ipv6Addr, suffix: [u8; 8]) -> u128 {
@@ -754,14 +745,16 @@ impl Ipv6Pool {
         _requested: Option<(Ipv6Addr, u8)>,
     ) -> Option<(Ipv6Addr, u8)> {
         // Sticky prefix check globally
-        let device_opt = ctx.with_state(|t| t.get_by_duid(duid));
-
-        if let Some(dev) = device_opt {
-            for pref in &dev.v6_prefixes {
-                if pref.iaid == iaid {
-                    return Some((pref.prefix, pref.len));
-                }
-            }
+        let sticky = ctx.with_state(|t| {
+            t.get_by_duid(duid).and_then(|dev| {
+                dev.v6_prefixes
+                    .iter()
+                    .find(|pref| pref.iaid == iaid)
+                    .map(|pref| (pref.prefix, pref.len))
+            })
+        });
+        if sticky.is_some() {
+            return sticky;
         }
 
         // If the ULA prefix is /64 or smaller, we cannot delegate /64 sub-prefixes.

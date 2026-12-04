@@ -149,7 +149,7 @@ impl DeviceClass {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Device {
     pub identity: Arc<DeviceIdentity>,
     pub v4: IPv4State,
@@ -171,6 +171,34 @@ pub struct Device {
 
 const fn never() -> SystemTime {
     SystemTime::UNIX_EPOCH
+}
+
+/// `clone_from` reuses the address vectors and lease boxes already there: the core's spare state
+/// copy catches up through it without allocating.
+impl Clone for Device {
+    fn clone(&self) -> Self {
+        Self {
+            identity: Arc::clone(&self.identity),
+            v4: self.v4.clone(),
+            v6: self.v6.clone(),
+            v6_prefixes: self.v6_prefixes.clone(),
+            last_seen: self.last_seen,
+            status: self.status,
+            last_observed: self.last_observed,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if !Arc::ptr_eq(&self.identity, &source.identity) {
+            self.identity = Arc::clone(&source.identity);
+        }
+        self.v4.clone_from(&source.v4);
+        self.v6.clone_from(&source.v6);
+        self.v6_prefixes.clone_from(&source.v6_prefixes);
+        self.last_seen = source.last_seen;
+        self.status = source.status;
+        self.last_observed = source.last_observed;
+    }
 }
 
 impl Deref for Device {

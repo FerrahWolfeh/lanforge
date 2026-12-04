@@ -330,7 +330,7 @@ mod tests {
         on_stale_tick(&ctx, &Config::default());
 
         // A lease-only device with nothing left is dropped as a whole; either way no lease stays.
-        let v4 = ctx.get_device(&mac).map(|dev| dev.v4.clone());
+        let v4 = ctx.with_device(&mac, |dev| dev.v4.clone());
         assert!(
             v4.as_ref().is_none_or(|v4| matches!(v4, IPv4State::None)),
             "expired lease kept in memory: {v4:?}"

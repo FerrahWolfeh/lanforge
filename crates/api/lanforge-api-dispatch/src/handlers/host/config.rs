@@ -74,7 +74,7 @@ impl ClientContext {
     /// settings, go to the device only.
     pub async fn handle_host_add(&self, entry: HostConfigEntry) -> Response {
         let mac = entry.mac;
-        let host = static_host(&entry, self.ctx.get_device(&mac).as_deref());
+        let host = static_host(&entry, self.ctx.get_device(&mac).as_ref());
         let persisted = match self.change_hosts(|hosts| upsert(hosts, host)) {
             Ok(p) => p,
             Err(e) => return not_saved(e),
@@ -98,7 +98,7 @@ impl ClientContext {
         // The reservation this device has, or the one it gets: setting a host field makes it a
         // static host (written to `[hosts]`).
         let mut host = device
-            .as_deref()
+            .as_ref()
             .and_then(Device::static_host)
             .unwrap_or_else(|| StaticHost {
                 mac,
@@ -272,7 +272,7 @@ impl ClientContext {
         let wanted: Vec<StaticHost> = hosts
             .iter()
             .zip(&devices)
-            .map(|(h, d)| static_host(h, d.as_deref()))
+            .map(|(h, d)| static_host(h, d.as_ref()))
             .collect();
         self.change_hosts(|live| {
             if replace {

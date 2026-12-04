@@ -25,6 +25,7 @@ use lanforge_types::update::{
 };
 use lanforge_types::utils::network::ip_matches_prefix;
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str;
 use std::sync::Arc;
@@ -188,7 +189,7 @@ impl State {
 /// spare copy catches up by copying what the last write changed, never the whole state.
 #[derive(Debug, Clone, Default)]
 pub struct State {
-    pub devices: TrackedMap<MacAddr, Arc<Device>>,
+    pub devices: TrackedMap<MacAddr, Device>,
     pub indices: Indices,
     pub interfaces: Tracked<NetworkState>,
 
@@ -206,6 +207,10 @@ pub struct State {
     /// Addresses linked to a device (tailnet / VPN), canonical address → MAC; kept in redb.
     /// See `linked.rs`.
     pub linked_addresses: TrackedMap<IpAddr, MacAddr>,
+    /// Reused device buffers of [`Self::mutate_device_with`] (the device before and after the
+    /// edit): a device update allocates nothing once they are warm. Not state.
+    scratch_old: Option<Device>,
+    scratch_new: Option<Device>,
 }
 
 /// What one write changed in a [`State`]: handed from the write to the next catch-up.
@@ -308,7 +313,7 @@ impl State {
             let gua_prefix = self.active_gua_prefix();
             let devices = &self.devices;
             let indices = &mut self.indices;
-            indices.index_device(mac, dev, |m| devices.get(m).is_some_and(|d| d.is_static()));
+            indices.index_device(mac, dev, |m| devices.get(m).is_some_and(Device::is_static));
 
             for state in &dev.v6 {
                 if let IPv6State::Static(Ipv6AddrOrSuffix::Suffix(suf), _) = state {
@@ -341,13 +346,13 @@ impl State {
     // --- Getters ---
 
     #[must_use]
-    pub fn get_device(&self, mac: &MacAddr) -> Option<Arc<Device>> {
-        self.devices.get(mac).cloned()
+    pub fn get_device(&self, mac: &MacAddr) -> Option<&Device> {
+        self.devices.get(mac)
     }
 
     #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn get_by_hostname(&self, hostname: &str) -> Option<Arc<Device>> {
+    pub fn get_by_hostname(&self, hostname: &str) -> Option<&Device> {
         let bytes = hostname.as_bytes();
         let mac = if bytes.iter().any(u8::is_ascii_uppercase) {
             if bytes.len() <= 256 {
@@ -366,20 +371,20 @@ impl State {
         } else {
             self.indices.name_index.get(hostname)?
         };
-        self.devices.get(mac).cloned()
+        self.devices.get(mac)
     }
 
     #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<Arc<Device>> {
+    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<&Device> {
         let mac = self.get_mac_by_ip(*ip)?;
-        self.devices.get(&mac).cloned()
+        self.devices.get(&mac)
     }
 
     #[must_use]
-    pub fn get_by_duid(&self, duid: &Duid) -> Option<Arc<Device>> {
+    pub fn get_by_duid(&self, duid: &Duid) -> Option<&Device> {
         let mac = self.indices.duid_index.get(duid)?;
-        self.devices.get(mac).cloned()
+        self.devices.get(mac)
     }
 
     #[must_use]
@@ -582,7 +587,6 @@ impl State {
     }
 
     pub fn insert_device(&mut self, mac: MacAddr, dev: Device) {
-        let dev = Arc::new(dev);
         self.unindex_device(&dev);
         self.index_device(mac, &dev);
         self.devices.insert(mac, dev);
@@ -604,7 +608,7 @@ impl State {
         let devices = &self.devices;
         for (mac, dev) in devices {
             if (indexing_enabled || dev.is_static()) && dev.is_worthy() {
-                indices.index_device(*mac, dev, |m| devices.get(m).is_some_and(|d| d.is_static()));
+                indices.index_device(*mac, dev, |m| devices.get(m).is_some_and(Device::is_static));
                 for state in &dev.v6 {
                     if let IPv6State::Static(Ipv6AddrOrSuffix::Suffix(suf), _) = state {
                         for prefix in [ula_prefix, gua_prefix].into_iter().flatten() {
@@ -617,8 +621,8 @@ impl State {
         }
     }
 
-    pub fn devices(&self) -> impl Iterator<Item = Arc<Device>> + '_ {
-        self.devices.values().cloned()
+    pub fn devices(&self) -> impl Iterator<Item = &Device> + '_ {
+        self.devices.values()
     }
 
     /// Internal helper to mutate a device and map its change into a `DeviceEvent`.
@@ -628,25 +632,35 @@ impl State {
         f: impl FnOnce(&mut Device) -> Option<C>,
         make_event: impl FnOnce(MacAddr, C, Option<String>, bool) -> Option<DeviceEvent>,
     ) -> EventVec {
-        let old_arc = self.devices.get(&mac).cloned();
-        let mut dev = old_arc
-            .as_ref()
-            .map_or_else(|| Device::new(mac), |d| (**d).clone());
+        // Two reused buffers: `old` keeps the device as it was, `dev` is edited, and the map
+        // entry is swapped with `dev` only when something changed.
+        let mut old = self.scratch_old.take().unwrap_or_else(|| Device::new(mac));
+        let mut dev = self.scratch_new.take().unwrap_or_else(|| Device::new(mac));
+        let existed = if let Some(current) = self.devices.get(&mac) {
+            old.clone_from(current);
+            dev.clone_from(current);
+            true
+        } else {
+            dev = Device::new(mac);
+            false
+        };
 
-        let was_worthy = old_arc.as_ref().is_some_and(|d| d.is_worthy());
+        let was_worthy = existed && old.is_worthy();
         let was_status = dev.status;
 
         let change = f(&mut dev);
         let now = SystemTime::now();
         dev.status = dev.evaluate_status(now, None);
         dev.note_observation();
-        if old_arc.is_none() {
+        if !existed {
             // Just noticed: its prune clock starts now, not at the epoch.
             dev.last_observed = dev.last_observed.max(now);
         }
 
         // Fast-path: no event from `f`, and device is completely unmodified
-        if change.is_none() && old_arc.as_deref() == Some(&dev) {
+        if change.is_none() && existed && old == dev {
+            self.scratch_old = Some(old);
+            self.scratch_new = Some(dev);
             return EventVec::new();
         }
 
@@ -669,6 +683,8 @@ impl State {
             }
         }
 
+        // The buffer left over for the next update.
+        let mut spare = None;
         if is_worthy {
             let now_status = dev.status;
             if was_status != now_status {
@@ -685,27 +701,29 @@ impl State {
             }
 
             // Surgical reindexing: only if worthy status changed or addressing/identity changed
-            let should_reindex = old_arc
-                .as_ref()
-                .is_none_or(|old| !was_worthy || needs_reindex(old, &dev));
-
-            if should_reindex {
-                if let Some(old) = &old_arc
-                    && was_worthy
-                {
-                    self.unindex_device(old);
+            if !was_worthy || needs_reindex(&old, &dev) {
+                if was_worthy {
+                    self.unindex_device(&old);
                 }
                 self.index_device(mac, &dev);
             }
 
-            self.devices.insert(mac, Arc::new(dev));
-        } else if was_worthy {
-            if let Some(old) = &old_arc {
-                self.unindex_device(old);
+            if let Some(slot) = self.devices.get_mut(&mac) {
+                mem::swap(slot, &mut dev);
+                spare = Some(dev);
+            } else {
+                self.devices.insert(mac, dev);
             }
-            self.devices.remove(&mac);
+        } else if was_worthy {
+            self.unindex_device(&old);
+            spare = self.devices.remove(&mac);
             events.push(LanforgeEvent::Device(DeviceEvent::Purged { mac }));
+        } else {
+            // Neither before nor after worth keeping: the stored entry stays as it was.
+            spare = Some(dev);
         }
+        self.scratch_old = Some(old);
+        self.scratch_new = spare;
 
         events
     }

@@ -8,7 +8,7 @@ use lanforge_types::identifiers::MacAddr;
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::sync::Arc;
+
 use std::time::SystemTime;
 
 impl DeviceStore for RedbDatabase {
@@ -201,8 +201,8 @@ impl DeviceStore for RedbDatabase {
 
     fn batch_sync_devices(
         &self,
-        full_upserts: &[Arc<Device>],
-        base_upserts: &[Arc<Device>],
+        full_upserts: &[Device],
+        base_upserts: &[Device],
         deletes: &[MacAddr],
     ) -> Result<(), DbError> {
         if full_upserts.is_empty() && base_upserts.is_empty() && deletes.is_empty() {

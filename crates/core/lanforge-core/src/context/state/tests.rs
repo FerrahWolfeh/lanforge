@@ -258,7 +258,7 @@ fn expire_stale_leases_unworthy_removal_and_offline_event() {
         expires: future,
     })));
     ctx.expire_stale(Duration::from_mins(10));
-    let dev_after = ctx.read().devices().next().unwrap();
+    let dev_after = ctx.all_devices().pop().unwrap();
     assert!(matches!(dev_after.v4, IPv4State::None));
     assert_eq!(dev_after.v6.len(), 1);
 

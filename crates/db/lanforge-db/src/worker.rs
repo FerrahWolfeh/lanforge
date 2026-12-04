@@ -182,15 +182,19 @@ impl DbWorker {
 
         let res = if self.full_flush_requested {
             // Full flush requested (rare)
-            let snapshot = self.ctx.snapshot_for_persistence();
-            let len = snapshot.devices.len();
-            let devices: Vec<_> = snapshot.devices.values().cloned().collect();
-            db.save_snapshot(&snapshot)
+            let devices: Vec<_> = self
+                .ctx
+                .snapshot_for_persistence()
+                .devices
+                .into_values()
+                .collect();
+            db.save_devices(&devices)
                 .and_then(|()| log_db.replace_runtime_devices(&devices))
-                .map(|()| len)
+                .map(|()| devices.len())
         } else {
             // Incremental flush (common)
-            let (lease_devices, base_devices, purges) = self.ctx.with_state(|state| {
+            // One copy of each device: the lease-carrying ones first, then the base ones.
+            let (upserts, lease_count, purges) = self.ctx.with_state(|state| {
                 let mut lease = Vec::new();
                 let mut base = Vec::new();
                 let mut purges = Vec::new();
@@ -215,15 +219,16 @@ impl DbWorker {
                         }
                     }
                 }
-                (lease, base, purges)
+                let lease_count = lease.len();
+                lease.append(&mut base);
+                (lease, lease_count, purges)
             });
 
-            let count = lease_devices.len() + base_devices.len() + purges.len();
-            let runtime_upserts: Vec<_> =
-                lease_devices.iter().chain(&base_devices).cloned().collect();
+            let count = upserts.len() + purges.len();
+            let (lease_devices, base_devices) = upserts.split_at(lease_count);
             let result = db
-                .batch_sync_devices(&lease_devices, &base_devices, &purges)
-                .and_then(|()| log_db.sync_runtime_devices(&runtime_upserts, &purges));
+                .batch_sync_devices(lease_devices, base_devices, &purges)
+                .and_then(|()| log_db.sync_runtime_devices(&upserts, &purges));
             result.map(|()| count)
         };
 
@@ -600,7 +605,7 @@ mod tests {
         db.upsert_device(&dev_full).unwrap();
         db.upsert_device(&dev_base).unwrap();
         log_db
-            .sync_runtime_devices(&[Arc::new(dev_full), Arc::new(dev_base)], &[])
+            .sync_runtime_devices(&[dev_full, dev_base], &[])
             .unwrap();
 
         let seeded_persistent = db.load_all_devices().unwrap();

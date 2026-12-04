@@ -79,16 +79,22 @@ impl LanforgeContext {
         f(&self.inner.state.load())
     }
 
-    /// Retrieves a device by its MAC address.
+    /// A copy of the device with this MAC address. To read a few fields, prefer
+    /// [`Self::with_device`]: it copies nothing.
     #[must_use]
-    pub fn get_device(&self, mac: &MacAddr) -> Option<Arc<Device>> {
-        self.read().get_device(mac)
+    pub fn get_device(&self, mac: &MacAddr) -> Option<Device> {
+        self.read().get_device(mac).cloned()
     }
 
-    /// Retrieves a device by its configured hostname.
+    /// Runs `f` on the device with this MAC address, without copying it.
+    pub fn with_device<R>(&self, mac: &MacAddr, f: impl FnOnce(&Device) -> R) -> Option<R> {
+        self.read().get_device(mac).map(f)
+    }
+
+    /// A copy of the device with this hostname.
     #[must_use]
-    pub fn get_by_hostname(&self, hostname: &str) -> Option<Arc<Device>> {
-        self.read().get_by_hostname(hostname)
+    pub fn get_by_hostname(&self, hostname: &str) -> Option<Device> {
+        self.read().get_by_hostname(hostname).cloned()
     }
 
     /// The device a `dev:<name|mac>` reference names. A name matches a static host's name first
@@ -120,21 +126,19 @@ impl LanforgeContext {
         let lan_gua = self
             .target_ifindex()
             .and_then(|idx| self.get_interface_state(idx).gua);
-        self.get_device(&mac)
-            .map(|device| device.forward_addresses(lan_gua))
+        self.with_device(&mac, |device| device.forward_addresses(lan_gua))
     }
 
     /// Retrieves a device by any of its assigned IP addresses.
     #[must_use]
-    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<Arc<Device>> {
-        let mac = self.get_mac_by_ip(*ip)?;
-        self.get_device(&mac)
+    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<Device> {
+        self.read().get_by_ip(ip).cloned()
     }
 
     /// Retrieves a device by its DUID.
     #[must_use]
-    pub fn get_by_duid(&self, duid: &Duid) -> Option<Arc<Device>> {
-        self.read().get_by_duid(duid)
+    pub fn get_by_duid(&self, duid: &Duid) -> Option<Device> {
+        self.read().get_by_duid(duid).cloned()
     }
 
     /// Helper to find a MAC address by its DUID.
@@ -192,8 +196,8 @@ impl LanforgeContext {
     /// Returns all devices.
     #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn all_devices(&self) -> Vec<Arc<Device>> {
-        self.read().devices().collect()
+    pub fn all_devices(&self) -> Vec<Device> {
+        self.read().devices().cloned().collect()
     }
 
     /// Returns the network state for a specific interface.

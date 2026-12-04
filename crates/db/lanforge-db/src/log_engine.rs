@@ -146,15 +146,11 @@ impl LogStore for LogDb {
         self.inner.load_runtime_devices()
     }
 
-    fn sync_runtime_devices(
-        &self,
-        upserts: &[Arc<Device>],
-        deletes: &[MacAddr],
-    ) -> Result<(), DbError> {
+    fn sync_runtime_devices(&self, upserts: &[Device], deletes: &[MacAddr]) -> Result<(), DbError> {
         self.inner.sync_runtime_devices(upserts, deletes)
     }
 
-    fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         self.inner.replace_runtime_devices(upserts)
     }
 

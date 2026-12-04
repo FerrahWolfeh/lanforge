@@ -14,7 +14,6 @@ fn test_runtime_db_survives_a_daemon_crash() {
     use std::env;
     use std::path::Path;
     use std::process::{self, Command};
-    use std::sync::Arc;
 
     const CHILD: &str = "LANFORGE_TEST_RUNTIME_DB_CHILD";
     const CHILD_EXIT: i32 = 42;
@@ -27,9 +26,7 @@ fn test_runtime_db_survives_a_daemon_crash() {
             )))
             .unwrap();
         let device = Device::new(MacAddr([0x02, 0, 0, 0, 0, 0x42]));
-        log_db
-            .sync_runtime_devices(&[Arc::new(device)], &[])
-            .unwrap();
+        log_db.sync_runtime_devices(&[device], &[]).unwrap();
         process::exit(CHILD_EXIT);
     }
 

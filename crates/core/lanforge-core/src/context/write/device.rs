@@ -1,7 +1,7 @@
 //! Device-specific mutation wrappers.
 
 use crate::context::LanforgeContext;
-use lanforge_types::device::{Origin, StaticHost};
+use lanforge_types::device::{Device, Origin, StaticHost};
 use lanforge_types::identifiers::{DeviceIdentifier, MacAddr};
 use lanforge_types::network::dns::adblock::RewriteAnswer;
 use lanforge_types::network::firewall::ForwardTarget;
@@ -10,8 +10,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
-#[cfg(test)]
-use lanforge_types::device::Device;
 #[cfg(test)]
 use lanforge_types::device::Ipv6AddrOrSuffix;
 #[cfg(test)]
@@ -27,7 +25,7 @@ impl LanforgeContext {
             state
                 .devices
                 .values()
-                .filter_map(|dev| dev.static_host())
+                .filter_map(Device::static_host)
                 .collect()
         });
         hosts.sort_by(|a, b| {

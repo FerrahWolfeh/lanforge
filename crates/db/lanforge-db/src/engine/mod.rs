@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::DatabaseConfig;
-use lanforge_core::context::PersistenceSnapshot;
 use lanforge_core::context::state::State;
 use lanforge_db_core::{DbError, DeviceStore, LogStore, Stores};
 use lanforge_db_redb::RedbDatabase;
@@ -120,14 +119,13 @@ impl LanforgeDb {
 
     /// Flushes all devices in the current State to disk in a single transaction.
     pub fn save_table(&self, table: &State) -> Result<(), DbError> {
-        let devices: Vec<Arc<Device>> = table.devices().collect();
-        self.inner.batch_sync_devices(&devices, &[], &[])
+        let devices: Vec<Device> = table.devices().cloned().collect();
+        self.save_devices(&devices)
     }
 
-    /// Flushes a persistence snapshot to disk in a single transaction.
-    pub fn save_snapshot(&self, snapshot: &PersistenceSnapshot) -> Result<(), DbError> {
-        let devices: Vec<Arc<Device>> = snapshot.devices.values().cloned().collect();
-        self.inner.batch_sync_devices(&devices, &[], &[])
+    /// Flushes `devices` (a persistence snapshot's) to disk in a single transaction.
+    pub fn save_devices(&self, devices: &[Device]) -> Result<(), DbError> {
+        self.inner.batch_sync_devices(devices, &[], &[])
     }
 
     /// Creates a composite `Stores` instance for closure execution.

@@ -363,7 +363,7 @@ impl AdBlocker {
         };
         ctx.with_state(|state| {
             let mac = mac.or_else(|| layers.by_device.then(|| state.linked_device(ip)).flatten());
-            let device = mac.and_then(|m| state.devices.get(&m)).map(|d| &**d);
+            let device = mac.and_then(|m| state.devices.get(&m));
             let is = |s: &ClientSelector| s.matches(ip, mac, device);
             if layers.bypass.iter().any(is) {
                 return ClientLayers {

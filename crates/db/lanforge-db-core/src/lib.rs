@@ -192,8 +192,8 @@ pub trait DeviceStore: Send + Sync {
     /// Synchronizes a batch of device updates (full, base-only, and deletions) atomically.
     fn batch_sync_devices(
         &self,
-        full_upserts: &[Arc<Device>],
-        base_upserts: &[Arc<Device>],
+        full_upserts: &[Device],
+        base_upserts: &[Device],
         deletes: &[MacAddr],
     ) -> Result<(), DbError> {
         if !deletes.is_empty() {
@@ -455,17 +455,13 @@ pub trait LogStore: Send + Sync {
     }
 
     /// Atomically writes a runtime device batch and removes deleted MACs.
-    fn sync_runtime_devices(
-        &self,
-        upserts: &[Arc<Device>],
-        deletes: &[MacAddr],
-    ) -> Result<(), DbError> {
+    fn sync_runtime_devices(&self, upserts: &[Device], deletes: &[MacAddr]) -> Result<(), DbError> {
         let _ = (upserts, deletes);
         Ok(())
     }
 
     /// Replaces the volatile device snapshot atomically.
-    fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         self.sync_runtime_devices(upserts, &[])
     }
 

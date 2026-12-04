@@ -62,7 +62,6 @@ use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
 use std::string::ToString;
-use std::sync::Arc;
 use tracing::{debug, info};
 
 use super::config::Dhcpv6Config;
@@ -170,9 +169,8 @@ impl Dhcpv6Server {
 
     fn is_static_client(&self, client_duid: &Duid, mac: Option<MacAddr>) -> bool {
         mac.or_else(|| self.ctx.get_mac_by_duid(client_duid))
-            .and_then(|m| self.ctx.get_device(&m))
-            .as_deref()
-            .is_some_and(Device::is_static)
+            .and_then(|m| self.ctx.with_device(&m, Device::is_static))
+            .unwrap_or(false)
     }
 
     /// Valid lifetime (seconds) of `addr` (a leased address or a delegated prefix) as given to
@@ -283,7 +281,6 @@ impl Dhcpv6Server {
             .or_else(|| mac_from_eui64_link_local(&peer));
 
         // 1. Try to recover MAC from DNS IP index, DUID index, or NDP cache
-        let mut dev = None;
         if mac.is_none() {
             mac = self.ctx.with_state(|state| {
                 state
@@ -302,7 +299,6 @@ impl Dhcpv6Server {
                                 );
                                 return None;
                             }
-                            dev = Some(Arc::clone(device));
                         }
                         Some(m)
                     })
@@ -312,15 +308,12 @@ impl Dhcpv6Server {
             mac = self.ctx.get_mac_from_ndp_cache(&peer);
         }
 
-        if dev.is_none()
-            && let Some(m) = mac
-        {
-            dev = self.ctx.get_device(&m);
-        }
-
-        // 2. Resolve identity
-        let identity = mac
-            .map(|m| DeviceIdentity::resolve(m, None, Self::get_vendor_class(msg), dev.as_deref()));
+        // 2. Resolve identity (reads the device in place: only its hostname is copied)
+        let identity = mac.map(|m| {
+            let vendor = Self::get_vendor_class(msg);
+            self.ctx
+                .with_state(|state| DeviceIdentity::resolve(m, None, vendor, state.devices.get(&m)))
+        });
 
         if mac.is_none() && msg.msg_type() != MessageType::InformationRequest {
             info!(
@@ -1127,10 +1120,9 @@ impl Dhcpv6Server {
 
     fn add_boot_options(&self, reply: &mut Message, identity: Option<&DeviceIdentity>) {
         let mac = identity.map(|i| i.mac);
-        let dev = mac.and_then(|m| self.ctx.get_device(&m));
-        let boot_file = dev
-            .as_ref()
-            .and_then(|d| d.boot_file.clone())
+        let boot_file = mac
+            .and_then(|m| self.ctx.with_device(&m, |d| d.boot_file.clone()))
+            .flatten()
             .or_else(|| self.cfg.boot_file.clone());
 
         if let Some(file) = boot_file {

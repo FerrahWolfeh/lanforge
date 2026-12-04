@@ -320,7 +320,7 @@ impl ObservationState {
 // Transition adapters / compatibility models
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum IPv4State {
     Static(Ipv4Addr),
     Dynamic(Box<V4Lease>),
@@ -362,19 +362,61 @@ impl From<V4Lease> for IPv4State {
     }
 }
 
+/// `clone_from` copies a lease into the box already there: the core's spare state copy catches
+/// up through it without allocating.
+impl Clone for IPv4State {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Static(ip) => Self::Static(*ip),
+            Self::Dynamic(lease) => Self::Dynamic(lease.clone()),
+            Self::Discovery(ip, at) => Self::Discovery(*ip, *at),
+            Self::None => Self::None,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if let (Self::Dynamic(dst), Self::Dynamic(src)) = (&mut *self, source) {
+            **dst = **src;
+        } else {
+            *self = source.clone();
+        }
+    }
+}
+
 impl From<Option<V4Lease>> for IPv4State {
     fn from(opt: Option<V4Lease>) -> Self {
         opt.map_or(Self::None, Into::into)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum IPv6State {
     Static(Ipv6AddrOrSuffix, SystemTime),
     Dynamic(Box<V6Lease>),
     Slaac(Ipv6Addr, SystemTime),
     LinkLocal(Ipv6Addr, SystemTime),
     Discovery(Ipv6Addr, SystemTime),
+}
+
+/// `clone_from` copies a lease into the box already there (see [`IPv4State`]'s).
+impl Clone for IPv6State {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Static(suffix, at) => Self::Static(*suffix, *at),
+            Self::Dynamic(lease) => Self::Dynamic(lease.clone()),
+            Self::Slaac(ip, at) => Self::Slaac(*ip, *at),
+            Self::LinkLocal(ip, at) => Self::LinkLocal(*ip, *at),
+            Self::Discovery(ip, at) => Self::Discovery(*ip, *at),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        if let (Self::Dynamic(dst), Self::Dynamic(src)) = (&mut *self, source) {
+            **dst = **src;
+        } else {
+            *self = source.clone();
+        }
+    }
 }
 
 impl IPv6State {

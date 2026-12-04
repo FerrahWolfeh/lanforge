@@ -56,7 +56,6 @@ use lanforge_types::update::{DeviceUpdate, DhcpV4PoolUpdate, LeaseTarget};
 use server::{DhcpServer, HandleResult};
 use smallvec::SmallVec;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
@@ -602,7 +601,7 @@ impl Dhcpv4Service {
                 self.record_incoming_transaction(&msg, mac);
 
                 let handle_res = self.ctx.with_state(|state| {
-                    let device = state.devices.get(&mac).map(Arc::as_ref);
+                    let device = state.devices.get(&mac);
                     server.handle_message(&msg, device)
                 });
 
@@ -649,7 +648,7 @@ impl Dhcpv4Service {
             LanforgeEvent::Network(NetworkEvent::LeaseReleaseRequested { mac, target }) => {
                 if target.is_none() || target == &Some(LeaseTarget::V4) {
                     info!("Forcing release of {mac} via API/CLI");
-                    let ip = self.ctx.get_device(mac).and_then(|d| d.v4.ip());
+                    let ip = self.ctx.with_device(mac, |d| d.v4.ip()).flatten();
                     if let Some(i) = ip {
                         server.pool.release(&i);
                     }
@@ -661,7 +660,7 @@ impl Dhcpv4Service {
             }
             LanforgeEvent::Network(NetworkEvent::LeaseRenewRequested { mac, target }) => {
                 if target.is_none() || target == &Some(LeaseTarget::V4) {
-                    let ip = self.ctx.get_device(mac).and_then(|d| d.v4.ip());
+                    let ip = self.ctx.with_device(mac, |d| d.v4.ip()).flatten();
                     if let Some(ip) = ip {
                         let packet = server.build_forcerenew(*mac, ip);
                         if let Err(e) = transport.send_reply(
@@ -683,7 +682,7 @@ impl Dhcpv4Service {
                 target: LeaseTarget::V4,
             }) => {
                 info!("Forcing release of {} via CLI", mac);
-                let ip = self.ctx.get_device(mac).and_then(|d| d.v4.ip());
+                let ip = self.ctx.with_device(mac, |d| d.v4.ip()).flatten();
                 if let Some(i) = ip {
                     server.pool.release(&i);
                 }
@@ -692,7 +691,7 @@ impl Dhcpv4Service {
                 mac,
                 target: LeaseTarget::V4,
             }) => {
-                let ip = self.ctx.get_device(mac).and_then(|d| d.v4.ip());
+                let ip = self.ctx.with_device(mac, |d| d.v4.ip()).flatten();
                 if let Some(ip) = ip {
                     let packet = server.build_forcerenew(*mac, ip);
                     if let Err(e) = transport.send_reply(

@@ -163,7 +163,7 @@ impl BusHandle {
 /// Contains only the data necessary for the database worker to flush
 /// state to disk, avoiding the need to clone the entire `State` struct.
 pub struct PersistenceSnapshot {
-    pub devices: HashMap<MacAddr, Arc<Device>>,
+    pub devices: HashMap<MacAddr, Device>,
     pub timestamp: SystemTime,
 }
 
@@ -487,8 +487,8 @@ impl LanforgeContext {
 
     /// Captures a snapshot of the device registry for database persistence.
     ///
-    /// This acquires a read lock on the state and clones only the device map
-    /// (shallow clone of Arcs).
+    /// Copies the device map (every device): only for the rare full flush; incremental
+    /// flushes copy just the changed devices.
     #[must_use]
     pub fn snapshot_for_persistence(&self) -> PersistenceSnapshot {
         let state = self.read();

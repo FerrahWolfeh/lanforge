@@ -1352,7 +1352,7 @@ mod tests {
         // Request lease
         let req = build_raw_msg(MessageType::Request, mac, Some(static_ip), None, None);
         let device = ctx.get_device(&mac);
-        let res_static = srv.handle_packet(&req, device.as_deref());
+        let res_static = srv.handle_packet(&req, device.as_ref());
         if let HandleResult::Reply { packet, .. } = res_static {
             let reply = decode_reply(&packet);
             let lease = srv.cfg.lease_time;

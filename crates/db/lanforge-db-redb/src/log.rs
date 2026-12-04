@@ -718,7 +718,7 @@ impl RedbDatabase {
 
     pub fn sync_runtime_devices(
         &self,
-        upserts: &[Arc<Device>],
+        upserts: &[Device],
         deletes: &[MacAddr],
     ) -> Result<(), DbError> {
         if upserts.is_empty() && deletes.is_empty() {
@@ -743,7 +743,7 @@ impl RedbDatabase {
         Ok(())
     }
 
-    pub fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    pub fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         let txn = self.begin_write()?;
         let mut table = txn.open_table(TABLE_RUNTIME_DEVICES)?;
         let keys: Vec<[u8; 6]> = table
@@ -823,15 +823,11 @@ impl LogStore for RedbDatabase {
         RedbDatabase::load_runtime_devices(self)
     }
 
-    fn sync_runtime_devices(
-        &self,
-        upserts: &[Arc<Device>],
-        deletes: &[MacAddr],
-    ) -> Result<(), DbError> {
+    fn sync_runtime_devices(&self, upserts: &[Device], deletes: &[MacAddr]) -> Result<(), DbError> {
         RedbDatabase::sync_runtime_devices(self, upserts, deletes)
     }
 
-    fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         RedbDatabase::replace_runtime_devices(self, upserts)
     }
 
