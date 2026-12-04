@@ -94,7 +94,7 @@ impl LanforgeContext {
             }
         }
         self.with_config(|cfg| {
-            for rule in &cfg.dns_rewrites {
+            for rule in cfg.dns_rewrites.iter() {
                 let mut answer = Some(&rule.answer);
                 while let Some(RewriteAnswer::Device {
                     identifier,

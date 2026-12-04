@@ -203,7 +203,7 @@ impl ClientContext {
 
         let router_ip = payload.dhcp_router.unwrap_or(payload.lan_ip);
         let subnet_mask = payload.subnet_mask;
-        let mut opts = self.ctx.with_config(|cfg| cfg.dhcp_options.clone());
+        let mut opts = self.ctx.get_dhcp_options();
 
         let v4_pool = Dhcpv4Pool {
             name: Some("Primary LAN Scope".to_string()),

@@ -389,70 +389,6 @@ impl ConfigPatch {
         self.site_domains = Some(domains);
         self
     }
-
-    /// Applies configured fields to a [`DynamicConfig`] instance.
-    pub fn apply_to_dynamic(&self, target: &mut DynamicConfig) {
-        if let Some(ref p) = self.pppoe {
-            target.pppoe = Some(p.clone());
-        }
-        if let Some(ref fw) = self.firewall {
-            target.firewall = Some(fw.clone());
-        }
-        if let Some(ref tr) = self.traffic {
-            target.traffic = Some(tr.clone());
-        }
-        if let Some(ref pools) = self.dhcp_v4_pools {
-            target.dhcp_v4_pools.clone_from(pools);
-        }
-        if let Some(ref pools) = self.dhcp_v6_pools {
-            target.dhcp_v6_pools.clone_from(pools);
-        }
-        if let Some(ref v4) = self.dhcp_v4_options {
-            target.dhcp_options.v4.clone_from(v4);
-        }
-        if let Some(ref v6) = self.dhcp_v6_options {
-            target.dhcp_options.v6.clone_from(v6);
-        }
-        if let Some(ref tftp) = self.tftp {
-            target.dhcp_options.tftp.clone_from(tftp);
-        }
-        if let Some(ref ra) = self.ra_server {
-            target.ra.clone_from(ra);
-        }
-        if let Some(ref pref) = self.ra_prefixes {
-            target.ra.prefixes.clone_from(pref);
-        }
-        if let Some(ref rdnss) = self.ra_rdnss {
-            target.ra.rdnss.clone_from(rdnss);
-        }
-        if let Some(ref dnssl) = self.ra_dnssl {
-            target.ra.dnssl.clone_from(dnssl);
-        }
-        if let Some(ref upstreams) = self.dns_upstreams {
-            target.dns_upstreams.clone_from(upstreams);
-        }
-        if let Some(mode) = self.dns_upstream_mode {
-            target.dns_upstream_mode = mode;
-        }
-        if let Some(ref rewrites) = self.dns_rewrites {
-            target.dns_rewrites.clone_from(rewrites);
-        }
-        if let Some(ref adblock) = self.dns_adblock {
-            target.dns_adblock.clone_from(adblock);
-        }
-        if let Some(ref urls) = self.dns_adblock_urls {
-            target.dns_adblock_urls.clone_from(urls);
-        }
-        if let Some(ref rules) = self.dns_adblock_rules {
-            target.dns_adblock_rules.clone_from(rules);
-        }
-        if let Some(ref policy) = self.dns_adblock_policy {
-            target.dns_adblock_policy.clone_from(policy);
-        }
-        if let Some(ref reverse) = self.dns_reverse {
-            target.dns_reverse.clone_from(reverse);
-        }
-    }
 }
 
 /// Report returned by [`LanforgeContext::apply_config`].
@@ -464,39 +400,67 @@ pub struct ApplyReport {
     pub max_impact: ChangeImpact,
 }
 
-/// Runtime subsystem configurations dynamically updateable via RPC/CLI/WebUI.
+/// Runs `$plain!(field, DOMAIN)` for every section and `$optional!(field, DOMAIN)` for the
+/// sections that stay `None` until configured. The single list of sections: [`DynamicConfig`],
+/// [`ConfigStore`] and [`ConfigPatch`] use the same field names. The RA prefix, RDNSS and DNSSL
+/// lists are not here: they live inside `ra_server` (see [`DynamicConfig::ra_server`]).
+macro_rules! for_each_section {
+    ($plain:ident, $optional:ident) => {
+        $optional!(pppoe, PPPOE);
+        $optional!(firewall, FIREWALL);
+        $optional!(traffic, TRAFFIC);
+        $plain!(dhcp_v4_pools, DHCP_V4_POOLS);
+        $plain!(dhcp_v6_pools, DHCP_V6_POOLS);
+        $plain!(dhcp_v4_options, DHCP_V4_OPTIONS);
+        $plain!(dhcp_v6_options, DHCP_V6_OPTIONS);
+        $plain!(tftp, TFTP);
+        $plain!(ra_server, RA_SERVER);
+        $plain!(dns_upstreams, DNS_UPSTREAMS);
+        $plain!(dns_upstream_mode, DNS_UPSTREAM_MODE);
+        $plain!(dns_rewrites, DNS_REWRITES);
+        $plain!(dns_adblock, DNS_ADBLOCK);
+        $plain!(dns_adblock_urls, DNS_ADBLOCK_URLS);
+        $plain!(dns_adblock_rules, DNS_ADBLOCK_RULES);
+        $plain!(dns_adblock_policy, DNS_ADBLOCK_POLICY);
+        $plain!(dns_reverse, DNS_REVERSE);
+        $plain!(dns_listen, DNS_LISTEN);
+        $plain!(site_domains, SITE_DOMAINS);
+    };
+}
+
+/// The live configuration, one `Arc` per section: the same `Arc` the section's watch channel
+/// sends, so each section is stored once. Read it through `with_config` for a consistent view
+/// of several sections.
 #[derive(Debug, Clone, Default)]
 pub struct DynamicConfig {
-    /// Configured `DHCPv4` pools.
-    pub dhcp_v4_pools: Vec<Dhcpv4Pool>,
-    /// Configured `DHCPv6` pools.
-    pub dhcp_v6_pools: Vec<Dhcpv6Pool>,
-    /// Configured DHCP and TFTP scope options.
-    pub dhcp_options: DhcpOptionsConfig,
-    /// Configured Router Advertisement server runtime configuration.
-    pub ra: RaServerConfig,
-    /// Configured DNS upstreams.
-    pub dns_upstreams: Vec<UpstreamTarget>,
-    /// Configured DNS upstream resolution strategy mode.
-    pub dns_upstream_mode: UpstreamMode,
-    /// Configured DNS rewrites.
-    pub dns_rewrites: Vec<RewriteRule>,
-    /// Configured DNS adblock config.
-    pub dns_adblock: AdblockDbConfig,
-    /// Configured DNS adblock source URLs.
-    pub dns_adblock_urls: Vec<AdblockUrlEntry>,
+    /// `PPPoE` client; `None` until configured.
+    pub pppoe: Option<Arc<PppoeConfig>>,
+    /// Firewall as the admin wrote it; `None` until configured.
+    pub firewall: Option<Arc<FirewallConfig>>,
+    /// Traffic management and SQM; `None` until configured.
+    pub traffic: Option<Arc<TrafficConfig>>,
+    pub dhcp_v4_pools: Arc<Vec<Dhcpv4Pool>>,
+    pub dhcp_v6_pools: Arc<Vec<Dhcpv6Pool>>,
+    pub dhcp_v4_options: Arc<Dhcpv4Options>,
+    pub dhcp_v6_options: Arc<Dhcpv6Options>,
+    pub tftp: Arc<TftpOptions>,
+    /// RA server settings with the prefix, RDNSS and DNSSL lists last set: a patch of one list
+    /// replaces it here (copying the settings when its watch still shares them), and the list's
+    /// own watch gets its own copy.
+    pub ra_server: Arc<RaServerConfig>,
+    pub dns_upstreams: Arc<Vec<UpstreamTarget>>,
+    pub dns_upstream_mode: Arc<UpstreamMode>,
+    pub dns_rewrites: Arc<Vec<RewriteRule>>,
+    pub dns_adblock: Arc<AdblockDbConfig>,
+    pub dns_adblock_urls: Arc<Vec<AdblockUrlEntry>>,
     /// The global adblock rules file's text (manual blocks and allows).
-    pub dns_adblock_rules: AdblockRules,
+    pub dns_adblock_rules: Arc<AdblockRules>,
     /// The adblock groups and `bypass` (the per-client overlays).
-    pub dns_adblock_policy: AdblockPolicy,
+    pub dns_adblock_policy: Arc<AdblockPolicy>,
     /// Per-subnet resolvers for reverse (PTR) lookups.
-    pub dns_reverse: Vec<DnsReverseResolver>,
-    /// Configured `PPPoE` client runtime configuration.
-    pub pppoe: Option<PppoeConfig>,
-    /// Configured firewall runtime configuration.
-    pub firewall: Option<FirewallConfig>,
-    /// Configured traffic management and SQM configuration.
-    pub traffic: Option<TrafficConfig>,
+    pub dns_reverse: Arc<Vec<DnsReverseResolver>>,
+    pub dns_listen: Arc<DnsListenConfig>,
+    pub site_domains: Arc<SiteDomains>,
 }
 
 impl LanforgeContext {
@@ -517,131 +481,81 @@ impl LanforgeContext {
         clippy::must_use_candidate,
         reason = "applying is the point; the report is optional information no production caller needs"
     )]
-    #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
     pub fn apply_config(&self, patch: ConfigPatch) -> ApplyReport {
         let _guard = self.inner.config_mutex.lock();
-        let current_cfg = self.inner.config.load();
+        let store = &self.inner.config_store;
+        let mut next = DynamicConfig::clone(&self.inner.config.load());
         let mut changed = DomainSet::empty();
         let mut max_impact = ChangeImpact::None;
+        let mut stored = false;
 
-        // Store the new DynamicConfig before any watch below fires: a woken subscriber may read
-        // it back through the `get_*` getters, which must never return the previous value.
-        // Storing an equal copy when nothing changed is harmless (readers see the same content).
-        let mut next_cfg = (**current_cfg).clone();
-        patch.apply_to_dynamic(&mut next_cfg);
-        self.inner.config.store(Arc::new(next_cfg));
-
-        macro_rules! check_and_apply_opt {
-            ($field:ident, $store_pair:expr, $domain:ident) => {
-                if let Some(ref new_val) = patch.$field {
-                    let is_first_init = current_cfg.$field.is_none();
-                    let current = $store_pair.1.borrow().clone();
-                    let mut impact = ConfigSection::classify(&*current, new_val);
-                    if is_first_init && impact == ChangeImpact::None {
+        // Each patched value moves into the new config (no copy); its watch gets the same `Arc`
+        // below when the change matters. A value differing only in what `classify` ignores is
+        // kept without waking anyone.
+        macro_rules! stage {
+            ($field:ident, $domain:ident) => {
+                if let Some(new) = patch.$field {
+                    let impact = ConfigSection::classify(&**store.$field.1.borrow(), &new);
+                    if impact != ChangeImpact::None || *next.$field != new {
+                        next.$field = Arc::new(new);
+                        stored = true;
+                    }
+                    if impact != ChangeImpact::None {
+                        changed |= DomainSet::$domain;
+                        max_impact = max_impact.max(impact);
+                    }
+                }
+            };
+        }
+        macro_rules! stage_optional {
+            ($field:ident, $domain:ident) => {
+                if let Some(new) = patch.$field {
+                    let mut impact = ConfigSection::classify(&**store.$field.1.borrow(), &new);
+                    // The first value configured wakes the subscribers even when it equals
+                    // the default they started with.
+                    if next.$field.is_none() && impact == ChangeImpact::None {
                         impact = ChangeImpact::Hot;
                     }
+                    if impact != ChangeImpact::None || next.$field.as_deref() != Some(&new) {
+                        next.$field = Some(Arc::new(new));
+                        stored = true;
+                    }
                     if impact != ChangeImpact::None {
                         changed |= DomainSet::$domain;
                         max_impact = max_impact.max(impact);
-                        let _ = $store_pair.0.send(Arc::new(new_val.clone()));
                     }
                 }
             };
         }
-
-        macro_rules! check_and_apply {
-            ($field:ident, $store_pair:expr, $domain:ident) => {
-                if let Some(ref new_val) = patch.$field {
-                    let current = $store_pair.1.borrow().clone();
-                    let impact = ConfigSection::classify(&*current, new_val);
-                    if impact != ChangeImpact::None {
+        for_each_section!(stage, stage_optional);
+        macro_rules! stage_ra_list {
+            ($field:ident, $list:ident, $domain:ident) => {
+                let $field = patch.$field.and_then(|new| {
+                    if next.ra_server.$list != new {
+                        Arc::make_mut(&mut next.ra_server).$list.clone_from(&new);
+                        stored = true;
+                    }
+                    let impact = ConfigSection::classify(&**store.$field.1.borrow(), &new);
+                    (impact != ChangeImpact::None).then(|| {
                         changed |= DomainSet::$domain;
                         max_impact = max_impact.max(impact);
-                        let _ = $store_pair.0.send(Arc::new(new_val.clone()));
-                    }
-                }
+                        Arc::new(new)
+                    })
+                });
             };
         }
+        stage_ra_list!(ra_prefixes, prefixes, RA_PREFIXES);
+        stage_ra_list!(ra_rdnss, rdnss, RA_RDNSS);
+        stage_ra_list!(ra_dnssl, dnssl, RA_DNSSL);
 
-        check_and_apply_opt!(pppoe, self.inner.config_store.pppoe, PPPOE);
-        check_and_apply_opt!(firewall, self.inner.config_store.firewall, FIREWALL);
-        check_and_apply_opt!(traffic, self.inner.config_store.traffic, TRAFFIC);
-        check_and_apply!(
-            dhcp_v4_pools,
-            self.inner.config_store.dhcp_v4_pools,
-            DHCP_V4_POOLS
-        );
-        check_and_apply!(
-            dhcp_v6_pools,
-            self.inner.config_store.dhcp_v6_pools,
-            DHCP_V6_POOLS
-        );
-        check_and_apply!(
-            dhcp_v4_options,
-            self.inner.config_store.dhcp_v4_options,
-            DHCP_V4_OPTIONS
-        );
-        check_and_apply!(
-            dhcp_v6_options,
-            self.inner.config_store.dhcp_v6_options,
-            DHCP_V6_OPTIONS
-        );
-        check_and_apply!(tftp, self.inner.config_store.tftp, TFTP);
-        check_and_apply!(ra_server, self.inner.config_store.ra_server, RA_SERVER);
-        check_and_apply!(
-            ra_prefixes,
-            self.inner.config_store.ra_prefixes,
-            RA_PREFIXES
-        );
-        check_and_apply!(ra_rdnss, self.inner.config_store.ra_rdnss, RA_RDNSS);
-        check_and_apply!(ra_dnssl, self.inner.config_store.ra_dnssl, RA_DNSSL);
-        check_and_apply!(
-            dns_upstreams,
-            self.inner.config_store.dns_upstreams,
-            DNS_UPSTREAMS
-        );
-        check_and_apply!(
-            dns_upstream_mode,
-            self.inner.config_store.dns_upstream_mode,
-            DNS_UPSTREAM_MODE
-        );
-        check_and_apply!(
-            dns_rewrites,
-            self.inner.config_store.dns_rewrites,
-            DNS_REWRITES
-        );
-
-        check_and_apply!(
-            dns_adblock,
-            self.inner.config_store.dns_adblock,
-            DNS_ADBLOCK
-        );
-        check_and_apply!(
-            dns_adblock_urls,
-            self.inner.config_store.dns_adblock_urls,
-            DNS_ADBLOCK_URLS
-        );
-        check_and_apply!(
-            dns_adblock_rules,
-            self.inner.config_store.dns_adblock_rules,
-            DNS_ADBLOCK_RULES
-        );
-        check_and_apply!(
-            dns_adblock_policy,
-            self.inner.config_store.dns_adblock_policy,
-            DNS_ADBLOCK_POLICY
-        );
-        check_and_apply!(
-            dns_reverse,
-            self.inner.config_store.dns_reverse,
-            DNS_REVERSE
-        );
-        check_and_apply!(dns_listen, self.inner.config_store.dns_listen, DNS_LISTEN);
-        check_and_apply!(
-            site_domains,
-            self.inner.config_store.site_domains,
-            SITE_DOMAINS
-        );
+        // Store the new config before any watch fires: a woken subscriber may read it back
+        // through the `get_*` getters, which must never return the previous value.
+        if stored {
+            let next = Arc::new(next);
+            self.inner.config.store(Arc::clone(&next));
+            self.send_sections(&next, changed);
+        }
+        self.send_ra_lists(ra_prefixes, ra_rdnss, ra_dnssl);
 
         if !changed.is_empty() {
             // Forwards and rewrites bind the names they target (see `state/names.rs`).
@@ -671,51 +585,86 @@ impl LanforgeContext {
         }
     }
 
-    /// Hydrates the context configuration silently without publishing events or waking subscribers.
-    ///
-    /// Must be called during bootstrap before services are spawned.
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn hydrate_config(&self, patch: ConfigPatch) {
-        let _guard = self.inner.config_mutex.lock();
-
-        macro_rules! hydrate_val {
-            ($field:ident, $store_pair:expr) => {
-                if let Some(ref new_val) = patch.$field {
-                    let _ = $store_pair.0.send(Arc::new(new_val.clone()));
+    /// Sends `config`'s sections in `sections` to their watch channels (the same `Arc`s).
+    fn send_sections(&self, config: &DynamicConfig, sections: DomainSet) {
+        let store = &self.inner.config_store;
+        macro_rules! send {
+            ($field:ident, $domain:ident) => {
+                if sections.contains(DomainSet::$domain) {
+                    let _ = store.$field.0.send(Arc::clone(&config.$field));
                 }
             };
         }
+        macro_rules! send_optional {
+            ($field:ident, $domain:ident) => {
+                if sections.contains(DomainSet::$domain)
+                    && let Some(value) = &config.$field
+                {
+                    let _ = store.$field.0.send(Arc::clone(value));
+                }
+            };
+        }
+        for_each_section!(send, send_optional);
+    }
 
-        hydrate_val!(pppoe, self.inner.config_store.pppoe);
-        hydrate_val!(firewall, self.inner.config_store.firewall);
-        hydrate_val!(traffic, self.inner.config_store.traffic);
-        hydrate_val!(dhcp_v4_pools, self.inner.config_store.dhcp_v4_pools);
-        hydrate_val!(dhcp_v6_pools, self.inner.config_store.dhcp_v6_pools);
-        hydrate_val!(dhcp_v4_options, self.inner.config_store.dhcp_v4_options);
-        hydrate_val!(dhcp_v6_options, self.inner.config_store.dhcp_v6_options);
-        hydrate_val!(tftp, self.inner.config_store.tftp);
-        hydrate_val!(ra_server, self.inner.config_store.ra_server);
-        hydrate_val!(ra_prefixes, self.inner.config_store.ra_prefixes);
-        hydrate_val!(ra_rdnss, self.inner.config_store.ra_rdnss);
-        hydrate_val!(ra_dnssl, self.inner.config_store.ra_dnssl);
-        hydrate_val!(dns_upstreams, self.inner.config_store.dns_upstreams);
-        hydrate_val!(dns_upstream_mode, self.inner.config_store.dns_upstream_mode);
-        hydrate_val!(dns_rewrites, self.inner.config_store.dns_rewrites);
-        hydrate_val!(dns_adblock, self.inner.config_store.dns_adblock);
-        hydrate_val!(dns_adblock_urls, self.inner.config_store.dns_adblock_urls);
-        hydrate_val!(dns_adblock_rules, self.inner.config_store.dns_adblock_rules);
-        hydrate_val!(
-            dns_adblock_policy,
-            self.inner.config_store.dns_adblock_policy
-        );
-        hydrate_val!(dns_reverse, self.inner.config_store.dns_reverse);
-        hydrate_val!(dns_listen, self.inner.config_store.dns_listen);
-        hydrate_val!(site_domains, self.inner.config_store.site_domains);
+    /// Sends the RA lists a patch changed to their watch channels.
+    fn send_ra_lists(
+        &self,
+        prefixes: Option<Arc<Vec<RAPrefix>>>,
+        rdnss: Option<Arc<Vec<RdnssConfig>>>,
+        dnssl: Option<Arc<Vec<DnsslConfig>>>,
+    ) {
+        let store = &self.inner.config_store;
+        if let Some(list) = prefixes {
+            let _ = store.ra_prefixes.0.send(list);
+        }
+        if let Some(list) = rdnss {
+            let _ = store.ra_rdnss.0.send(list);
+        }
+        if let Some(list) = dnssl {
+            let _ = store.ra_dnssl.0.send(list);
+        }
+    }
 
-        let current_cfg = self.inner.config.load();
-        let mut next_cfg = (**current_cfg).clone();
-        patch.apply_to_dynamic(&mut next_cfg);
-        self.inner.config.store(Arc::new(next_cfg));
+    /// Hydrates the context configuration silently without publishing events or waking subscribers.
+    ///
+    /// Must be called during bootstrap before services are spawned.
+    pub fn hydrate_config(&self, patch: ConfigPatch) {
+        let _guard = self.inner.config_mutex.lock();
+        let mut next = DynamicConfig::clone(&self.inner.config.load());
+        let mut sections = DomainSet::empty();
+        macro_rules! hydrate {
+            ($field:ident, $domain:ident) => {
+                if let Some(new) = patch.$field {
+                    next.$field = Arc::new(new);
+                    sections |= DomainSet::$domain;
+                }
+            };
+        }
+        macro_rules! hydrate_optional {
+            ($field:ident, $domain:ident) => {
+                if let Some(new) = patch.$field {
+                    next.$field = Some(Arc::new(new));
+                    sections |= DomainSet::$domain;
+                }
+            };
+        }
+        for_each_section!(hydrate, hydrate_optional);
+        macro_rules! hydrate_ra_list {
+            ($field:ident, $list:ident) => {
+                let $field = patch.$field.map(|new| {
+                    Arc::make_mut(&mut next.ra_server).$list.clone_from(&new);
+                    Arc::new(new)
+                });
+            };
+        }
+        hydrate_ra_list!(ra_prefixes, prefixes);
+        hydrate_ra_list!(ra_rdnss, rdnss);
+        hydrate_ra_list!(ra_dnssl, dnssl);
+        let next = Arc::new(next);
+        self.inner.config.store(Arc::clone(&next));
+        self.send_sections(&next, sections);
+        self.send_ra_lists(ra_prefixes, ra_rdnss, ra_dnssl);
     }
 
     /// Returns a guard to the current dynamic subsystem configurations.
@@ -740,49 +689,53 @@ impl LanforgeContext {
 
     #[must_use]
     pub fn get_dhcp_v4_pools(&self) -> Vec<Dhcpv4Pool> {
-        self.with_config(|c| c.dhcp_v4_pools.clone())
+        self.with_config(|c| (*c.dhcp_v4_pools).clone())
     }
 
     #[must_use]
     pub fn get_dhcp_v6_pools(&self) -> Vec<Dhcpv6Pool> {
-        self.with_config(|c| c.dhcp_v6_pools.clone())
+        self.with_config(|c| (*c.dhcp_v6_pools).clone())
     }
 
     #[must_use]
     pub fn get_dhcp_options(&self) -> DhcpOptionsConfig {
-        self.with_config(|c| c.dhcp_options.clone())
+        self.with_config(|c| DhcpOptionsConfig {
+            v4: (*c.dhcp_v4_options).clone(),
+            v6: (*c.dhcp_v6_options).clone(),
+            tftp: (*c.tftp).clone(),
+        })
     }
 
     #[must_use]
     pub fn get_ra_prefixes(&self) -> Vec<RAPrefix> {
-        self.with_config(|c| c.ra.prefixes.clone())
+        self.with_config(|c| c.ra_server.prefixes.clone())
     }
 
     #[must_use]
     pub fn get_ra_rdnss(&self) -> Vec<RdnssConfig> {
-        self.with_config(|c| c.ra.rdnss.clone())
+        self.with_config(|c| c.ra_server.rdnss.clone())
     }
 
     #[must_use]
     pub fn get_ra_dnssl(&self) -> Vec<DnsslConfig> {
-        self.with_config(|c| c.ra.dnssl.clone())
+        self.with_config(|c| c.ra_server.dnssl.clone())
     }
 
     #[must_use]
     pub fn get_ra_server_config(&self) -> RaServerConfig {
-        self.with_config(|c| c.ra.clone())
+        self.with_config(|c| (*c.ra_server).clone())
     }
 
     /// Returns the current dynamic `PPPoE` configuration, if configured.
     #[must_use]
     pub fn get_pppoe_config(&self) -> Option<PppoeConfig> {
-        self.with_config(|c| c.pppoe.clone())
+        self.with_config(|c| c.pppoe.as_deref().cloned())
     }
 
     /// Returns the current dynamic firewall configuration, if configured.
     #[must_use]
     pub fn get_firewall_config(&self) -> Option<FirewallConfig> {
-        self.with_config(|c| c.firewall.clone())
+        self.with_config(|c| c.firewall.as_deref().cloned())
     }
 
     /// The firewall the daemon runs: `[firewall]` as the admin wrote it plus what the `PPPoE`
@@ -803,27 +756,27 @@ impl LanforgeContext {
     /// Returns the current dynamic traffic and SQM configuration, if configured.
     #[must_use]
     pub fn get_traffic_config(&self) -> Option<TrafficConfig> {
-        self.with_config(|c| c.traffic.clone())
+        self.with_config(|c| c.traffic.as_deref().cloned())
     }
 
     #[must_use]
     pub fn get_dns_upstreams(&self) -> Vec<UpstreamTarget> {
-        self.with_config(|c| c.dns_upstreams.clone())
+        self.with_config(|c| (*c.dns_upstreams).clone())
     }
 
     #[must_use]
     pub fn get_dns_rewrites(&self) -> Vec<RewriteRule> {
-        self.with_config(|c| c.dns_rewrites.clone())
+        self.with_config(|c| (*c.dns_rewrites).clone())
     }
 
     #[must_use]
     pub fn get_dns_adblock(&self) -> AdblockDbConfig {
-        self.with_config(|c| c.dns_adblock.clone())
+        self.with_config(|c| (*c.dns_adblock).clone())
     }
 
     #[must_use]
     pub fn get_dns_adblock_urls(&self) -> Vec<AdblockUrlEntry> {
-        self.with_config(|c| c.dns_adblock_urls.clone())
+        self.with_config(|c| (*c.dns_adblock_urls).clone())
     }
 
     #[must_use]
@@ -835,37 +788,25 @@ impl LanforgeContext {
     /// The adblock groups and `bypass`.
     #[must_use]
     pub fn get_dns_adblock_policy(&self) -> AdblockPolicy {
-        self.with_config(|c| c.dns_adblock_policy.clone())
+        self.with_config(|c| (*c.dns_adblock_policy).clone())
     }
 
     /// The site's search domains DNS answers for.
     #[must_use]
     pub fn get_site_domains(&self) -> SiteDomains {
-        self.inner
-            .config_store
-            .site_domains
-            .1
-            .borrow()
-            .as_ref()
-            .clone()
+        self.with_config(|c| (*c.site_domains).clone())
     }
 
     /// The live DNS listeners and whether DNS runs.
     #[must_use]
     pub fn get_dns_listen(&self) -> DnsListenConfig {
-        self.inner
-            .config_store
-            .dns_listen
-            .1
-            .borrow()
-            .as_ref()
-            .clone()
+        self.with_config(|c| (*c.dns_listen).clone())
     }
 
     /// Determines the effective WAN interface name from the current configuration snapshot.
     #[must_use]
     pub fn effective_wan_iface(&self) -> Option<String> {
-        self.with_config(|c| effective_wan_iface(c.pppoe.as_ref(), c.firewall.as_ref()))
+        self.with_config(|c| effective_wan_iface(c.pppoe.as_deref(), c.firewall.as_deref()))
     }
 }
 
@@ -957,8 +898,13 @@ mod tests {
 
         // 2. Noop apply produces zero changes and wakes neither subscription nor bus.
         let mut sys_rx = ctx.bus().subscribe_system();
+        let before = ctx.config_guard();
         let report = ctx.apply_config(ConfigPatch::new().with_pppoe(initial_pppoe));
         assert!(report.changed.is_empty());
+        assert!(
+            Arc::ptr_eq(&before, &ctx.config_guard()),
+            "a no-op patch stores nothing"
+        );
         assert_eq!(report.max_impact, ChangeImpact::None);
         tokio::select! {
             _ = pppoe_sub.next() => panic!("Subscription must not wake on noop"),
@@ -984,6 +930,10 @@ mod tests {
             .expect("RA sub closed");
         assert_eq!(delta.impact, ChangeImpact::Hot);
         assert_eq!(delta.new.hop_limit, 128);
+        assert!(
+            ctx.with_config(|c| Arc::ptr_eq(&c.ra_server, &delta.new)),
+            "the watch sends the stored section itself (stored once)"
+        );
 
         tokio::select! {
             _ = pppoe_sub.next() => panic!("PPPoE subscription must not wake on RA change"),

@@ -244,6 +244,6 @@ impl LanforgeContext {
     /// Returns all configured reverse DNS resolvers.
     #[must_use]
     pub fn all_reverse_resolvers(&self) -> Vec<DnsReverseResolver> {
-        self.with_config(|cfg| cfg.dns_reverse.clone())
+        self.with_config(|cfg| (*cfg.dns_reverse).clone())
     }
 }
