@@ -336,6 +336,10 @@ pub struct AdblockDbConfig {
     pub blocking_ip_v4: Option<Ipv4Addr>,
     pub blocking_ip_v6: Option<Ipv6Addr>,
     pub refresh_time: TimeOfDay,
+    /// Most block/allow rules one list may compile to; a longer list is refused whole.
+    /// `None` = no limit.
+    #[serde(default)]
+    pub max_domains: Option<u32>,
 }
 
 impl Default for AdblockDbConfig {
@@ -346,6 +350,7 @@ impl Default for AdblockDbConfig {
             blocking_ip_v4: None,
             blocking_ip_v6: None,
             refresh_time: TimeOfDay::DEFAULT,
+            max_domains: None,
         }
     }
 }

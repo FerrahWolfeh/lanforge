@@ -55,6 +55,10 @@ pub enum DnsError {
     Tls(String),
 
     /// A generic or internal error.
+    /// A list with more domains than `[adblock] max_domains` allows; refused whole.
+    #[error("list has {domains} domains, over [adblock] max_domains = {max}; not loaded")]
+    ListTooLarge { domains: u64, max: u64 },
+
     #[error("Generic error: {0}")]
     Generic(String),
 }

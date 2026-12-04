@@ -176,8 +176,11 @@ pub async fn fetch_source_conditional(
 }
 
 /// The rules of one list as they are parsed: block and allow keys packed for their FSTs, and
-/// the `$badfilter` keys.
+/// the `$badfilter` keys. Past `max` block/allow rules it keeps counting but stores nothing more,
+/// so an oversized list costs no more memory than the limit allows.
 struct CompileSink {
+    max: Option<u64>,
+    rules: u64,
     blocks: FstKeys,
     allows: FstKeys,
     badfilters: HashSet<String>,
@@ -195,11 +198,15 @@ impl RuleSink for CompileSink {
                 return;
             }
         };
-        keys.push(domain, flags);
+        self.rules += 1;
+        if self.max.is_none_or(|max| self.rules <= max) {
+            keys.push(domain, flags);
+        }
     }
 }
 
-/// Processes downloaded source text, writing per-source FST maps and badfilter lists.
+/// Processes downloaded source text, writing per-source FST maps and badfilter lists. A list
+/// with more block/allow rules than `max_domains` is refused whole, its old artifacts removed.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_source_artifacts(
     source_id: i64,
@@ -210,6 +217,7 @@ pub fn compile_source_artifacts(
     etag: Option<String>,
     last_modified: Option<String>,
     sources_dir: &Path,
+    max_domains: Option<u64>,
 ) -> Result<SourceManifestEntry, DnsError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -219,20 +227,36 @@ pub fn compile_source_artifacts(
     // Domains are at most as long as the text: the block keys never reallocate, and the
     // pages they do not fill are never touched.
     let mut sink = CompileSink {
+        max: max_domains,
+        rules: 0,
         blocks: FstKeys::with_capacity(source_idx, content.len(), content.len() / 16),
         allows: FstKeys::new(source_idx),
         badfilters: HashSet::new(),
     };
     let parse_res = format.parse(content, &mut sink);
     let CompileSink {
+        rules,
         blocks,
         allows,
         badfilters,
+        ..
     } = sink;
 
     let block_fst_path = sources_dir.join(format!("{source_id}.block.fst"));
     let allow_fst_path = sources_dir.join(format!("{source_id}.allow.fst"));
     let bad_path = sources_dir.join(format!("{source_id}.bad"));
+
+    if let Some(max) = max_domains
+        && rules > max
+    {
+        for path in [&block_fst_path, &allow_fst_path, &bad_path] {
+            let _ = fs::remove_file(path);
+        }
+        return Err(DnsError::ListTooLarge {
+            domains: rules,
+            max,
+        });
+    }
 
     if blocks.is_empty() && allows.is_empty() && badfilters.is_empty() {
         return Err(DnsError::Generic(format!(
@@ -292,7 +316,40 @@ mod tests {
     use crate::resolver::filter::{DiskBlocklist, ListMatches};
 
     fn compile(dir: &Path, id: i64, format: AdblockSourceFormat, text: &str) {
-        compile_source_artifacts(id, 0, "http://test", format, text, None, None, dir).unwrap();
+        compile_source_artifacts(id, 0, "http://test", format, text, None, None, dir, None)
+            .unwrap();
+    }
+
+    /// Past `max_domains` a list is refused whole, and the FSTs of its last accepted version go
+    /// too: no list on disk is over the limit.
+    #[test]
+    fn a_list_over_max_domains_is_refused_and_its_old_fsts_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "||a.example^\n||b.example^\n@@||c.example^\n";
+        let block = dir.path().join("7.block.fst");
+        let compile = |max| {
+            compile_source_artifacts(
+                7,
+                0,
+                "http://t",
+                AdblockSourceFormat::Adblock,
+                text,
+                None,
+                None,
+                dir.path(),
+                max,
+            )
+        };
+        compile(Some(3)).unwrap();
+        assert!(block.exists(), "at the limit the list compiles");
+
+        let err = compile(Some(2)).unwrap_err();
+        assert!(
+            matches!(err, DnsError::ListTooLarge { domains: 3, max: 2 }),
+            "{err}"
+        );
+        assert!(!block.exists());
+        assert!(!dir.path().join("7.allow.fst").exists());
     }
 
     /// Each list answers from its own FSTs, one bit per list in load order.
