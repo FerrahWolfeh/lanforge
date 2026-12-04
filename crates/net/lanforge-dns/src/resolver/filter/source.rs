@@ -16,10 +16,10 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 use lanforge_types::network::dns::adblock::AdblockSourceFormat;
-use lanforge_types::network::dns::adblock::syntax::RuleAction;
+use lanforge_types::network::dns::adblock::syntax::{MatchFlags, RuleAction, RuleSink};
 
 use crate::error::DnsError;
-use crate::resolver::filter::engine::{build_fst_map, encode_val, reverse_domain_key};
+use crate::resolver::filter::engine::{FstKeys, reverse_domain_key};
 use crate::resolver::filter::manifest::SourceManifestEntry;
 #[cfg(feature = "ring")]
 use rustls::crypto::ring;
@@ -175,6 +175,30 @@ pub async fn fetch_source_conditional(
     Err(DnsError::Generic("Too many redirects".to_string()))
 }
 
+/// The rules of one list as they are parsed: block and allow keys packed for their FSTs, and
+/// the `$badfilter` keys.
+struct CompileSink {
+    blocks: FstKeys,
+    allows: FstKeys,
+    badfilters: HashSet<String>,
+}
+
+impl RuleSink for CompileSink {
+    fn rule(&mut self, domain: &str, action: RuleAction, flags: MatchFlags) {
+        let keys = match action {
+            RuleAction::Block => &mut self.blocks,
+            RuleAction::Allow => &mut self.allows,
+            RuleAction::BadFilter => {
+                if let Some(key) = reverse_domain_key(domain) {
+                    self.badfilters.insert(key);
+                }
+                return;
+            }
+        };
+        keys.push(domain, flags);
+    }
+}
+
 /// Processes downloaded source text, writing per-source FST maps and badfilter lists.
 #[allow(clippy::too_many_arguments)]
 pub fn compile_source_artifacts(
@@ -192,28 +216,23 @@ pub fn compile_source_artifacts(
         .unwrap_or_default()
         .as_secs();
 
-    let parse_res = format.parse(content);
+    // Domains are at most as long as the text: the block keys never reallocate, and the
+    // pages they do not fill are never touched.
+    let mut sink = CompileSink {
+        blocks: FstKeys::with_capacity(source_idx, content.len(), content.len() / 16),
+        allows: FstKeys::new(source_idx),
+        badfilters: HashSet::new(),
+    };
+    let parse_res = format.parse(content, &mut sink);
+    let CompileSink {
+        blocks,
+        allows,
+        badfilters,
+    } = sink;
 
-    let mut blocks = Vec::with_capacity(parse_res.stats.blocks as usize);
-    let mut allows = Vec::with_capacity(parse_res.stats.exceptions as usize);
-    let mut badfilters = HashSet::new();
-
-    for rule in parse_res.rules {
-        let Some(rev_key) = reverse_domain_key(&rule.domain) else {
-            continue;
-        };
-        match rule.action {
-            RuleAction::Block => {
-                blocks.push((rev_key, encode_val(rule.flags, source_idx)));
-            }
-            RuleAction::Allow => {
-                allows.push((rev_key, encode_val(rule.flags, source_idx)));
-            }
-            RuleAction::BadFilter => {
-                badfilters.insert(rev_key);
-            }
-        }
-    }
+    let block_fst_path = sources_dir.join(format!("{source_id}.block.fst"));
+    let allow_fst_path = sources_dir.join(format!("{source_id}.allow.fst"));
+    let bad_path = sources_dir.join(format!("{source_id}.bad"));
 
     if blocks.is_empty() && allows.is_empty() && badfilters.is_empty() {
         return Err(DnsError::Generic(format!(
@@ -221,16 +240,10 @@ pub fn compile_source_artifacts(
         )));
     }
 
-    // Build per-source block FST
-    let block_fst_path = sources_dir.join(format!("{source_id}.block.fst"));
-    build_fst_map(blocks, &block_fst_path)?;
-
-    // Build per-source allow FST
-    let allow_fst_path = sources_dir.join(format!("{source_id}.allow.fst"));
-    build_fst_map(allows, &allow_fst_path)?;
+    blocks.write_fst(&block_fst_path)?;
+    allows.write_fst(&allow_fst_path)?;
 
     // Write badfilter file if any
-    let bad_path = sources_dir.join(format!("{source_id}.bad"));
     if !badfilters.is_empty() {
         let mut f = BufWriter::new(File::create(&bad_path)?);
         for k in badfilters {

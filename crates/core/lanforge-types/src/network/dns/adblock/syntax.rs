@@ -1,5 +1,6 @@
 //! List syntax shared by downloaded adblock lists and local rules files: one parser for both.
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 use std::str::FromStr;
 
@@ -98,9 +99,24 @@ pub struct ParseStats {
     pub hosts_rewrite_as_block: u64,
 }
 
-/// Result of parsing a list source.
+/// Receives the rules a parser finds, one at a time, so a large list never exists as a
+/// `Vec<ParsedRule>` with one `String` per domain. `domain` is sanitized and lowercase.
+pub trait RuleSink {
+    fn rule(&mut self, domain: &str, action: RuleAction, flags: MatchFlags);
+}
+
+impl RuleSink for Vec<ParsedRule> {
+    fn rule(&mut self, domain: &str, action: RuleAction, flags: MatchFlags) {
+        self.push(ParsedRule {
+            domain: domain.to_owned(),
+            action,
+            flags,
+        });
+    }
+}
+
+/// What parsing a list source found besides its rules (those went to the [`RuleSink`]).
 pub struct ParseResult {
-    pub rules: Vec<ParsedRule>,
     pub detected_format: AdblockSourceFormat,
     pub stats: ParseStats,
     pub unsupported_samples: Vec<String>,
@@ -165,15 +181,13 @@ impl AdblockSourceFormat {
         }
     }
 
-    /// Parses a list source with the specified or detected format.
-    #[must_use]
-    pub fn parse(self, content: &str) -> ParseResult {
+    /// Parses a list source with the specified or detected format, handing each rule to `out`.
+    pub fn parse(self, content: &str, out: &mut dyn RuleSink) -> ParseResult {
         let resolved_format = match self {
             Self::Auto => Self::detect(content),
             other => other,
         };
 
-        let mut rules = Vec::new();
         let mut stats = ParseStats::default();
         let mut unsupported_samples = Vec::new();
 
@@ -181,14 +195,13 @@ impl AdblockSourceFormat {
             ParsedRule::parse_line(
                 line,
                 resolved_format,
-                &mut rules,
+                out,
                 &mut stats,
                 &mut unsupported_samples,
             );
         }
 
         ParseResult {
-            rules,
             detected_format: resolved_format,
             stats,
             unsupported_samples,
@@ -200,7 +213,7 @@ impl ParsedRule {
     /// Parses one line of a local rules file, where formats mix per line as in Pi-hole and AGH: hosts lines, adblock rules, and plain domains (exact match, `*.x` = subdomains).
     pub fn parse_rules_line(
         line: &str,
-        out: &mut Vec<Self>,
+        out: &mut dyn RuleSink,
         stats: &mut ParseStats,
         unsupported_samples: &mut Vec<String>,
     ) {
@@ -217,7 +230,7 @@ impl ParsedRule {
     pub fn parse_line(
         line: &str,
         format: AdblockSourceFormat,
-        out: &mut Vec<Self>,
+        out: &mut dyn RuleSink,
         stats: &mut ParseStats,
         unsupported_samples: &mut Vec<String>,
     ) {
@@ -275,7 +288,7 @@ impl ParsedRule {
     /// Parses an Adblock-style rule (`||domain^`, `@@||domain^`, modifiers).
     fn parse_adblock_line(
         raw: &str,
-        out: &mut Vec<Self>,
+        out: &mut dyn RuleSink,
         stats: &mut ParseStats,
         unsupported_samples: &mut Vec<String>,
     ) {
@@ -375,18 +388,14 @@ impl ParsedRule {
                 stats.important += 1;
             }
 
-            out.push(Self {
-                domain,
-                action,
-                flags: final_flags,
-            });
+            out.rule(&domain, action, final_flags);
         } else {
             stats.invalid += 1;
         }
     }
 
     /// Parses an /etc/hosts format line: `0.0.0.0 domain1 domain2 # comment`.
-    fn parse_hosts_line(raw: &str, out: &mut Vec<Self>, stats: &mut ParseStats) {
+    fn parse_hosts_line(raw: &str, out: &mut dyn RuleSink, stats: &mut ParseStats) {
         // Strip trailing inline comment
         let line = if let Some((before_comment, _)) = raw.split_once('#') {
             before_comment.trim()
@@ -415,11 +424,7 @@ impl ParsedRule {
         for domain_raw in parts {
             if let Some(domain) = Self::sanitize_domain(domain_raw) {
                 stats.blocks += 1;
-                out.push(Self {
-                    domain,
-                    action: RuleAction::Block,
-                    flags: MatchFlags::exact(),
-                });
+                out.rule(&domain, RuleAction::Block, MatchFlags::exact());
             } else {
                 stats.invalid += 1;
             }
@@ -430,7 +435,7 @@ impl ParsedRule {
     fn parse_domains_line(
         raw: &str,
         default_flags: MatchFlags,
-        out: &mut Vec<Self>,
+        out: &mut dyn RuleSink,
         stats: &mut ParseStats,
         unsupported_samples: &mut Vec<String>,
     ) {
@@ -449,11 +454,7 @@ impl ParsedRule {
         if let Some(sub) = line.strip_prefix("*.") {
             if let Some(domain) = Self::sanitize_domain(sub) {
                 stats.blocks += 1;
-                out.push(Self {
-                    domain,
-                    action: RuleAction::Block,
-                    flags: MatchFlags::subdomains_only(),
-                });
+                out.rule(&domain, RuleAction::Block, MatchFlags::subdomains_only());
             } else {
                 stats.invalid += 1;
             }
@@ -468,20 +469,16 @@ impl ParsedRule {
 
         if let Some(domain) = Self::sanitize_domain(line) {
             stats.blocks += 1;
-            out.push(Self {
-                domain,
-                action: RuleAction::Block,
-                flags: default_flags,
-            });
+            out.rule(&domain, RuleAction::Block, default_flags);
         } else {
             stats.invalid += 1;
         }
     }
 
-    /// Normalizes and validates a domain name.
+    /// Normalizes and validates a domain name, borrowing it when it is already lowercase.
     /// Returns `None` if invalid, loopback, or an IP address.
     #[must_use]
-    pub fn sanitize_domain(raw: &str) -> Option<String> {
+    pub fn sanitize_domain(raw: &str) -> Option<Cow<'_, str>> {
         let domain = raw.trim().trim_end_matches('.');
         if domain.is_empty() || domain.len() > 253 {
             return None;
@@ -518,7 +515,11 @@ impl ParsedRule {
             return None;
         }
 
-        Some(domain.to_ascii_lowercase())
+        if domain.bytes().any(|b| b.is_ascii_uppercase()) {
+            Some(Cow::Owned(domain.to_ascii_lowercase()))
+        } else {
+            Some(Cow::Borrowed(domain))
+        }
     }
 }
 
@@ -539,7 +540,8 @@ mod tests {
 *.subonly.com
 |exact.com^
 ";
-        let res = AdblockSourceFormat::Adblock.parse(input);
+        let mut rules: Vec<ParsedRule> = Vec::new();
+        let res = AdblockSourceFormat::Adblock.parse(input, &mut rules);
         assert_eq!(res.detected_format, AdblockSourceFormat::Adblock);
 
         assert_eq!(res.stats.blocks, 4); // example.com, important-ad.com, subonly.com, exact.com
@@ -548,7 +550,7 @@ mod tests {
         assert_eq!(res.stats.badfilter, 1);
         assert_eq!(res.stats.unsupported, 2); // dnstype, client
 
-        let find = |d: &str| res.rules.iter().find(|r| r.domain == d).cloned();
+        let find = |d: &str| rules.iter().find(|r| r.domain == d).cloned();
 
         let ex = find("example.com").unwrap();
         assert_eq!(ex.action, RuleAction::Block);
@@ -580,29 +582,30 @@ mod tests {
 1.2.3.4 sinkhole.com
 0.0.0.0 127.0.0.1
 ";
-        let res = AdblockSourceFormat::Hosts.parse(input);
+        let mut rules: Vec<ParsedRule> = Vec::new();
+        let res = AdblockSourceFormat::Hosts.parse(input, &mut rules);
         assert_eq!(res.detected_format, AdblockSourceFormat::Hosts);
         assert_eq!(res.stats.blocks, 3); // ads.example.com, tracking.example.com, sinkhole.com
         assert_eq!(res.stats.hosts_rewrite_as_block, 1); // sinkhole.com
 
         assert!(
-            res.rules
+            rules
                 .iter()
                 .any(|r| r.domain == "ads.example.com" && r.flags == MatchFlags::exact())
         );
         assert!(
-            res.rules
+            rules
                 .iter()
                 .any(|r| r.domain == "tracking.example.com" && r.flags == MatchFlags::exact())
         );
         assert!(
-            res.rules
+            rules
                 .iter()
                 .any(|r| r.domain == "sinkhole.com" && r.flags == MatchFlags::exact())
         );
         // localhost and 127.0.0.1 should not be present
-        assert!(!res.rules.iter().any(|r| r.domain == "localhost"));
-        assert!(!res.rules.iter().any(|r| r.domain == "127.0.0.1"));
+        assert!(!rules.iter().any(|r| r.domain == "localhost"));
+        assert!(!rules.iter().any(|r| r.domain == "127.0.0.1"));
     }
 
     #[test]
@@ -614,10 +617,10 @@ domain2.com # with comment
 *.sub.domain3.com
 ||adblock-in-domains.com^
 ";
-        let res_dom = AdblockSourceFormat::Domains.parse(input);
+        let mut res_dom: Vec<ParsedRule> = Vec::new();
+        AdblockSourceFormat::Domains.parse(input, &mut res_dom);
         assert_eq!(
             res_dom
-                .rules
                 .iter()
                 .find(|r| r.domain == "domain1.com")
                 .unwrap()
@@ -626,7 +629,6 @@ domain2.com # with comment
         );
         assert_eq!(
             res_dom
-                .rules
                 .iter()
                 .find(|r| r.domain == "sub.domain3.com")
                 .unwrap()
@@ -634,10 +636,10 @@ domain2.com # with comment
             MatchFlags::subdomains_only()
         );
 
-        let res_wild = AdblockSourceFormat::WildcardDomains.parse(input);
+        let mut res_wild: Vec<ParsedRule> = Vec::new();
+        AdblockSourceFormat::WildcardDomains.parse(input, &mut res_wild);
         assert_eq!(
             res_wild
-                .rules
                 .iter()
                 .find(|r| r.domain == "domain1.com")
                 .unwrap()
