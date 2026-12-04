@@ -157,13 +157,13 @@ async fn renew_and_release_act_only_on_what_exists() {
     assert!(matches!(res, Response::Success(_)), "got {res:?}");
     let (mut renewed, mut released) = (false, false);
     while let Ok(ev) = rx.try_recv() {
-        match ev.event {
+        match &ev.event {
             LanforgeEvent::Network(NetworkEvent::LeaseRenewRequested { mac: m, .. }) => {
-                assert_eq!(m, mac);
+                assert_eq!(*m, mac);
                 renewed = true;
             }
             LanforgeEvent::Network(NetworkEvent::LeaseReleaseRequested { mac: m, target }) => {
-                assert_eq!(m, mac);
+                assert_eq!(*m, mac);
                 assert!(target.is_none());
                 released = true;
             }

@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::TrafficService;
+use lanforge_core::bus::SharedEvent;
 use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::service::{AsyncService, ServiceHandle};
-use lanforge_types::events::TimedEvent;
 use lanforge_types::events::pppoe::{PppoeEvent, PppoeSessionUp};
 use lanforge_types::events::traffic::TrafficEvent;
 use lanforge_types::network::pppoe::PppoeConfig;
@@ -25,7 +25,7 @@ fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     (ctx, bus)
 }
 
-async fn wait_for_sqm_applied(sub: &mut broadcast::Receiver<TimedEvent>) -> (u32, u32) {
+async fn wait_for_sqm_applied(sub: &mut broadcast::Receiver<SharedEvent>) -> (u32, u32) {
     loop {
         let evt = timeout(Duration::from_millis(500), sub.recv())
             .await
@@ -43,7 +43,7 @@ async fn wait_for_sqm_applied(sub: &mut broadcast::Receiver<TimedEvent>) -> (u32
     }
 }
 
-async fn wait_for_sqm_cleared(sub: &mut broadcast::Receiver<TimedEvent>) {
+async fn wait_for_sqm_cleared(sub: &mut broadcast::Receiver<SharedEvent>) {
     loop {
         let evt = timeout(Duration::from_millis(500), sub.recv())
             .await

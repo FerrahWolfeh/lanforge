@@ -238,13 +238,12 @@ impl LocalResolver {
         qtype: DnsRecordType,
     ) -> Option<SmallVec<[IpAddr; 8]>> {
         match id {
-            DeviceIdentifier::Mac(mac) => {
-                if let Some(device) = self.ctx.get_device(mac) {
-                    self.collect_device_ips_filtered(&device, qtype)
-                } else {
-                    None
-                }
-            }
+            DeviceIdentifier::Mac(mac) => self
+                .ctx
+                .with_device(mac, |device| {
+                    self.collect_device_ips_filtered(device, qtype)
+                })
+                .flatten(),
             DeviceIdentifier::Name(name) => self.resolve_ip(name, qtype),
         }
     }

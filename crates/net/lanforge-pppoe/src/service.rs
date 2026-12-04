@@ -218,7 +218,7 @@ impl<H: PppoeHost> PppoeService<H> {
         delay: Duration,
         probe_wan: bool,
     ) -> bool {
-        let mut sys_rx = self.ctx.bus().subscribe_system();
+        let mut sys_rx = self.ctx.bus_ref().subscribe_system();
         let probe = if probe_wan { self.pado_probe() } else { None };
         let wake = probe.is_none().then(|| Instant::now() + delay);
         let wan_back = async {
@@ -628,7 +628,7 @@ impl<H: PppoeHost> PppoeService<H> {
         );
         self.settle_degraded(DegradedReason::custom("no carrier on the WAN interface"));
 
-        let mut bus_rx = self.ctx.bus().subscribe_system();
+        let mut bus_rx = self.ctx.bus_ref().subscribe_system();
         let started = Instant::now();
         let mut recheck = interval_at(started + CARRIER_RECHECK, CARRIER_RECHECK);
 
@@ -807,7 +807,7 @@ impl<H: PppoeHost> PppoeService<H> {
             "Waiting for terminal to respond before dialing PPPoE (soft gate)..."
         );
 
-        let mut bus_rx = self.ctx.bus().subscribe_system();
+        let mut bus_rx = self.ctx.bus_ref().subscribe_system();
         let poll_duration = Duration::from_secs(self.cfg.terminal_probe.poll_interval_secs.max(1));
         let mut poll_timer = interval(poll_duration);
         poll_timer.tick().await;

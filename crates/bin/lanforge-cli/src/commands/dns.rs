@@ -1196,7 +1196,7 @@ async fn follow_dns_logs(
     loop {
         match rpc.next_response().await {
             Ok(RpcResponse::Event(event)) => {
-                if let LanforgeEvent::Dns(DnsEvent::QueryResolved(q)) = event.event {
+                if let LanforgeEvent::Dns(DnsEvent::QueryResolved(q)) = &event.event {
                     if args.blocked
                         && q.result != QueryResult::Blocked
                         && q.result != QueryResult::CachedBlock

@@ -140,7 +140,7 @@ fn handle_dns_logs_follow(
     state: AppState,
     params: DnsLogQuery,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
-    let mut rx = state.ctx.bus().subscribe_dns();
+    let mut rx = state.ctx.bus_ref().subscribe_dns();
     let filter = params.client;
     let filter_ip: Option<IpAddr> = filter.as_deref().and_then(|f| f.parse().ok());
     let domain_filter = params.domain.map(|d| d.to_lowercase());

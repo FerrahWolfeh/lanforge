@@ -4,7 +4,7 @@ pub(crate) mod device;
 pub(crate) mod storage;
 
 use crate::context::LanforgeContext;
-use crate::context::state::State;
+use crate::context::state::{State, StateChanges};
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::{
     device::{Device, IPv4State, IPv6State},
@@ -15,6 +15,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::Arc,
     sync::atomic::Ordering,
+    thread,
 };
 
 /// Names of the `hotpath` scopes of one kind of state write; empty without the feature.
@@ -24,7 +25,7 @@ pub(crate) struct WriteScope {
     #[cfg(feature = "hotpath")]
     hold: &'static str,
     #[cfg(feature = "hotpath")]
-    clone: &'static str,
+    catch_up: &'static str,
 }
 
 macro_rules! write_scope {
@@ -35,7 +36,7 @@ macro_rules! write_scope {
             #[cfg(feature = "hotpath")]
             hold: concat!($prefix, ".writer_hold"),
             #[cfg(feature = "hotpath")]
-            clone: concat!($prefix, ".state_clone"),
+            catch_up: concat!($prefix, ".state_catch_up"),
         }
     };
 }
@@ -44,10 +45,57 @@ const SINGLE_SCOPE: WriteScope = write_scope!("core.single");
 const BATCH_SCOPE: WriteScope = write_scope!("core.batch");
 const MAINTENANCE_SCOPE: WriteScope = write_scope!("core.maintenance");
 
+/// The writer's side of the state: a second copy readers no longer see, and what the last
+/// write changed in the published copy. A write edits the spare in place and publishes it; the
+/// copy it replaces becomes the next spare. The spare catches up by copying only the changed
+/// entries, so a write moves what it changes, not the whole state.
+pub(crate) struct Writer {
+    spare: Option<Arc<State>>,
+    pending: StateChanges,
+}
+
+impl Writer {
+    /// Yields before giving up on the spare: its last readers loaded it before the previous
+    /// write published the other copy and leave within their closure.
+    const SPARE_WAIT_YIELDS: usize = 16;
+
+    /// The writer for `state`, which becomes the published copy (its build-up is not a change).
+    pub(crate) fn new(state: &mut State) -> Self {
+        state.take_changes(&mut StateChanges::default());
+        Self {
+            spare: Some(Arc::new(state.clone())),
+            pending: StateChanges::default(),
+        }
+    }
+
+    /// The copy to edit, equal to `published`: the spare caught up, or (a reader still holds
+    /// the spare) a full copy of `published`.
+    fn take_spare(&mut self, published: &State) -> Arc<State> {
+        if let Some(mut spare) = self.spare.take() {
+            for _ in 0..Self::SPARE_WAIT_YIELDS {
+                if let Some(state) = Arc::get_mut(&mut spare) {
+                    state.catch_up(published, &self.pending);
+                    return spare;
+                }
+                thread::yield_now();
+            }
+        }
+        Arc::new(published.clone())
+    }
+
+    /// The spare caught up with `published` without taking it (tests compare the two copies).
+    #[cfg(test)]
+    pub(crate) fn caught_up_spare(&self, published: &State) -> Option<State> {
+        let mut copy = State::clone(self.spare.as_deref()?);
+        copy.catch_up(published, &self.pending);
+        Some(copy)
+    }
+}
+
 impl LanforgeContext {
-    /// The one way the state changes: take the writer lock, edit a copy-on-write copy of the
-    /// current state, publish it whole. Readers see the old or the new state, never a mix.
-    /// Events are the caller's to publish, after the lock is released.
+    /// The one way the state changes: take the writer lock, edit the spare copy, publish it
+    /// whole. Readers see the old or the new state, never a mix. Events are the caller's to
+    /// publish, after the lock is released.
     #[cfg_attr(
         not(feature = "hotpath"),
         expect(
@@ -56,34 +104,39 @@ impl LanforgeContext {
         )
     )]
     fn write_state<R>(&self, scope: &WriteScope, edit: impl FnOnce(&mut State) -> R) -> R {
-        let _guard = {
+        let mut writer = {
             #[cfg(feature = "hotpath")]
             let _profile = hotpath::MeasurementGuardSync::new(scope.wait, false, false);
-            self.inner.writer_mutex.lock()
+            self.inner.writer.lock()
         };
         #[cfg(feature = "hotpath")]
         let _hold = hotpath::MeasurementGuardSync::new(scope.hold, false, false);
-        let current = self.inner.state.load_full();
+        let published = self.inner.state.load_full();
         let mut next = {
             #[cfg(feature = "hotpath")]
-            let _profile = hotpath::MeasurementGuardSync::new(scope.clone, false, false);
-            (*current).clone()
+            let _profile = hotpath::MeasurementGuardSync::new(scope.catch_up, false, false);
+            writer.take_spare(&published)
         };
-        let result = edit(&mut next);
-        self.inner.state.store(Arc::new(next));
+        let state = Arc::get_mut(&mut next).expect("the spare copy has no other owner");
+        let result = edit(state);
+        state.take_changes(&mut writer.pending);
+        drop(published);
+        writer.spare = Some(self.inner.state.swap(next));
         result
     }
 
-    /// Publishes the events a state write returned, after its lock is released.
+    /// Publishes the events a state write returned, after its lock is released; returns how
+    /// many. Each event moves to the bus, which shares it with every receiver.
     #[inline]
-    pub(crate) fn publish_events(&self, events: &EventVec) {
-        if events.is_empty() {
-            return;
+    pub(crate) fn publish_events(&self, events: EventVec) -> usize {
+        let count = events.len();
+        if count > 0 {
+            let bus = self.bus_ref();
+            for event in events {
+                let _ = bus.publish(event);
+            }
         }
-        let bus = self.bus_ref();
-        for event in events {
-            let _ = bus.publish(event.clone());
-        }
+        count
     }
 
     /// Edits the state outside the update protocol (maintenance, expiry, tests).
@@ -93,26 +146,43 @@ impl LanforgeContext {
 }
 
 impl LanforgeContext {
-    /// Applies a state mutation to the context.
+    /// Applies a state mutation to the context; returns whether it changed anything.
     #[must_use]
     pub fn apply(&self, update: DeviceUpdate) -> bool {
-        !self.apply_with_events(update).is_empty()
+        self.publish_events(self.write_update(update)) > 0
     }
 
-    /// Applies a batch of state mutations in a single transaction (single `CoW` clone)
-    /// and returns whether any state change occurred.
+    /// Applies a batch of state mutations in a single write and returns whether any state
+    /// change occurred.
     pub fn apply_batch<I>(&self, updates: I) -> bool
     where
         I: IntoIterator<Item = DeviceUpdate>,
     {
-        !self.apply_batch_with_events(updates).is_empty()
+        self.publish_events(self.write_batch(updates)) > 0
     }
 
-    /// Applies a batch of state mutations in a single transaction (single `CoW` clone)
-    /// and returns all events that were published to the bus.
+    /// Applies a batch of state mutations in a single write and returns a copy of the events
+    /// published to the bus.
     #[must_use]
-    #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub fn apply_batch_with_events<I>(&self, updates: I) -> EventVec
+    where
+        I: IntoIterator<Item = DeviceUpdate>,
+    {
+        let events = self.write_batch(updates);
+        self.publish_events(events.clone());
+        events
+    }
+
+    /// Applies a state mutation and returns a copy of the events published to the bus.
+    #[must_use]
+    pub fn apply_with_events(&self, update: DeviceUpdate) -> EventVec {
+        let events = self.write_update(update);
+        self.publish_events(events.clone());
+        events
+    }
+
+    #[cfg_attr(feature = "hotpath", hotpath::measure)]
+    fn write_batch<I>(&self, updates: I) -> EventVec
     where
         I: IntoIterator<Item = DeviceUpdate>,
     {
@@ -128,22 +198,17 @@ impl LanforgeContext {
             return EventVec::new();
         }
 
-        let events = self.write_state(&BATCH_SCOPE, |state| {
+        self.write_state(&BATCH_SCOPE, |state| {
             let mut all_events = EventVec::new();
             for update in filtered {
                 all_events.extend(state.apply_update(update, &self.inner.discovery));
             }
             all_events
-        });
-
-        self.publish_events(&events);
-        events
+        })
     }
 
-    /// Applies a state mutation and returns any events that were published to the bus.
-    #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn apply_with_events(&self, update: DeviceUpdate) -> EventVec {
+    fn write_update(&self, update: DeviceUpdate) -> EventVec {
         // 1. Update Metrics
         self.update_metrics(&update);
 
@@ -153,16 +218,9 @@ impl LanforgeContext {
         };
 
         // 3. Apply to State
-        let events = self.write_state(&SINGLE_SCOPE, |state| {
+        self.write_state(&SINGLE_SCOPE, |state| {
             state.apply_update(update, &self.inner.discovery)
-        });
-
-        if events.is_empty() {
-            return EventVec::new();
-        }
-
-        self.publish_events(&events);
-        events
+        })
     }
 
     /// Internal helper to update discovery metrics based on incoming updates.

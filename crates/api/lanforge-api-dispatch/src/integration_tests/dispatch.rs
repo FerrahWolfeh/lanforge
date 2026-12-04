@@ -24,7 +24,7 @@ use lanforge_api::api::{
 use lanforge_api::config_file::AdblockSettings;
 use lanforge_api::config_file::{ConfigFile, DnsSettings};
 #[cfg(feature = "adblock")]
-use lanforge_core::bus::TimedEvent;
+use lanforge_core::bus::SharedEvent;
 use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
@@ -1477,8 +1477,8 @@ async fn every_block_path_announces_the_block() {
     let mut rx = client_ctx.ctx.bus().subscribe_dns();
     let blocked = |rx: &mut Receiver<_>| {
         iter::from_fn(|| rx.try_recv().ok())
-            .filter_map(|e: TimedEvent| match e.event {
-                LanforgeEvent::Dns(DnsEvent::AdblockBlock(d)) => Some(d),
+            .filter_map(|e: SharedEvent| match &e.event {
+                LanforgeEvent::Dns(DnsEvent::AdblockBlock(d)) => Some(d.clone()),
                 _ => None,
             })
             .collect::<Vec<_>>()

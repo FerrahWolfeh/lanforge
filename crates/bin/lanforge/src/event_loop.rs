@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::supervisor::GraphSupervisor;
 
 use anyhow::Result;
-use lanforge_core::bus::{LanforgeEvent, SystemEvent, TimedEvent};
+use lanforge_core::bus::{LanforgeEvent, SharedEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_types::system::{ServiceId, ServiceState};
 
@@ -195,8 +195,8 @@ pub fn on_stale_tick(ctx: &LanforgeContext, cfg: &Config) {
 pub async fn run_event_loop<S>(
     bootstrap: BootstrapResult,
     ctx: LanforgeContext,
-    mut sys_rx: Receiver<TimedEvent>,
-    mut net_rx: Receiver<TimedEvent>,
+    mut sys_rx: Receiver<SharedEvent>,
+    mut net_rx: Receiver<SharedEvent>,
     expected_services: HashSet<ServiceId, S>,
     supervisor: &GraphSupervisor,
     started: Instant,
@@ -330,7 +330,7 @@ mod tests {
         on_stale_tick(&ctx, &Config::default());
 
         // A lease-only device with nothing left is dropped as a whole; either way no lease stays.
-        let v4 = ctx.get_device(&mac).map(|dev| dev.v4.clone());
+        let v4 = ctx.with_device(&mac, |dev| dev.v4.clone());
         assert!(
             v4.as_ref().is_none_or(|v4| matches!(v4, IPv4State::None)),
             "expired lease kept in memory: {v4:?}"

@@ -10,12 +10,12 @@ use super::common::{
     chains_in, iface_names, in_chain, input_opens, mentions_dport, payload_has_flowtable, rules_in,
 };
 use crate::{NftApplier, NftService, RecordingNft};
+use lanforge_core::bus::SharedEvent;
 use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
-use lanforge_types::events::TimedEvent;
 use lanforge_types::events::firewall::{FirewallAppliedSummary, FirewallEvent};
 use lanforge_types::events::pppoe::{PppoeEvent, PppoeSessionUp};
 use lanforge_types::network::firewall::{
@@ -48,14 +48,14 @@ fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
 }
 
 async fn wait_for_ruleset_applied(
-    sub: &mut broadcast::Receiver<TimedEvent>,
+    sub: &mut broadcast::Receiver<SharedEvent>,
 ) -> FirewallAppliedSummary {
     loop {
         let evt = timeout(Duration::from_millis(500), sub.recv())
             .await
             .expect("Timeout waiting for RulesetApplied")
             .expect("Recv error");
-        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(summary)) = evt.event {
+        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(summary)) = evt.event.clone() {
             return *summary;
         }
     }
@@ -498,7 +498,7 @@ async fn test_firewall_resyncs_once_after_a_lagged_bus() {
     sleep(Duration::from_millis(200)).await;
     let mut reapplied = 0;
     while let Ok(evt) = fw_sub.try_recv() {
-        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(s)) = evt.event
+        if let LanforgeEvent::Firewall(FirewallEvent::RulesetApplied(s)) = evt.event.clone()
             && s.table == "lanforge"
         {
             reapplied += 1;
@@ -517,7 +517,7 @@ async fn serve_with_offload(
 ) -> (
     LanforgeContext,
     NftService<RecordingNft>,
-    broadcast::Receiver<TimedEvent>,
+    broadcast::Receiver<SharedEvent>,
 ) {
     let (ctx, bus) = create_test_context();
     ctx.set_wan_snapshot(WanSnapshot {

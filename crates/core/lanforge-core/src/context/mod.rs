@@ -53,7 +53,7 @@
 //! - **Interface Ready**: Network interfaces are configured
 //! - **Running**: System is operational (false = shutdown)
 
-use crate::bus::{EventBus, EventTopic, LanforgeEvent, SystemEvent, TimedEvent};
+use crate::bus::{EventBus, EventTopic, LanforgeEvent, SharedEvent, SystemEvent};
 use crate::context::state::State;
 use lanforge_types::build::BuildInfo;
 use lanforge_types::device::Device;
@@ -122,7 +122,7 @@ pub struct EventCounters {
 /// }
 /// ```
 pub struct BusHandle {
-    rx: Receiver<TimedEvent>,
+    rx: Receiver<SharedEvent>,
     ctx: LanforgeContext,
 }
 
@@ -133,7 +133,7 @@ impl BusHandle {
     /// - `Shutdown` event detection → returns `None`
     /// - `is_running()` check → returns `None`
     /// - Broadcast lag recovery → skips lagged events, continues
-    pub async fn next_event(&mut self) -> Option<TimedEvent> {
+    pub async fn next_event(&mut self) -> Option<SharedEvent> {
         loop {
             if !self.ctx.is_running() {
                 return None;
@@ -154,7 +154,7 @@ impl BusHandle {
     /// Publishes an event to the bus.
     #[must_use]
     pub fn publish(&self, event: LanforgeEvent) -> usize {
-        self.ctx.bus().publish(event)
+        self.ctx.bus_ref().publish(event)
     }
 }
 
@@ -163,7 +163,7 @@ impl BusHandle {
 /// Contains only the data necessary for the database worker to flush
 /// state to disk, avoiding the need to clone the entire `State` struct.
 pub struct PersistenceSnapshot {
-    pub devices: HashMap<MacAddr, Arc<Device>>,
+    pub devices: HashMap<MacAddr, Device>,
     pub timestamp: SystemTime,
 }
 
@@ -181,8 +181,8 @@ pub(crate) struct LanforgeContextInner {
     pub(crate) bus: Arc<EventBus>,
     /// The device and interface state, protected by an `ArcSwap` for wait-free reads.
     pub(crate) state: ArcSwap<state::State>,
-    /// Serializes state mutations without blocking readers.
-    pub(crate) writer_mutex: Mutex<()>,
+    /// Serializes state mutations without blocking readers; holds the spare state copy.
+    pub(crate) writer: Mutex<write::Writer>,
     /// Volatile network discovery store (NDP cache, orphaned v6 leases).
     pub(crate) discovery: Arc<state::cache::DiscoveryStore>,
     /// The network interface index to monitor for RA/DHCP.
@@ -224,11 +224,12 @@ impl LanforgeContext {
     /// assert!(ctx.target_ifindex().is_none());
     /// ```
     #[must_use]
-    pub fn new(bus: Arc<EventBus>, state: State, target_ifindex: Option<u32>) -> Self {
+    pub fn new(bus: Arc<EventBus>, mut state: State, target_ifindex: Option<u32>) -> Self {
+        let writer = write::Writer::new(&mut state);
         let inner = Arc::new(LanforgeContextInner {
             bus: Arc::clone(&bus),
             state: ArcSwap::from_pointee(state),
-            writer_mutex: Mutex::new(()),
+            writer: Mutex::new(writer),
             discovery: Arc::new(state::cache::DiscoveryStore::default()),
             target_ifindex,
             target_ifname: RwLock::new(None),
@@ -353,17 +354,23 @@ impl LanforgeContext {
     /// `InterfaceSnapshot::lacks_link`). For service conditions.
     #[must_use]
     pub fn lan_link_wait(&self) -> Option<DormantReason> {
-        let name = self.inner.target_ifname.read().clone()?;
-        self.interfaces_snapshot()
-            .lacks_link(&name)
-            .then_some(DormantReason::WaitingForLink(name))
+        let ifname = self.inner.target_ifname.read();
+        let name = ifname.as_deref()?;
+        let waiting = self
+            .inner
+            .runtime
+            .with_interfaces(|ifaces| ifaces.lacks_link(name))
+            .then(|| DormantReason::WaitingForLink(name.to_owned()));
+        drop(ifname);
+        waiting
     }
 
     /// Why the WAN service must wait: its link `iface` is known to be absent.
     #[must_use]
     pub fn wan_link_wait(&self, iface: &str) -> Option<DormantReason> {
-        self.interfaces_snapshot()
-            .lacks_link(iface)
+        self.inner
+            .runtime
+            .with_interfaces(|ifaces| ifaces.lacks_link(iface))
             .then(|| DormantReason::WaitingForWan(iface.to_string()))
     }
 
@@ -486,13 +493,13 @@ impl LanforgeContext {
 
     /// Captures a snapshot of the device registry for database persistence.
     ///
-    /// This acquires a read lock on the state and clones only the device map
-    /// (shallow clone of Arcs).
+    /// Copies the device map (every device): only for the rare full flush; incremental
+    /// flushes copy just the changed devices.
     #[must_use]
     pub fn snapshot_for_persistence(&self) -> PersistenceSnapshot {
         let state = self.read();
         PersistenceSnapshot {
-            devices: state.devices.clone(),
+            devices: (*state.devices).clone(),
             timestamp: SystemTime::now(),
         }
     }

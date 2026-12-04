@@ -1,7 +1,7 @@
 //! Device-specific mutation wrappers.
 
 use crate::context::LanforgeContext;
-use lanforge_types::device::{Origin, StaticHost};
+use lanforge_types::device::{Device, Origin, StaticHost};
 use lanforge_types::identifiers::{DeviceIdentifier, MacAddr};
 use lanforge_types::network::dns::adblock::RewriteAnswer;
 use lanforge_types::network::firewall::ForwardTarget;
@@ -10,8 +10,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
-#[cfg(test)]
-use lanforge_types::device::Device;
 #[cfg(test)]
 use lanforge_types::device::Ipv6AddrOrSuffix;
 #[cfg(test)]
@@ -27,7 +25,7 @@ impl LanforgeContext {
             state
                 .devices
                 .values()
-                .filter_map(|dev| dev.static_host())
+                .filter_map(Device::static_host)
                 .collect()
         });
         hosts.sort_by(|a, b| {
@@ -96,7 +94,7 @@ impl LanforgeContext {
             }
         }
         self.with_config(|cfg| {
-            for rule in &cfg.dns_rewrites {
+            for rule in cfg.dns_rewrites.iter() {
                 let mut answer = Some(&rule.answer);
                 while let Some(RewriteAnswer::Device {
                     identifier,
@@ -119,7 +117,7 @@ impl LanforgeContext {
     pub fn refresh_name_references(&self) {
         let names = self.referenced_device_names();
         let events = self.with_state_mut(|state| state.set_name_references(names));
-        self.publish_events(&events);
+        self.publish_events(events);
     }
 
     /// Restores the name bindings saved in redb. Call it at start, before `[hosts]` and the
@@ -172,7 +170,7 @@ impl LanforgeContext {
         let events = self.with_state_mut(|state| state.expire_stale(interval));
         self.inner.discovery.prune_stale(Duration::from_hours(2));
 
-        self.publish_events(&events);
+        self.publish_events(events);
     }
 
     /// Attempts a Just-In-Time lookup for a hostname.

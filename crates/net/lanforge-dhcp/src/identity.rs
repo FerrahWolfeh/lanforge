@@ -6,7 +6,6 @@
 //! identity for logging, display, and state updates.
 
 use std::fmt;
-use std::sync::Arc;
 
 use lanforge_core::context::LanforgeContext;
 use lanforge_types::{device::Device, identifiers::MacAddr};
@@ -17,12 +16,12 @@ pub fn resolve_device<'a>(
     ctx: &LanforgeContext,
     mac: MacAddr,
     device: Option<&'a Device>,
-    storage: &'a mut Option<Arc<Device>>,
+    storage: &'a mut Option<Device>,
 ) -> Option<&'a Device> {
     device.map_or_else(
         || {
             *storage = ctx.get_device(&mac);
-            storage.as_deref()
+            storage.as_ref()
         },
         Some,
     )

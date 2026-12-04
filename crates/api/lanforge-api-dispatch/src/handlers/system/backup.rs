@@ -53,7 +53,7 @@ impl ClientContext {
             state
                 .devices
                 .values()
-                .filter_map(|d| BackupDevice::from_device(d))
+                .filter_map(BackupDevice::from_device)
                 .collect()
         });
         devices.sort_by_key(|d| d.mac);

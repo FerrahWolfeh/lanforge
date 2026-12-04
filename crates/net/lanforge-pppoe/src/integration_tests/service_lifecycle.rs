@@ -15,6 +15,7 @@ use crate::kernel::KernelSession;
 use crate::lcp::LcpNegotiated;
 use crate::session::PppoeSession;
 use crate::{PppoeConfig, PppoeError, PppoeHost, PppoeService};
+use lanforge_core::bus::SharedEvent;
 use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
@@ -23,7 +24,6 @@ use lanforge_core::service::{
     AsyncService, LossPolicy, ServiceCommand, ServiceHandle, StatusReport,
 };
 use lanforge_transport::{ArpProber, Icmp6Transport, PppoeTransport};
-use lanforge_types::events::TimedEvent;
 use lanforge_types::events::pppoe::{PppoeEvent, PppoeSessionUp};
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::pppoe::{AuthMethod, TerminalProbeConfig};
@@ -81,7 +81,7 @@ fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     (ctx, bus)
 }
 
-async fn wait_for_pppoe_event<F, T>(sub: &mut broadcast::Receiver<TimedEvent>, filter: F) -> T
+async fn wait_for_pppoe_event<F, T>(sub: &mut broadcast::Receiver<SharedEvent>, filter: F) -> T
 where
     F: Fn(&PppoeEvent) -> Option<T>,
 {
@@ -99,7 +99,7 @@ where
     }
 }
 
-async fn wait_for_session_up(sub: &mut broadcast::Receiver<TimedEvent>) -> PppoeSessionUp {
+async fn wait_for_session_up(sub: &mut broadcast::Receiver<SharedEvent>) -> PppoeSessionUp {
     wait_for_pppoe_event(sub, |evt| match evt {
         PppoeEvent::SessionUp(session) => Some(*session.clone()),
         _ => None,
@@ -107,7 +107,7 @@ async fn wait_for_session_up(sub: &mut broadcast::Receiver<TimedEvent>) -> Pppoe
     .await
 }
 
-async fn wait_for_session_down(sub: &mut broadcast::Receiver<TimedEvent>) -> String {
+async fn wait_for_session_down(sub: &mut broadcast::Receiver<SharedEvent>) -> String {
     wait_for_pppoe_event(sub, |evt| match evt {
         PppoeEvent::SessionDown { reason } => Some(reason.clone()),
         _ => None,
@@ -323,7 +323,7 @@ async fn service_control_restart_and_stop_then_cleanup_emits_one_session_down() 
 
     let mut downs = Vec::new();
     while let Ok(Ok(evt)) = timeout(Duration::from_millis(200), pppoe_sub.recv()).await {
-        if let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event {
+        if let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event.clone() {
             downs.push(reason);
         }
     }
@@ -680,7 +680,7 @@ async fn test_pppoe_reacts_to_padt_from_the_concentrator() {
     let reason = timeout(Duration::from_secs(600), async {
         loop {
             if let Ok(evt) = pppoe_sub.recv().await
-                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event
+                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event.clone()
             {
                 return reason;
             }
@@ -886,7 +886,7 @@ async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     let quiet = timeout(Duration::from_millis(500), async {
         loop {
             if let Ok(evt) = pppoe_sub.recv().await
-                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event
+                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event.clone()
             {
                 return reason;
             }
@@ -970,13 +970,13 @@ async fn test_pppoe_change_during_negotiation_is_not_lost() {
 
 /// The next `SessionUp`, however long the gaps between events (virtual clock).
 async fn session_up_within(
-    sub: &mut broadcast::Receiver<TimedEvent>,
+    sub: &mut broadcast::Receiver<SharedEvent>,
     limit: Duration,
 ) -> PppoeSessionUp {
     timeout(limit, async {
         loop {
             if let Ok(evt) = sub.recv().await
-                && let LanforgeEvent::Pppoe(PppoeEvent::SessionUp(up)) = evt.event
+                && let LanforgeEvent::Pppoe(PppoeEvent::SessionUp(up)) = evt.event.clone()
             {
                 return *up;
             }
@@ -1193,7 +1193,7 @@ fn start_instance(
 ) -> (
     LanforgeContext,
     Arc<EventBus>,
-    broadcast::Receiver<TimedEvent>,
+    broadcast::Receiver<SharedEvent>,
     JoinHandle<PppoeService<KeepingHost>>,
 ) {
     let (ctx, bus) = create_test_context();
@@ -1227,7 +1227,7 @@ async fn shut_down(
     let _ = service.cleanup(ctx).await;
 }
 
-fn session_downs(sub: &mut broadcast::Receiver<TimedEvent>) -> usize {
+fn session_downs(sub: &mut broadcast::Receiver<SharedEvent>) -> usize {
     let mut n = 0;
     while let Ok(evt) = sub.try_recv() {
         if matches!(
@@ -1458,7 +1458,7 @@ async fn missed_echo_replies_are_reported_and_their_recovery_too() {
 }
 
 /// The next `Reconnecting` event, however long the attempts in between take.
-async fn next_reconnecting(sub: &mut broadcast::Receiver<TimedEvent>) -> u64 {
+async fn next_reconnecting(sub: &mut broadcast::Receiver<SharedEvent>) -> u64 {
     timeout(Duration::from_secs(900), async {
         loop {
             if let Ok(evt) = sub.recv().await
@@ -1540,13 +1540,13 @@ fn set_wan_carrier(ctx: &LanforgeContext, carrier: bool, generation: u64) {
 
 /// The first `SessionDown` (its reason) and when it came; panics after `within`.
 async fn session_down_within(
-    sub: &mut broadcast::Receiver<TimedEvent>,
+    sub: &mut broadcast::Receiver<SharedEvent>,
     within: Duration,
 ) -> (String, Instant) {
     timeout(within, async {
         loop {
             if let Ok(evt) = sub.recv().await
-                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event
+                && let LanforgeEvent::Pppoe(PppoeEvent::SessionDown { reason }) = evt.event.clone()
             {
                 return (reason, Instant::now());
             }
@@ -1633,7 +1633,7 @@ async fn a_short_carrier_flap_keeps_a_live_session() {
                     PppoeEvent::SessionDown { .. } | PppoeEvent::KeepaliveWarning { .. },
                 ) = evt.event
             {
-                return evt.event;
+                return evt.event.clone();
             }
         }
     })

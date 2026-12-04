@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use crate::bus::{EventBus, NetworkEvent, TimedEvent};
+use crate::bus::{EventBus, NetworkEvent, SharedEvent};
 use crate::context::LanforgeContext;
 use crate::context::state::State;
 use lanforge_types::device::{
@@ -258,7 +258,7 @@ fn expire_stale_leases_unworthy_removal_and_offline_event() {
         expires: future,
     })));
     ctx.expire_stale(Duration::from_mins(10));
-    let dev_after = ctx.read().devices().next().unwrap();
+    let dev_after = ctx.all_devices().pop().unwrap();
     assert!(matches!(dev_after.v4, IPv4State::None));
     assert_eq!(dev_after.v6.len(), 1);
 
@@ -303,8 +303,8 @@ fn expire_stale_leases_unworthy_removal_and_offline_event() {
     ctx.expire_stale(Duration::from_secs(100));
     let mut found = false;
     while let Ok(timed_event) = rx.try_recv() {
-        if let LanforgeEvent::Device(DeviceEvent::NetworkUpdate { change, .. }) = timed_event.event
-            && matches!(*change, NetworkChange::StatusChanged { online: false, .. })
+        if let LanforgeEvent::Device(DeviceEvent::NetworkUpdate { change, .. }) = &timed_event.event
+            && matches!(**change, NetworkChange::StatusChanged { online: false, .. })
         {
             found = true;
             break;
@@ -1191,7 +1191,7 @@ fn seen_at(mut dev: Device, when: SystemTime) -> Device {
     dev
 }
 
-fn purged(rx: &mut Receiver<TimedEvent>) -> Vec<MacAddr> {
+fn purged(rx: &mut Receiver<SharedEvent>) -> Vec<MacAddr> {
     let mut macs = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         if let LanforgeEvent::Device(DeviceEvent::Purged { mac }) = ev.event {

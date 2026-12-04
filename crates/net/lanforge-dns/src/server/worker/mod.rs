@@ -62,7 +62,7 @@ use tracing::{debug, error, info, warn};
 #[cfg(feature = "adblock")]
 pub(crate) fn adblock_sources(ctx: &LanforgeContext) -> Vec<AdblockUrlEntry> {
     ctx.with_config(|c| {
-        let mut sources = c.dns_adblock_urls.clone();
+        let mut sources = (*c.dns_adblock_urls).clone();
         for source in c.dns_adblock_policy.groups.iter().flat_map(|g| &g.sources) {
             if !sources.iter().any(|s| s.source_id() == source.source_id()) {
                 sources.push(source.clone());

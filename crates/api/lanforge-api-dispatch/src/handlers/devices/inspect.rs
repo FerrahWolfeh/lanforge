@@ -38,7 +38,7 @@ impl ClientContext {
             let status = self.ctx.get_status().unwrap_or_default();
             let ula_prefix = status.ula_prefix.as_ref().map(|s| s.to_addr());
 
-            let entry = self.map_device(dev.as_ref(), gua_prefix, ula_prefix);
+            let entry = self.map_device(&dev, gua_prefix, ula_prefix);
 
             Response::Whois(Box::new(WhoisResponse { entry }))
         } else {

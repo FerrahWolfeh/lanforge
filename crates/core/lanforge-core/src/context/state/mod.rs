@@ -10,6 +10,7 @@ pub mod names;
 pub mod network;
 #[cfg(test)]
 pub mod tests;
+pub mod tracked;
 
 use crate::bus::{AdminChange, DeviceEvent, LanforgeEvent, NetworkChange};
 use lanforge_types::device::{
@@ -23,8 +24,8 @@ use lanforge_types::update::{
     CliHostUpdate, DeviceUpdate, FieldUpdate, InterfaceState, LeaseTarget,
 };
 use lanforge_types::utils::network::ip_matches_prefix;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use std::time::{Duration, SystemTime};
 pub use self::cache::DiscoveryStore;
 pub use self::indices::Indices;
 pub use self::network::NetworkState;
+pub use self::tracked::{KeyChanges, Tracked, TrackedMap};
 
 // ---------------------------------------------------------------------------
 // DeviceUpdate Dispatch
@@ -183,33 +185,98 @@ impl State {
 // State
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// The device catalog. Fields that writes change are tracked (see [`tracked`]): the writer's
+/// spare copy catches up by copying what the last write changed, never the whole state.
+#[derive(Debug, Clone, Default)]
 pub struct State {
-    pub devices: HashMap<MacAddr, Arc<Device>>,
-    pub indices: Arc<Indices>,
-    pub interfaces: NetworkState,
+    pub devices: TrackedMap<MacAddr, Device>,
+    pub indices: Indices,
+    pub interfaces: Tracked<NetworkState>,
 
-    #[serde(skip)]
     pub indexing_enabled: bool,
 
-    #[serde(skip)]
-    pub transient_hosts: HashMap<IpAddr, TransientHost>,
-    #[serde(skip)]
-    pub static_registry: Arc<StaticRegistry>,
+    pub transient_hosts: TrackedMap<IpAddr, TransientHost>,
+    pub static_registry: Tracked<Arc<StaticRegistry>>,
     /// Names `dev:<name>` port forwards, pinholes and DNS rewrites target (lowercase).
-    #[serde(skip)]
-    pub name_references: HashSet<String>,
+    pub name_references: Tracked<HashSet<String>>,
     /// Referenced names bound to the MAC that held them at their first mention (lowercase name
     /// → MAC); kept in redb. See `names.rs`.
-    #[serde(skip)]
-    pub name_bindings: HashMap<String, MacAddr>,
+    pub name_bindings: TrackedMap<String, MacAddr>,
     /// The last bound name refused to each device, so a repeated claim is reported once.
-    #[serde(skip)]
-    pub hostname_refusals: HashMap<MacAddr, String>,
+    pub hostname_refusals: TrackedMap<MacAddr, String>,
     /// Addresses linked to a device (tailnet / VPN), canonical address → MAC; kept in redb.
     /// See `linked.rs`.
-    #[serde(skip)]
-    pub linked_addresses: HashMap<IpAddr, MacAddr>,
+    pub linked_addresses: TrackedMap<IpAddr, MacAddr>,
+    /// Reused device buffers of [`Self::mutate_device_with`] (the device before and after the
+    /// edit): a device update allocates nothing once they are warm. Not state.
+    scratch_old: Option<Device>,
+    scratch_new: Option<Device>,
+}
+
+/// What one write changed in a [`State`]: handed from the write to the next catch-up.
+#[derive(Debug, Default)]
+pub struct StateChanges {
+    devices: KeyChanges<MacAddr>,
+    duid_index: KeyChanges<Duid>,
+    name_index: KeyChanges<Arc<str>>,
+    ip_index: KeyChanges<IpAddr>,
+    transient_hosts: KeyChanges<IpAddr>,
+    name_bindings: KeyChanges<String>,
+    hostname_refusals: KeyChanges<MacAddr>,
+    linked_addresses: KeyChanges<IpAddr>,
+    interfaces: bool,
+    static_registry: bool,
+    name_references: bool,
+}
+
+impl State {
+    /// Moves what was changed since the last call into `into` (its old content is dropped,
+    /// its buffers are reused here).
+    pub(crate) fn take_changes(&mut self, into: &mut StateChanges) {
+        self.devices.take_changes(&mut into.devices);
+        self.indices.duid_index.take_changes(&mut into.duid_index);
+        self.indices.name_index.take_changes(&mut into.name_index);
+        self.indices.ip_index.take_changes(&mut into.ip_index);
+        self.transient_hosts.take_changes(&mut into.transient_hosts);
+        self.name_bindings.take_changes(&mut into.name_bindings);
+        self.hostname_refusals
+            .take_changes(&mut into.hostname_refusals);
+        self.linked_addresses
+            .take_changes(&mut into.linked_addresses);
+        into.interfaces = self.interfaces.take_written();
+        into.static_registry = self.static_registry.take_written();
+        into.name_references = self.name_references.take_written();
+    }
+
+    /// Makes this state equal to `from`, given `changes` = what changed in `from` since both
+    /// were equal. Copies only those entries.
+    pub(crate) fn catch_up(&mut self, from: &Self, changes: &StateChanges) {
+        self.devices.catch_up(&from.devices, &changes.devices);
+        self.indices
+            .duid_index
+            .catch_up(&from.indices.duid_index, &changes.duid_index);
+        self.indices
+            .name_index
+            .catch_up(&from.indices.name_index, &changes.name_index);
+        self.indices
+            .ip_index
+            .catch_up(&from.indices.ip_index, &changes.ip_index);
+        self.transient_hosts
+            .catch_up(&from.transient_hosts, &changes.transient_hosts);
+        self.name_bindings
+            .catch_up(&from.name_bindings, &changes.name_bindings);
+        self.hostname_refusals
+            .catch_up(&from.hostname_refusals, &changes.hostname_refusals);
+        self.linked_addresses
+            .catch_up(&from.linked_addresses, &changes.linked_addresses);
+        self.interfaces
+            .catch_up(&from.interfaces, changes.interfaces);
+        self.static_registry
+            .catch_up(&from.static_registry, changes.static_registry);
+        self.name_references
+            .catch_up(&from.name_references, changes.name_references);
+        self.indexing_enabled = from.indexing_enabled;
+    }
 }
 
 impl State {
@@ -245,8 +312,8 @@ impl State {
             let ula_prefix = self.active_ula_prefix();
             let gua_prefix = self.active_gua_prefix();
             let devices = &self.devices;
-            let indices = Arc::make_mut(&mut self.indices);
-            indices.index_device(mac, dev, |m| devices.get(m).is_some_and(|d| d.is_static()));
+            let indices = &mut self.indices;
+            indices.index_device(mac, dev, |m| devices.get(m).is_some_and(Device::is_static));
 
             for state in &dev.v6 {
                 if let IPv6State::Static(Ipv6AddrOrSuffix::Suffix(suf), _) = state {
@@ -263,7 +330,7 @@ impl State {
     pub fn unindex_device(&mut self, dev: &Device) {
         let ula_prefix = self.active_ula_prefix();
         let gua_prefix = self.active_gua_prefix();
-        let indices = Arc::make_mut(&mut self.indices);
+        let indices = &mut self.indices;
         indices.unindex_device(dev);
 
         for state in &dev.v6 {
@@ -279,13 +346,13 @@ impl State {
     // --- Getters ---
 
     #[must_use]
-    pub fn get_device(&self, mac: &MacAddr) -> Option<Arc<Device>> {
-        self.devices.get(mac).cloned()
+    pub fn get_device(&self, mac: &MacAddr) -> Option<&Device> {
+        self.devices.get(mac)
     }
 
     #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn get_by_hostname(&self, hostname: &str) -> Option<Arc<Device>> {
+    pub fn get_by_hostname(&self, hostname: &str) -> Option<&Device> {
         let bytes = hostname.as_bytes();
         let mac = if bytes.iter().any(u8::is_ascii_uppercase) {
             if bytes.len() <= 256 {
@@ -304,20 +371,20 @@ impl State {
         } else {
             self.indices.name_index.get(hostname)?
         };
-        self.devices.get(mac).cloned()
+        self.devices.get(mac)
     }
 
     #[must_use]
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
-    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<Arc<Device>> {
+    pub fn get_by_ip(&self, ip: &IpAddr) -> Option<&Device> {
         let mac = self.get_mac_by_ip(*ip)?;
-        self.devices.get(&mac).cloned()
+        self.devices.get(&mac)
     }
 
     #[must_use]
-    pub fn get_by_duid(&self, duid: &Duid) -> Option<Arc<Device>> {
+    pub fn get_by_duid(&self, duid: &Duid) -> Option<&Device> {
         let mac = self.indices.duid_index.get(duid)?;
-        self.devices.get(mac).cloned()
+        self.devices.get(mac)
     }
 
     #[must_use]
@@ -420,7 +487,7 @@ impl State {
                 }
             }
         }
-        self.static_registry = Arc::new(registry);
+        *self.static_registry = Arc::new(registry);
     }
 
     #[must_use]
@@ -520,7 +587,6 @@ impl State {
     }
 
     pub fn insert_device(&mut self, mac: MacAddr, dev: Device) {
-        let dev = Arc::new(dev);
         self.unindex_device(&dev);
         self.index_device(mac, &dev);
         self.devices.insert(mac, dev);
@@ -537,12 +603,12 @@ impl State {
         let ula_prefix = self.active_ula_prefix();
         let gua_prefix = self.active_gua_prefix();
         let indexing_enabled = self.indexing_enabled;
-        let indices = Arc::make_mut(&mut self.indices);
+        let indices = &mut self.indices;
         indices.clear();
         let devices = &self.devices;
         for (mac, dev) in devices {
             if (indexing_enabled || dev.is_static()) && dev.is_worthy() {
-                indices.index_device(*mac, dev, |m| devices.get(m).is_some_and(|d| d.is_static()));
+                indices.index_device(*mac, dev, |m| devices.get(m).is_some_and(Device::is_static));
                 for state in &dev.v6 {
                     if let IPv6State::Static(Ipv6AddrOrSuffix::Suffix(suf), _) = state {
                         for prefix in [ula_prefix, gua_prefix].into_iter().flatten() {
@@ -555,8 +621,8 @@ impl State {
         }
     }
 
-    pub fn devices(&self) -> impl Iterator<Item = Arc<Device>> + '_ {
-        self.devices.values().cloned()
+    pub fn devices(&self) -> impl Iterator<Item = &Device> + '_ {
+        self.devices.values()
     }
 
     /// Internal helper to mutate a device and map its change into a `DeviceEvent`.
@@ -566,25 +632,35 @@ impl State {
         f: impl FnOnce(&mut Device) -> Option<C>,
         make_event: impl FnOnce(MacAddr, C, Option<String>, bool) -> Option<DeviceEvent>,
     ) -> EventVec {
-        let old_arc = self.devices.get(&mac).cloned();
-        let mut dev = old_arc
-            .as_ref()
-            .map_or_else(|| Device::new(mac), |d| (**d).clone());
+        // Two reused buffers: `old` keeps the device as it was, `dev` is edited, and the map
+        // entry is swapped with `dev` only when something changed.
+        let mut old = self.scratch_old.take().unwrap_or_else(|| Device::new(mac));
+        let mut dev = self.scratch_new.take().unwrap_or_else(|| Device::new(mac));
+        let existed = if let Some(current) = self.devices.get(&mac) {
+            old.clone_from(current);
+            dev.clone_from(current);
+            true
+        } else {
+            dev = Device::new(mac);
+            false
+        };
 
-        let was_worthy = old_arc.as_ref().is_some_and(|d| d.is_worthy());
+        let was_worthy = existed && old.is_worthy();
         let was_status = dev.status;
 
         let change = f(&mut dev);
         let now = SystemTime::now();
         dev.status = dev.evaluate_status(now, None);
         dev.note_observation();
-        if old_arc.is_none() {
+        if !existed {
             // Just noticed: its prune clock starts now, not at the epoch.
             dev.last_observed = dev.last_observed.max(now);
         }
 
         // Fast-path: no event from `f`, and device is completely unmodified
-        if change.is_none() && old_arc.as_deref() == Some(&dev) {
+        if change.is_none() && existed && old == dev {
+            self.scratch_old = Some(old);
+            self.scratch_new = Some(dev);
             return EventVec::new();
         }
 
@@ -607,6 +683,8 @@ impl State {
             }
         }
 
+        // The buffer left over for the next update.
+        let mut spare = None;
         if is_worthy {
             let now_status = dev.status;
             if was_status != now_status {
@@ -623,27 +701,29 @@ impl State {
             }
 
             // Surgical reindexing: only if worthy status changed or addressing/identity changed
-            let should_reindex = old_arc
-                .as_ref()
-                .is_none_or(|old| !was_worthy || needs_reindex(old, &dev));
-
-            if should_reindex {
-                if let Some(old) = &old_arc
-                    && was_worthy
-                {
-                    self.unindex_device(old);
+            if !was_worthy || needs_reindex(&old, &dev) {
+                if was_worthy {
+                    self.unindex_device(&old);
                 }
                 self.index_device(mac, &dev);
             }
 
-            self.devices.insert(mac, Arc::new(dev));
-        } else if was_worthy {
-            if let Some(old) = &old_arc {
-                self.unindex_device(old);
+            if let Some(slot) = self.devices.get_mut(&mac) {
+                mem::swap(slot, &mut dev);
+                spare = Some(dev);
+            } else {
+                self.devices.insert(mac, dev);
             }
-            self.devices.remove(&mac);
+        } else if was_worthy {
+            self.unindex_device(&old);
+            spare = self.devices.remove(&mac);
             events.push(LanforgeEvent::Device(DeviceEvent::Purged { mac }));
+        } else {
+            // Neither before nor after worth keeping: the stored entry stays as it was.
+            spare = Some(dev);
         }
+        self.scratch_old = Some(old);
+        self.scratch_new = spare;
 
         events
     }
@@ -772,7 +852,7 @@ impl State {
     pub fn reset(&mut self, discovery: &DiscoveryStore) {
         self.devices.clear();
         self.rebuild_static_registry();
-        Arc::make_mut(&mut self.indices).clear();
+        self.indices.clear();
         discovery.clear();
         self.interfaces.clear();
         self.transient_hosts.clear();
@@ -793,7 +873,7 @@ fn needs_reindex(old: &Device, new: &Device) -> bool {
         })
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StaticRegistry {
     pub v4: HashMap<Ipv4Addr, MacAddr>,
     pub v6: HashMap<Ipv6AddrOrSuffix, MacAddr>,

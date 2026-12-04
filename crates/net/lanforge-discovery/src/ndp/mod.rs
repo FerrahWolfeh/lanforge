@@ -557,7 +557,7 @@ async fn verify_offline(
 ) {
     let prober_cache: Arc<Mutex<HashMap<String, ArpProber>>> = Arc::default();
     let mut checks = JoinSet::new();
-    let mut bus_rx = ctx.bus().subscribe_device();
+    let mut bus_rx = ctx.bus_ref().subscribe_device();
     let mut seq_counter = 0u16;
     loop {
         if !ctx.is_running() {

@@ -84,6 +84,6 @@ impl State {
 
     /// Restores the links kept in redb (at start).
     pub(crate) fn restore_linked_addresses(&mut self, links: BTreeMap<IpAddr, MacAddr>) {
-        self.linked_addresses = links.into_iter().collect();
+        self.linked_addresses.assign(links.into_iter().collect());
     }
 }

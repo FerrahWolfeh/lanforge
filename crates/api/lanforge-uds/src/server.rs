@@ -88,8 +88,8 @@ impl AsyncService for ControlService {
         }
         let listener = Self::setup_unix_listener(&cfg.socket_path)?;
 
-        let mut net_rx = ctx.bus().subscribe_network();
-        let mut sys_rx = ctx.bus().subscribe_system();
+        let mut net_rx = ctx.bus_ref().subscribe_network();
+        let mut sys_rx = ctx.bus_ref().subscribe_system();
         let mut current_gua: Option<Ipv6Addr> = None;
         let startup_time = Instant::now();
 
@@ -113,7 +113,7 @@ impl AsyncService for ControlService {
                 msg = net_rx.recv() => {
                     match msg {
                         Ok(timed_event) => {
-                            if let LanforgeEvent::Network(NetworkEvent::PrefixChanged(details)) = timed_event.event {
+                            if let LanforgeEvent::Network(NetworkEvent::PrefixChanged(details)) = &timed_event.event {
                                 current_gua = details.gua.map(|p| p.to_addr());
                             }
                         }
@@ -314,14 +314,14 @@ where
         {
             continue;
         }
-        write_rpc_response(writer, &RpcResponse::Event(event), buf).await?;
+        write_rpc_response(writer, &RpcResponse::Event(Arc::new(event)), buf).await?;
     }
 
     if !follow {
         return Ok(());
     }
 
-    let mut bus_rx = ctx.ctx.bus().subscribe();
+    let mut bus_rx = ctx.ctx.bus_ref().subscribe();
     let mut eof_buf = [0u8; 1];
 
     loop {
@@ -364,7 +364,7 @@ where
     R: AsyncRead + Unpin,
 {
     let client_ip_filter: Option<IpAddr> = client_filter.as_deref().and_then(|s| s.parse().ok());
-    let mut bus_rx = ctx.ctx.bus().subscribe_dns();
+    let mut bus_rx = ctx.ctx.bus_ref().subscribe_dns();
     let mut eof_buf = [0u8; 1];
 
     loop {

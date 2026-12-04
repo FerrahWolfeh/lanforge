@@ -64,7 +64,7 @@ impl LanforgeContext {
                 Cap::DhcpV6 => status.as_ref().is_none_or(|s| s.dhcp_v6_enabled),
                 Cap::Ra => {
                     let from_status = status.as_ref().is_none_or(|s| s.ra_enabled);
-                    let from_config = self.with_config(|c| c.ra.enabled);
+                    let from_config = self.with_config(|c| c.ra_server.enabled);
                     from_status && from_config
                 }
                 Cap::NdpDiscovery | Cap::MdnsProbe | Cap::Uds | Cap::Storage => true,

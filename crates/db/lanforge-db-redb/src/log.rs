@@ -20,8 +20,8 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::iter;
 use std::net::IpAddr;
-use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -703,6 +703,51 @@ fn restored_runtime_device(mut device: Device) -> Device {
 }
 
 impl RedbDatabase {
+    /// Appends `events` in one transaction (`bytes_buf` is reused for each encoding).
+    fn write_logs<'a>(
+        &self,
+        events: impl ExactSizeIterator<Item = &'a TimedEvent>,
+        bytes_buf: &mut Vec<u8>,
+    ) -> Result<(), DbError> {
+        if events.len() == 0 {
+            return Ok(());
+        }
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(TABLE_LOG_EVENTS)
+                .map_err(|e| DbError::Backend(e.to_string()))?;
+
+            for event in events {
+                let ts = event
+                    .timestamp
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let seq = self.log_seq.fetch_add(1, Ordering::Relaxed);
+                bytes_buf.clear();
+                encode_into(event, bytes_buf)?;
+                table
+                    .insert((ts, seq), bytes_buf.as_slice())
+                    .map_err(|e| DbError::Backend(e.to_string()))?;
+            }
+        }
+        write_txn
+            .commit()
+            .map_err(|e| DbError::Backend(e.to_string()))?;
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        self.maybe_prune(now_secs)?;
+
+        Ok(())
+    }
+
     pub fn load_runtime_devices(&self) -> Result<Vec<Device>, DbError> {
         let devices = self.read_table_or_default(TABLE_RUNTIME_DEVICES, |table| {
             let count = table.len().unwrap_or(0) as usize;
@@ -718,7 +763,7 @@ impl RedbDatabase {
 
     pub fn sync_runtime_devices(
         &self,
-        upserts: &[Arc<Device>],
+        upserts: &[Device],
         deletes: &[MacAddr],
     ) -> Result<(), DbError> {
         if upserts.is_empty() && deletes.is_empty() {
@@ -743,7 +788,7 @@ impl RedbDatabase {
         Ok(())
     }
 
-    pub fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    pub fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         let txn = self.begin_write()?;
         let mut table = txn.open_table(TABLE_RUNTIME_DEVICES)?;
         let keys: Vec<[u8; 6]> = table
@@ -823,66 +868,25 @@ impl LogStore for RedbDatabase {
         RedbDatabase::load_runtime_devices(self)
     }
 
-    fn sync_runtime_devices(
-        &self,
-        upserts: &[Arc<Device>],
-        deletes: &[MacAddr],
-    ) -> Result<(), DbError> {
+    fn sync_runtime_devices(&self, upserts: &[Device], deletes: &[MacAddr]) -> Result<(), DbError> {
         RedbDatabase::sync_runtime_devices(self, upserts, deletes)
     }
 
-    fn replace_runtime_devices(&self, upserts: &[Arc<Device>]) -> Result<(), DbError> {
+    fn replace_runtime_devices(&self, upserts: &[Device]) -> Result<(), DbError> {
         RedbDatabase::replace_runtime_devices(self, upserts)
     }
 
     fn record_log(&self, timed_event: &TimedEvent) -> Result<(), DbError> {
         let mut buf = Vec::with_capacity(256);
-        self.record_logs_batch(slice::from_ref(timed_event), &mut buf)
+        self.write_logs(iter::once(timed_event), &mut buf)
     }
 
     fn record_logs_batch(
         &self,
-        events: &[TimedEvent],
+        events: &[Arc<TimedEvent>],
         bytes_buf: &mut Vec<u8>,
     ) -> Result<(), DbError> {
-        if events.is_empty() {
-            return Ok(());
-        }
-
-        let write_txn = self
-            .db
-            .begin_write()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        {
-            let mut table = write_txn
-                .open_table(TABLE_LOG_EVENTS)
-                .map_err(|e| DbError::Backend(e.to_string()))?;
-
-            for event in events {
-                let ts = event
-                    .timestamp
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let seq = self.log_seq.fetch_add(1, Ordering::Relaxed);
-                bytes_buf.clear();
-                encode_into(event, bytes_buf)?;
-                table
-                    .insert((ts, seq), bytes_buf.as_slice())
-                    .map_err(|e| DbError::Backend(e.to_string()))?;
-            }
-        }
-        write_txn
-            .commit()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        self.maybe_prune(now_secs)?;
-
-        Ok(())
+        self.write_logs(events.iter().map(|event| &**event), bytes_buf)
     }
 
     fn record_dns_queries_batch(&self, entries: &[Arc<QueryLogEntry>]) -> Result<(), DbError> {

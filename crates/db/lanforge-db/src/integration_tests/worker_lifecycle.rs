@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::config::DatabaseConfig;
 use crate::{DbWorker, DeviceStore, LanforgeDb, LogDb, Stores};
-use lanforge_core::bus::{EventBus, LanforgeEvent, StorageEvent, SystemEvent, TimedEvent};
+use lanforge_core::bus::{EventBus, LanforgeEvent, SharedEvent, StorageEvent, SystemEvent};
 use lanforge_core::context::state::State;
 use lanforge_core::context::{LanforgeContext, StorageHandle};
 use lanforge_core::error::CoreError;
@@ -69,7 +69,7 @@ async fn shutdown_worker(bus: &EventBus, handle: JoinHandle<Result<(), CoreError
     assert!(res.is_ok(), "worker failed: {res:?}");
 }
 
-async fn wait_for_db_write(storage_rx: &mut broadcast::Receiver<TimedEvent>, min_devices: usize) {
+async fn wait_for_db_write(storage_rx: &mut broadcast::Receiver<SharedEvent>, min_devices: usize) {
     timeout(Duration::from_secs(1), async {
         loop {
             match storage_rx.recv().await {

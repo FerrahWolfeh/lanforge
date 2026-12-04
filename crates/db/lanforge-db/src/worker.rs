@@ -14,8 +14,8 @@
 //! All loggable events are immediately recorded in the in-memory `LogDb`.
 
 use lanforge_core::bus::{
-    DeviceEvent, DnsEvent, EventTopic, LanforgeEvent, NetworkEvent, StorageEvent, SystemEvent,
-    TimedEvent,
+    DeviceEvent, DnsEvent, EventTopic, LanforgeEvent, NetworkEvent, SharedEvent, StorageEvent,
+    SystemEvent,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ pub struct DbWorker {
     log_db: Arc<LogDb>,
     full_flush_requested: bool,
     pending_devices: HashMap<MacAddr, PendingDeviceOp>,
-    log_buffer: VecDeque<TimedEvent>,
+    log_buffer: VecDeque<SharedEvent>,
     dns_log_buffer: VecDeque<Arc<QueryLogEntry>>,
     bytes_buf: Vec<u8>,
     storage_rx: Option<mpsc::Receiver<StorageCommand>>,
@@ -182,15 +182,19 @@ impl DbWorker {
 
         let res = if self.full_flush_requested {
             // Full flush requested (rare)
-            let snapshot = self.ctx.snapshot_for_persistence();
-            let len = snapshot.devices.len();
-            let devices: Vec<_> = snapshot.devices.values().cloned().collect();
-            db.save_snapshot(&snapshot)
+            let devices: Vec<_> = self
+                .ctx
+                .snapshot_for_persistence()
+                .devices
+                .into_values()
+                .collect();
+            db.save_devices(&devices)
                 .and_then(|()| log_db.replace_runtime_devices(&devices))
-                .map(|()| len)
+                .map(|()| devices.len())
         } else {
             // Incremental flush (common)
-            let (lease_devices, base_devices, purges) = self.ctx.with_state(|state| {
+            // One copy of each device: the lease-carrying ones first, then the base ones.
+            let (upserts, lease_count, purges) = self.ctx.with_state(|state| {
                 let mut lease = Vec::new();
                 let mut base = Vec::new();
                 let mut purges = Vec::new();
@@ -215,15 +219,16 @@ impl DbWorker {
                         }
                     }
                 }
-                (lease, base, purges)
+                let lease_count = lease.len();
+                lease.append(&mut base);
+                (lease, lease_count, purges)
             });
 
-            let count = lease_devices.len() + base_devices.len() + purges.len();
-            let runtime_upserts: Vec<_> =
-                lease_devices.iter().chain(&base_devices).cloned().collect();
+            let count = upserts.len() + purges.len();
+            let (lease_devices, base_devices) = upserts.split_at(lease_count);
             let result = db
-                .batch_sync_devices(&lease_devices, &base_devices, &purges)
-                .and_then(|()| log_db.sync_runtime_devices(&runtime_upserts, &purges));
+                .batch_sync_devices(lease_devices, base_devices, &purges)
+                .and_then(|()| log_db.sync_runtime_devices(&upserts, &purges));
             result.map(|()| count)
         };
 
@@ -299,14 +304,14 @@ impl AsyncService for DbWorker {
             ctx.set_storage_handle(StorageHandle::new(tx));
             rx
         });
-        let mut system_rx = ctx.bus().subscribe_system();
-        let mut network_rx = ctx.bus().subscribe_network();
-        let mut device_rx = ctx.bus().subscribe_device();
-        let mut dns_rx = ctx.bus().subscribe_dns();
-        let mut storage_rx_events = ctx.bus().subscribe_storage();
-        let mut pppoe_rx = ctx.bus().subscribe_pppoe();
-        let mut firewall_rx = ctx.bus().subscribe_firewall();
-        let mut traffic_rx = ctx.bus().subscribe_traffic();
+        let mut system_rx = ctx.bus_ref().subscribe_system();
+        let mut network_rx = ctx.bus_ref().subscribe_network();
+        let mut device_rx = ctx.bus_ref().subscribe_device();
+        let mut dns_rx = ctx.bus_ref().subscribe_dns();
+        let mut storage_rx_events = ctx.bus_ref().subscribe_storage();
+        let mut pppoe_rx = ctx.bus_ref().subscribe_pppoe();
+        let mut firewall_rx = ctx.bus_ref().subscribe_firewall();
+        let mut traffic_rx = ctx.bus_ref().subscribe_traffic();
         let mut flush_interval: Interval = interval(Duration::from_secs(self.cfg.flush_interval));
         let stores = db.stores(Arc::clone(&log_db) as _);
 
@@ -380,7 +385,7 @@ impl AsyncService for DbWorker {
                             self.log_buffer.pop_front();
                             self.ctx.db_metrics().dropped_logs.fetch_add(1, Ordering::Relaxed);
                         }
-                        self.log_buffer.push_back(timed_event.clone());
+                        self.log_buffer.push_back(Arc::clone(&timed_event));
                         if self.log_buffer.len() >= 100 {
                             let slice = self.log_buffer.make_contiguous();
                             if let Err(e) = log_db.record_logs_batch(slice, &mut self.bytes_buf) {
@@ -600,7 +605,7 @@ mod tests {
         db.upsert_device(&dev_full).unwrap();
         db.upsert_device(&dev_base).unwrap();
         log_db
-            .sync_runtime_devices(&[Arc::new(dev_full), Arc::new(dev_base)], &[])
+            .sync_runtime_devices(&[dev_full, dev_base], &[])
             .unwrap();
 
         let seeded_persistent = db.load_all_devices().unwrap();

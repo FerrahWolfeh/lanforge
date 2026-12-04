@@ -703,8 +703,7 @@ mod tests {
         dev.last_observed = later;
         dev.identity_mut().hostname = "tv".to_string().into();
         db.upsert_base_device_only(&dev).unwrap();
-        db.batch_sync_devices(&[], &[Arc::new(dev.clone())], &[])
-            .unwrap();
+        db.batch_sync_devices(&[], &[dev.clone()], &[]).unwrap();
         let back = &db.load_all_devices().unwrap()[0];
         assert_eq!(back.hostname, "tv".into());
         assert_eq!(back.last_observed, later);
@@ -735,8 +734,7 @@ mod tests {
         here.last_seen = seen;
         here.last_observed = seen;
 
-        db.sync_runtime_devices(&[Arc::new(gone), Arc::new(here)], &[])
-            .unwrap();
+        db.sync_runtime_devices(&[gone, here], &[]).unwrap();
         let back = db.load_runtime_devices().unwrap();
         let gone = back.iter().find(|d| d.mac == mac).unwrap();
         assert_eq!(gone.last_observed, seen);

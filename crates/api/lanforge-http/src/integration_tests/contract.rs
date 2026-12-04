@@ -1528,7 +1528,7 @@ async fn test_events_contract() {
     let mut buf = Vec::new();
     state
         .log_db
-        .record_logs_batch(&[ev1, ev2], &mut buf)
+        .record_logs_batch(&[Arc::new(ev1), Arc::new(ev2)], &mut buf)
         .unwrap();
 
     let app = TestApp::new(state);

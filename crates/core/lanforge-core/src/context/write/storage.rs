@@ -58,7 +58,7 @@ impl LanforgeContext {
     /// Returns the currently configured DNS upstream resolution mode.
     #[must_use]
     pub fn get_dns_upstream_mode(&self) -> UpstreamMode {
-        self.with_config(|cfg| cfg.dns_upstream_mode)
+        self.with_config(|cfg| *cfg.dns_upstream_mode)
     }
 
     /// Updates the DNS listeners (UDP/TCP, `DoT`, `DoQ`, TLS identity): restarts the DNS service.
@@ -102,7 +102,7 @@ impl LanforgeContext {
             return EventVec::new();
         }
         let events = self.with_state_mut(|state| state.prune_zombies(discovery, now));
-        self.publish_events(&events);
+        self.publish_events(events.clone());
         events
     }
 

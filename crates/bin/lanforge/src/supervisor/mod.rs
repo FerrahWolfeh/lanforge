@@ -252,7 +252,7 @@ impl GraphSupervisor {
         spawn_link_wakes(ctx, Arc::clone(&condition_wakes));
 
         // Routes config changes (D-3) and admin service control (D-20) into the graph.
-        let mut sys_bus = ctx.bus().subscribe_system();
+        let mut sys_bus = ctx.bus_ref().subscribe_system();
         let wakes = Arc::clone(&condition_wakes);
         tokio::spawn(async move {
             loop {
