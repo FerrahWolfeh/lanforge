@@ -364,6 +364,21 @@ impl Dhcpv4Service {
         self.publish_pool_update(server, current_cfg);
     }
 
+    /// A server for `cfg`: its pool, precompiled options and reservations. Built again on
+    /// every config change, never patched: swapping only `cfg` left the old ranges and
+    /// options in force.
+    fn new_server(&self, cfg: &Dhcpv4Config, transport: &Dhcpv4Transport) -> DhcpServer {
+        let mut server = DhcpServer::new(cfg.clone(), self.ctx.clone());
+        // Pre-allocate static reservations to avoid collisions with dynamic pool
+        let registry = self.ctx.get_static_registry();
+        server.pool.reserve_statics(registry.v4_ips());
+        // Ensure server_id and router are never leased dynamically to clients
+        server.pool.remove_from_available(cfg.server_id);
+        server.pool.remove_from_available(cfg.router);
+        self.reconcile_and_report(&mut server, transport, cfg);
+        server
+    }
+
     async fn run_server(
         &mut self,
         pools: Vec<Dhcpv4Pool>,
@@ -373,19 +388,10 @@ impl Dhcpv4Service {
             return self.wait_for_config_change_or_shutdown(h).await;
         };
 
-        let mut server = DhcpServer::new(current_cfg.clone(), self.ctx.clone());
         let transport = self.transport_for(&current_cfg)?;
         self.ctx
             .set_service_transports(ServiceId::Dhcp4, vec![transport.metrics_handle()]);
-
-        // Pre-allocate static reservations to avoid collisions with dynamic pool
-        let registry = self.ctx.get_static_registry();
-        server.pool.reserve_statics(registry.v4_ips());
-        // Ensure server_id and router are never leased dynamically to clients
-        server.pool.remove_from_available(current_cfg.server_id);
-        server.pool.remove_from_available(current_cfg.router);
-
-        self.reconcile_and_report(&mut server, &transport, &current_cfg);
+        let mut server = self.new_server(&current_cfg, &transport);
 
         let mut buf = [0u8; 1500];
         // Lease renew/release requests are the only bus events this loop consumes.
@@ -417,8 +423,7 @@ impl Dhcpv4Service {
                                 info!("pools updated in place");
                                 if let Some(new_cfg) = self.prepare_config((*delta.new).clone()) {
                                     current_cfg = new_cfg;
-                                    server.cfg = current_cfg.clone();
-                                    self.publish_pool_update(&server, &current_cfg);
+                                    server = self.new_server(&current_cfg, &transport);
                                 } else {
                                     return Ok(RunResult::ConfigChanged);
                                 }
@@ -435,8 +440,7 @@ impl Dhcpv4Service {
                                 let active_pools = self.ctx.get_dhcp_v4_pools();
                                 if let Some(new_cfg) = self.prepare_config(active_pools) {
                                     current_cfg = new_cfg;
-                                    server.cfg = current_cfg.clone();
-                                    self.publish_pool_update(&server, &current_cfg);
+                                    server = self.new_server(&current_cfg, &transport);
                                 } else {
                                     return Ok(RunResult::ConfigChanged);
                                 }

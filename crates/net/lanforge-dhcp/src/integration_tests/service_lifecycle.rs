@@ -471,6 +471,49 @@ async fn test_dhcpv4_dynamic_lease_becomes_a_static_reservation() -> Result<(), 
     h.stop().await
 }
 
+/// A pool edited while serving (WebUI, `lanforge reload`) applies in place: only the config
+/// copy used to be swapped, so the old range kept being offered and a client renewing an
+/// address of the new range was NAKed until the daemon restarted.
+#[tokio::test(start_paused = true)]
+async fn test_dhcpv4_pool_change_applies_in_place() -> Result<(), Box<dyn Error>> {
+    let cfg = create_test_v4_config();
+    let h = V4Harness::start(V4Harness::context(&cfg), cfg.clone()).await?;
+    let first = h
+        .acquire(MacAddr([0x02, 0, 0, 0, 0x10, 0x01]))
+        .await?
+        .yiaddr();
+    assert!((100..=200).contains(&first.octets()[3]), "{first}");
+
+    let only = Ipv4Addr::new(192, 168, 1, 50);
+    let mut pools = cfg.pools.clone();
+    pools[0].range_start = only;
+    pools[0].range_end = only;
+    h.ctx.update_dhcp_v4_pools(pools);
+    // The lease now outside the pool is told to renew (RFC 3203)...
+    let forcerenew = h.reply().await?;
+    assert_eq!(
+        msg_type_v4(&forcerenew),
+        Some(&DhcpOptionV4::MessageType(MessageTypeV4::ForceRenew))
+    );
+    assert_eq!(forcerenew.ciaddr(), first);
+
+    // ...and new clients are served from the new range.
+    let mac = MacAddr([0x02, 0, 0, 0, 0x10, 0x02]);
+    let offer = h
+        .exchange(Dhcpv4PacketBuilder::discover(mac).build())
+        .await?;
+    assert_eq!(offer.yiaddr(), only, "offered from the new range");
+    let ack = h
+        .exchange(Dhcpv4PacketBuilder::request(mac, only, cfg.server_id).build())
+        .await?;
+    assert_eq!(
+        msg_type_v4(&ack),
+        Some(&DhcpOptionV4::MessageType(MessageTypeV4::Ack))
+    );
+
+    h.stop().await
+}
+
 /// A lease released in core returns its address to the pool: with a one-address pool, a second
 /// client gets no OFFER while the first holds the lease and is offered the address once the
 /// lease is gone.
