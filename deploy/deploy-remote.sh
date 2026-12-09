@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Automated Push Deployment Script from Development Workstation to Edge Gateway
 # Usage:
+#   TARGET=user@gateway ./deploy/deploy-remote.sh --rpm      # Fedora: build the RPM (lanforged + CLI) from HEAD and install it
 #   TARGET=user@gateway ./deploy/deploy-remote.sh            # Build and deploy lanforged + lanforge (CLI), plus the WebUI with WEBUI_DEST
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --bins     # Build and deploy lanforged + lanforge (CLI), never the WebUI
 #   TARGET=user@gateway ./deploy/deploy-remote.sh --daemon   # Build and deploy lanforged daemon only
@@ -160,6 +161,26 @@ deploy_setup() {
     echo "==> [Initial Setup] Remote setup completed!"
 }
 
+deploy_rpm() {
+    echo ""
+    echo "==> [RPM] Building the package from HEAD..."
+    local rpm_file
+    rpm_file="$("$PROJECT_ROOT/packaging/fedora/build-rpm.sh" | tail -n 1)"
+    local name
+    name="$(basename "$rpm_file")"
+
+    echo "==> [RPM] Uploading $name to $TARGET:/tmp/..."
+    scp "$rpm_file" "$TARGET:/tmp/$name"
+    scp "$PROJECT_ROOT/packaging/fedora/install-rpm.sh" "$TARGET:/tmp/lanforge-install-rpm.sh"
+
+    # Keeps the package in /var/cache/lanforge-rpms, upgrades (one restart), migrates a
+    # script-based install on the first run.
+    echo "==> [RPM] Installing on gateway..."
+    # bash -c: the gateway's login shell may not be POSIX (e.g. fish).
+    ssh -t "$TARGET" "bash -c 'sudo bash /tmp/lanforge-install-rpm.sh /tmp/$name; rc=\$?; rm -f /tmp/$name /tmp/lanforge-install-rpm.sh; exit \$rc'"
+    echo "==> [RPM] Package deployment completed successfully!"
+}
+
 deploy_selinux() {
     echo ""
     echo "==> [SELinux] Packaging deploy/selinux..."
@@ -186,6 +207,10 @@ deploy_selinux() {
 ACTION="${1:---all}"
 
 case "$ACTION" in
+    --rpm|-r)
+        # Daemon + CLI as one package; the WebUI ships separately with --ui.
+        deploy_rpm
+        ;;
     --bins|-b)
         # Without WEBUI_DEST the daemon still embeds the current web/build, unrebuilt.
         deploy_all
@@ -220,7 +245,7 @@ case "$ACTION" in
         ;;
     *)
         echo "Unknown option: $ACTION"
-        echo "Usage: $0 [--all | --bins | --daemon | --cli | --ui | --setup | --selinux]"
+        echo "Usage: $0 [--rpm | --all | --bins | --daemon | --cli | --ui | --setup | --selinux]"
         exit 1
         ;;
 esac
