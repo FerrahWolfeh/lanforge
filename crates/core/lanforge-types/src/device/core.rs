@@ -940,10 +940,10 @@ impl Device {
                     }
                 }
             } else if let Some(v6) = state.ip() {
-                if (v6.segments()[0] & 0xe000) == 0x2000
-                    && let Some(cur_gua) = gua_prefix
-                {
-                    if v6.segments()[..4] == cur_gua.segments()[..4] {
+                if (v6.segments()[0] & 0xe000) == 0x2000 {
+                    // A global address is answered only under the current prefix: without
+                    // one (withdrawn, or unknown after a restart) it may be a dead prefix.
+                    if gua_prefix.is_some_and(|cur| v6.segments()[..4] == cur.segments()[..4]) {
                         push_unique(IpAddr::V6(v6));
                     }
                 } else if !matches!(
