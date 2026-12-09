@@ -990,15 +990,12 @@ fn send_ra_internal(
 
     let gua_prefix = gua.map(Ipv6Prefix::from_addr);
     let ula_prefix = ula.map(Ipv6Prefix::from_addr);
-    let gua_pref = if if_ips.gua_preferred > 0 {
-        if_ips.gua_preferred
+    // The kernel reports an infinite lifetime as u32::MAX and a deprecated address as
+    // preferred 0: only "valid 0" means the lifetimes are unknown (no cache info).
+    let (gua_pref, gua_val) = if if_ips.gua_valid > 0 {
+        (if_ips.gua_preferred.min(if_ips.gua_valid), if_ips.gua_valid)
     } else {
-        3600
-    };
-    let gua_val = if if_ips.gua_valid > 0 {
-        if_ips.gua_valid
-    } else {
-        7200
+        (3600, 7200)
     };
     let deprecated_list = {
         let mut prefixes = state.prefixes.lock();
