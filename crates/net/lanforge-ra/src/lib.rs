@@ -767,6 +767,12 @@ impl RaService {
                             next_ra_at = Instant::now();
                         }
                     });
+                    // The RA source is gone (LAN link replugged): a new run waits for it,
+                    // dormant, and advertises as soon as it is back.
+                    if self.ctx.get_interface_state(iface_index).link_local.is_none() {
+                        info!(iface = %current_cfg.iface, "Link-local address lost");
+                        return Ok(RunResult::ConfigChanged);
+                    }
                 }
             }
         }
@@ -869,6 +875,8 @@ impl RaService {
             state,
         ) {
             warn!("RA periodic error: {e:?}");
+            // Retry later: leaving the deadline in the past made the loop spin on the error.
+            *next_ra_at = Instant::now() + MIN_DELAY_BETWEEN_RAS;
         } else {
             state.record_multicast();
             let interval = state.next_interval(cfg);

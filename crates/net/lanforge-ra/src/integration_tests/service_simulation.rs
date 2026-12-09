@@ -654,5 +654,16 @@ async fn test_ra_waits_for_link_local_instead_of_failing() {
     assert!(!ra_prefixes(&ra).is_empty());
     assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Online);
 
+    // The address goes away while serving (LAN cable or switch replug): the run waits for it
+    // again, dormant. It used to stay Online and, at the next periodic RA, retry the failing
+    // send in a zero-delay loop (a busy core and a warning per iteration).
+    let _ = ctx.apply(lan(None));
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Inactive);
+    let _ = ctx.apply(lan(Some("fe80::1".parse().unwrap())));
+    let ra = next_ra(&handle).await;
+    assert!(!ra_prefixes(&ra).is_empty());
+    assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Online);
+
     serve_handle.abort();
 }
