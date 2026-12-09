@@ -34,11 +34,46 @@ This directory contains production deployment configurations, scripts, and syste
 | **Persistent DB** | `/var/lib/lanforge/config.redb` | `0750 root:lanforge` | Persistent state storage (users, static hosts, DNS rules). |
 | **Runtime Socket** | `/run/lanforge/control.sock` | `0750 root:lanforge` | Local UDS control socket in `tmpfs`. |
 
+With the RPM (section 3), the binaries live in `/usr/bin` and the unit in `/usr/lib/systemd/system`; the
+`/usr/local/bin` and `/etc/systemd/system` paths above belong to the script-based install (`install.sh`).
+
 ---
 
 ## 3. Remote Deployment Workflows
 
-### Mode A: Direct PULL from the Gateway (Recommended)
+### RPM on Fedora (Recommended)
+
+`packaging/fedora/` builds one package with the daemon (API-only) and the CLI, so the two always match. It
+ships the systemd unit, the sysusers file and the PPPoE fd store SELinux module, which `%post` loads. It never
+owns `/etc/lanforge/lanforge.toml`: the first install seeds it from `/usr/share/lanforge/lanforge.toml.example`
+when it is missing, and upgrades or removals leave it alone. The WebUI is not in the package; ship it with `--ui`.
+
+```bash
+# Build the RPM from HEAD (uncommitted changes are left out) and install it on the gateway
+TARGET=user@gateway ./deploy/deploy-remote.sh --rpm
+
+# Only build it (output: /mnt/ram/lanforge-rpm/RPMS, or ~/rpmbuild without /mnt/ram)
+./packaging/fedora/build-rpm.sh
+```
+
+The build needs `rpm-build` and `systemd-rpm-macros` and runs with the workstation's rustup toolchain; the
+gateway must run the same Fedora release. A commit tagged `vX.Y.Z` builds `lanforge-X.Y.Z-1`; any other
+commit builds `X.Y.Z-1.<timestamp>.g<hash>`, which sorts after that release and before the next one.
+
+On the gateway, `install-rpm.sh` (copied over by `--rpm`):
+1. Keeps the package in `/var/cache/lanforge-rpms` (the last 5).
+2. Runs `rpm -U`; an upgrade restarts `lanforge` once (the PPPoE session is handed over through the fd store).
+3. On the first run, migrates a script-based install: removes `/usr/local/bin/lanforge{d,,-update}` (they
+   shadow `/usr/bin` in `PATH`) and the `/etc/systemd/system/lanforge.service` copy (it overrides the packaged
+   unit), keeps the service enabled (Fedora's preset would disable it) and restarts it on the new binary.
+
+Roll back to a previous build:
+
+```bash
+sudo bash install-rpm.sh /var/cache/lanforge-rpms/lanforge-<older>.rpm
+```
+
+### Mode A: Direct PULL from the Gateway (script-based install)
 
 From an SSH session on the gateway router:
 
@@ -55,7 +90,7 @@ The updater script:
 5. Restores SELinux labels (`restorecon`).
 6. Restarts the service with minimal downtime (`systemctl restart lanforge`).
 
-### Mode B: Direct PUSH from Workstation
+### Mode B: Direct PUSH from Workstation (script-based install)
 
 From your local development machine:
 
