@@ -227,7 +227,7 @@ impl<'a> WireQuestion<'a> {
     #[inline]
     #[must_use]
     pub fn qname_raw(&self) -> &'a [u8] {
-        &self.data[12..=self.qname_end]
+        &self.data[12..self.qname_end]
     }
 
     /// Returns an iterator over the labels in the QNAME.

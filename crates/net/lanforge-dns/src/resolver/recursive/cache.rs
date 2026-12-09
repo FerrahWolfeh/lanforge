@@ -358,12 +358,13 @@ mod tests {
             1,
             CacheEntryKind::Answer,
         );
-        cache.cache.get_mut(&key).unwrap().created_at -= Duration::from_secs(31);
-
         let mut data = vec![0u8; 12];
         data[5] = 1; // QDCOUNT = 1
         data.extend_from_slice(b"\x04test\x00\x00\x01\x00\x01");
         let question = WireQuestion::parse(&data).expect("Should parse");
+        assert!(cache.get_wire(&data, &question).is_some(), "fresh entry hits");
+
+        cache.cache.get_mut(&key).unwrap().created_at -= Duration::from_secs(31);
         assert!(cache.get_wire(&data, &question).is_none());
     }
 
