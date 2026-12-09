@@ -471,11 +471,11 @@ async fn test_dhcpv4_dynamic_lease_becomes_a_static_reservation() -> Result<(), 
     h.stop().await
 }
 
-/// A pool edited while serving (WebUI, `lanforge reload`) applies in place: only the config
-/// copy used to be swapped, so the old range kept being offered and a client renewing an
+/// A pool edited while serving (WebUI, `lanforge reload`) applies in place, in DHCPv4 and
+/// DHCPv6: only the config copy used to be swapped, so the old range kept being offered and a client renewing an
 /// address of the new range was NAKed until the daemon restarted.
 #[tokio::test(start_paused = true)]
-async fn test_dhcpv4_pool_change_applies_in_place() -> Result<(), Box<dyn Error>> {
+async fn test_dhcp_pool_change_applies_in_place() -> Result<(), Box<dyn Error>> {
     let cfg = create_test_v4_config();
     let h = V4Harness::start(V4Harness::context(&cfg), cfg.clone()).await?;
     let first = h
@@ -510,7 +510,27 @@ async fn test_dhcpv4_pool_change_applies_in_place() -> Result<(), Box<dyn Error>
         msg_type_v4(&ack),
         Some(&DhcpOptionV4::MessageType(MessageTypeV4::Ack))
     );
+    h.stop().await?;
 
+    // DHCPv6 likewise: it swapped only its config copy and kept allocating from the old range.
+    let server_mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    let (ctx, _bus) = init_test_context_with_interface(1, "lan0", server_mac);
+    let mut cfg = create_test_v6_config();
+    ctx.update_dhcp_v6_pools(cfg.pools.clone());
+    let h = V6Harness::start(ctx.clone(), cfg.clone()).await?;
+    let only: Ipv6Addr = "fd97:f00d:cafe:3731::50".parse()?;
+    cfg.pools[0].range_start = Some(Ipv6AddrOrSuffix::Full(only));
+    cfg.pools[0].range_end = Some(Ipv6AddrOrSuffix::Full(only));
+    ctx.update_dhcp_v6_pools(cfg.pools);
+    settle().await;
+    let adv = h
+        .exchange(
+            Dhcpv6PacketBuilder::solicit(Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0x10, 3])).build(),
+        )
+        .await
+        .ok_or("no Advertise")?;
+    let offered: Vec<_> = ia_na_addrs(&adv).into_iter().map(|(a, _, _)| a).collect();
+    assert_eq!(offered, [only], "offered from the new range");
     h.stop().await
 }
 
