@@ -1111,7 +1111,9 @@ impl Device {
         if let FieldUpdate::Set(v4) = update.v4_static {
             self.v4 = IPv4State::Static(v4);
             result = AdminChange::V4StaticChanged { ip: Some(v4) };
-        } else if update.v4_static == FieldUpdate::Clear {
+        } else if update.v4_static == FieldUpdate::Clear && matches!(self.v4, IPv4State::Static(_))
+        {
+            // Only a reservation is cleared: a leased or discovered address is still in use.
             self.v4 = IPv4State::None;
             result = AdminChange::V4StaticChanged { ip: None };
         }
