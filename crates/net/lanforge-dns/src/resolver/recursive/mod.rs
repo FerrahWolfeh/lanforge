@@ -373,9 +373,13 @@ impl UpstreamManager {
 
         let key = CacheKey::from_question(question);
 
-        // Only cache NOERROR (0) and NXDOMAIN (3)
+        // Only cache NOERROR (0) and NXDOMAIN (3). SERVFAIL (2) and REFUSED (5) say this
+        // upstream failed or refuses us, not that the name is bad: the strategy asks the next.
         if let Some(resp_header) = WireHeader::parse(&final_bytes) {
             let rcode = resp_header.rcode();
+            if rcode == 2 || rcode == 5 {
+                return Err(DnsError::UpstreamRcode(rcode));
+            }
             if rcode == 0 || rcode == 3 {
                 self.cache.insert(
                     key,
