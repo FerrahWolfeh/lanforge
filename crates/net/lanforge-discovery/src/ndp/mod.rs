@@ -56,13 +56,14 @@ use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
 use netlink_sys::SocketAddr;
 use parking_lot::Mutex;
 use pnet::datalink;
+use pnet::ipnetwork::{IpNetwork, Ipv4Network};
 use rtnetlink::Handle;
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::mem;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -522,30 +523,50 @@ async fn sweep_pings(pinger: Arc<IcmpPinger>, ctx: LanforgeContext, ping_interva
     }
 }
 
+/// Per interface: its ARP prober and IPv4 networks.
+type ProberCache = HashMap<String, (ArpProber, Vec<Ipv4Network>)>;
+
+/// A prober for `iface_name` and the address to send from when checking `target`: the
+/// interface's IPv4 address on `target`'s subnet, else its first one. `None` when the interface
+/// has no IPv4 address: an ARP request from 0.0.0.0 is an RFC 5227 probe, which makes a client
+/// still checking that address (address conflict detection at boot) give it up.
 fn get_or_create_arp_prober(
-    cache: &Mutex<HashMap<String, ArpProber>>,
+    cache: &Mutex<ProberCache>,
     iface_name: &str,
+    target: Ipv4Addr,
     metrics: &Arc<TransportMetrics>,
-) -> Option<ArpProber> {
-    {
-        let guard = cache.lock();
-        if let Some(p) = guard.get(iface_name) {
-            return Some(p.clone());
-        }
+) -> Option<(ArpProber, Ipv4Addr)> {
+    let pick = |(prober, nets): &(ArpProber, Vec<Ipv4Network>)| {
+        let sender = nets
+            .iter()
+            .find(|n| n.contains(target))
+            .or_else(|| nets.first())?
+            .ip();
+        Some((prober.clone(), sender))
+    };
+    if let Some(entry) = cache.lock().get(iface_name) {
+        return pick(entry);
     }
 
-    let ifaces = datalink::interfaces();
-    for iface in ifaces {
-        if iface.name == iface_name
-            && let Some(mac) = iface.mac
-            && let Ok(prober) = ArpProber::bind(iface.index, mac.octets())
-        {
-            let prober = prober.with_metrics(Arc::clone(metrics));
-            cache.lock().insert(iface_name.to_string(), prober.clone());
-            return Some(prober);
-        }
-    }
-    None
+    let iface = datalink::interfaces()
+        .into_iter()
+        .find(|iface| iface.name == iface_name)?;
+    let mac = iface.mac?;
+    let prober = ArpProber::bind(iface.index, mac.octets())
+        .ok()?
+        .with_metrics(Arc::clone(metrics));
+    let nets = iface
+        .ips
+        .iter()
+        .filter_map(|n| match n {
+            IpNetwork::V4(v4) => Some(*v4),
+            IpNetwork::V6(_) => None,
+        })
+        .collect();
+    let entry = (prober, nets);
+    let picked = pick(&entry);
+    cache.lock().insert(iface_name.to_string(), entry);
+    picked
 }
 
 /// Re-checks a device reported offline: ping, then an ARP probe for hosts that drop ICMP. The
@@ -555,7 +576,7 @@ async fn verify_offline(
     arp_metrics: Arc<TransportMetrics>,
     ctx: LanforgeContext,
 ) {
-    let prober_cache: Arc<Mutex<HashMap<String, ArpProber>>> = Arc::default();
+    let prober_cache: Arc<Mutex<ProberCache>> = Arc::default();
     let mut checks = JoinSet::new();
     let mut bus_rx = ctx.bus_ref().subscribe_device();
     let mut seq_counter = 0u16;
@@ -603,8 +624,12 @@ async fn verify_offline(
                                 })
                             });
                             if let Some((mac, Some(ref iface_name))) = dev_opt
-                                && let Some(prober) =
-                                    get_or_create_arp_prober(&probers_c, iface_name, &arp_metrics_c)
+                                && let Some((prober, sender)) = get_or_create_arp_prober(
+                                    &probers_c,
+                                    iface_name,
+                                    v4,
+                                    &arp_metrics_c,
+                                )
                             {
                                 debug!(
                                     target_ip = %v4,
@@ -612,7 +637,9 @@ async fn verify_offline(
                                     "ICMP ping failed, running fallback ARP probe to verify if device is firewalled..."
                                 );
                                 if let Ok(Some(reply)) =
-                                    prober.probe(v4, None, Duration::from_millis(500)).await
+                                    prober
+                                        .probe(v4, Some(sender), Duration::from_millis(500))
+                                        .await
                                 {
                                     debug!(
                                         target_ip = %v4,
