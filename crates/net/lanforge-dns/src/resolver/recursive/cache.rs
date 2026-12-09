@@ -167,6 +167,13 @@ impl DnsCache {
         min_ttl_found: u32,
         kind: CacheEntryKind,
     ) {
+        // The answer's lowest TTL, floored at the configured minimum. TTL 0 means "do not
+        // cache" (RFC 1035 3.2.1, RFC 2308 5): kept for the floor only, or not at all.
+        let ttl = min_ttl_found.max(self.min_ttl);
+        if ttl == 0 {
+            return;
+        }
+
         key.qname.make_ascii_lowercase();
         // Full: drop arbitrary entries until there is room. Expired ones go in the periodic
         // `cleanup` sweep, never here: a sweep per insert made every miss on a full cache scan
@@ -194,20 +201,10 @@ impl DnsCache {
             }
         }
 
-        let now = Instant::now();
-
-        // Use original TTL if found, otherwise default to 24h (86400s).
-        // Floor at config min_ttl.
-        let effective_ttl = if min_ttl_found == 0 {
-            86400
-        } else {
-            min_ttl_found
-        };
-
         let cached_response = CachedResponse {
             data: Bytes::from(response_data),
-            created_at: now,
-            ttl: effective_ttl.max(self.min_ttl),
+            created_at: Instant::now(),
+            ttl,
             ttl_offsets,
             is_block: kind == CacheEntryKind::Block,
         };
@@ -358,14 +355,51 @@ mod tests {
             1,
             CacheEntryKind::Answer,
         );
-        let mut data = vec![0u8; 12];
-        data[5] = 1; // QDCOUNT = 1
-        data.extend_from_slice(b"\x04test\x00\x00\x01\x00\x01");
-        let question = WireQuestion::parse(&data).expect("Should parse");
-        assert!(cache.get_wire(&data, &question).is_some(), "fresh entry hits");
+        // TTL 0 means "do not cache" (RFC 1035 3.2.1): it is held for the configured floor
+        // only, never the 24 h it used to get.
+        let zero = CacheKey::new(b"\x04zero\x00", 1, 1);
+        cache.insert(
+            zero.clone(),
+            vec![0; 64],
+            SmallVec::new(),
+            0,
+            CacheEntryKind::Answer,
+        );
+        let query = |name: &[u8]| {
+            let mut data = vec![0u8; 12];
+            data[5] = 1; // QDCOUNT = 1
+            data.extend_from_slice(name);
+            data.extend_from_slice(b"\x00\x01\x00\x01");
+            data
+        };
+        let names = [&b"\x04test\x00"[..], b"\x04zero\x00"];
+        for name in names {
+            let data = query(name);
+            let question = WireQuestion::parse(&data).expect("Should parse");
+            assert!(
+                cache.get_wire(&data, &question).is_some(),
+                "fresh entry hits"
+            );
+        }
+        for k in [&key, &zero] {
+            cache.cache.get_mut(k).unwrap().created_at -= Duration::from_secs(31);
+        }
+        for name in names {
+            let data = query(name);
+            let question = WireQuestion::parse(&data).expect("Should parse");
+            assert!(cache.get_wire(&data, &question).is_none());
+        }
 
-        cache.cache.get_mut(&key).unwrap().created_at -= Duration::from_secs(31);
-        assert!(cache.get_wire(&data, &question).is_none());
+        // Without a floor a TTL 0 answer is not stored at all.
+        let unfloored = DnsCache::new(10, 0, None);
+        unfloored.insert(
+            zero,
+            vec![0; 64],
+            SmallVec::new(),
+            0,
+            CacheEntryKind::Answer,
+        );
+        assert_eq!(unfloored.cache.len(), 0);
     }
 
     #[test]
