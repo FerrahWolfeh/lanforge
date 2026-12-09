@@ -353,6 +353,19 @@ impl Dhcpv6PacketBuilder {
         }
     }
 
+    /// A Confirm carries no Server Identifier (RFC 8415 16.5); add the addresses with
+    /// `with_ia_na`.
+    #[must_use]
+    pub const fn confirm(client_duid: Duid) -> Self {
+        Self {
+            msg_type: MessageTypeV6::Confirm,
+            client_duid,
+            server_duid: None,
+            ia_na: None,
+            rapid_commit: false,
+        }
+    }
+
     #[must_use]
     pub const fn with_ia_na(mut self, iaid: u32, ip: Option<Ipv6Addr>) -> Self {
         self.ia_na = Some((iaid, ip));

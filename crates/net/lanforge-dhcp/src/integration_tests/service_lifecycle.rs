@@ -13,7 +13,7 @@ use dhcproto::v4::{
 };
 use dhcproto::v6::{
     DhcpOption as Dhcpv6Option, Message as MessageV6, MessageType as MessageTypeV6,
-    OptionCode as OptionCodeV6,
+    OptionCode as OptionCodeV6, Status,
 };
 use lanforge_core::bus::{DeviceEvent, LanforgeEvent, PppoeEvent};
 use lanforge_core::context::LanforgeContext;
@@ -445,6 +445,92 @@ async fn test_dhcpv4_dynamic_lease_becomes_a_static_reservation() -> Result<(), 
     );
     assert_eq!(ctx.get_mac_by_ip(IpAddr::V4(static_ip)), Some(mac));
 
+    // RFC 5227 address conflict detection can make the client DECLINE its own reservation (a
+    // stray ARP probe during its probe window) or it RELEASEs it on shutdown. Neither is the
+    // administrator removing the reservation: the next DISCOVER is still offered the static
+    // address. The reservation used to drop to `None`, so the host got a pool address until
+    // it was configured again.
+    for msg in [
+        Dhcpv4PacketBuilder::decline(mac, static_ip, cfg.server_id).build(),
+        Dhcpv4PacketBuilder::release(mac, static_ip, cfg.server_id).build(),
+    ] {
+        h.send(msg).await;
+        settle().await;
+        let dev = ctx.get_device(&mac).ok_or("device exists")?;
+        assert!(
+            matches!(dev.v4, IPv4State::Static(ip) if ip == static_ip),
+            "a DECLINE or RELEASE must not drop the static reservation, got {:?}",
+            dev.v4
+        );
+        let offer = h
+            .exchange(Dhcpv4PacketBuilder::discover(mac).build())
+            .await?;
+        assert_eq!(offer.yiaddr(), static_ip);
+    }
+
+    h.stop().await
+}
+
+/// A pool edited while serving (WebUI, `lanforge reload`) applies in place, in DHCPv4 and
+/// DHCPv6: only the config copy used to be swapped, so the old range kept being offered and a client renewing an
+/// address of the new range was NAKed until the daemon restarted.
+#[tokio::test(start_paused = true)]
+async fn test_dhcp_pool_change_applies_in_place() -> Result<(), Box<dyn Error>> {
+    let cfg = create_test_v4_config();
+    let h = V4Harness::start(V4Harness::context(&cfg), cfg.clone()).await?;
+    let first = h
+        .acquire(MacAddr([0x02, 0, 0, 0, 0x10, 0x01]))
+        .await?
+        .yiaddr();
+    assert!((100..=200).contains(&first.octets()[3]), "{first}");
+
+    let only = Ipv4Addr::new(192, 168, 1, 50);
+    let mut pools = cfg.pools.clone();
+    pools[0].range_start = only;
+    pools[0].range_end = only;
+    h.ctx.update_dhcp_v4_pools(pools);
+    // The lease now outside the pool is told to renew (RFC 3203)...
+    let forcerenew = h.reply().await?;
+    assert_eq!(
+        msg_type_v4(&forcerenew),
+        Some(&DhcpOptionV4::MessageType(MessageTypeV4::ForceRenew))
+    );
+    assert_eq!(forcerenew.ciaddr(), first);
+
+    // ...and new clients are served from the new range.
+    let mac = MacAddr([0x02, 0, 0, 0, 0x10, 0x02]);
+    let offer = h
+        .exchange(Dhcpv4PacketBuilder::discover(mac).build())
+        .await?;
+    assert_eq!(offer.yiaddr(), only, "offered from the new range");
+    let ack = h
+        .exchange(Dhcpv4PacketBuilder::request(mac, only, cfg.server_id).build())
+        .await?;
+    assert_eq!(
+        msg_type_v4(&ack),
+        Some(&DhcpOptionV4::MessageType(MessageTypeV4::Ack))
+    );
+    h.stop().await?;
+
+    // DHCPv6 likewise: it swapped only its config copy and kept allocating from the old range.
+    let server_mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    let (ctx, _bus) = init_test_context_with_interface(1, "lan0", server_mac);
+    let mut cfg = create_test_v6_config();
+    ctx.update_dhcp_v6_pools(cfg.pools.clone());
+    let h = V6Harness::start(ctx.clone(), cfg.clone()).await?;
+    let only: Ipv6Addr = "fd97:f00d:cafe:3731::50".parse()?;
+    cfg.pools[0].range_start = Some(Ipv6AddrOrSuffix::Full(only));
+    cfg.pools[0].range_end = Some(Ipv6AddrOrSuffix::Full(only));
+    ctx.update_dhcp_v6_pools(cfg.pools);
+    settle().await;
+    let adv = h
+        .exchange(
+            Dhcpv6PacketBuilder::solicit(Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0x10, 3])).build(),
+        )
+        .await
+        .ok_or("no Advertise")?;
+    let offered: Vec<_> = ia_na_addrs(&adv).into_iter().map(|(a, _, _)| a).collect();
+    assert_eq!(offered, [only], "offered from the new range");
     h.stop().await
 }
 
@@ -754,7 +840,31 @@ async fn test_dhcpv6_synthetic_full_lifecycle() -> Result<(), Box<dyn Error>> {
         "Offered IPv6 must match pinned static suffix"
     );
 
-    // --- Step 5: Clean Shutdown ---
+    // --- Step 5: CONFIRM (RFC 8415 18.3.3) ---
+    // A client back on a link (wake-up, replug) asks whether its addresses still fit: Success
+    // for an on-link address, NotOnLink for one from a prefix this link no longer has (the
+    // client then starts over). It used to get no Reply at all.
+    let status_of = |m: &MessageV6| match m.opts().get(OptionCodeV6::StatusCode) {
+        Some(Dhcpv6Option::StatusCode(s)) => Some(s.status),
+        _ => None,
+    };
+    for (addr, want) in [
+        (offered_v6, Status::Success),
+        ("2001:db8:dead::1".parse()?, Status::NotOnLink),
+    ] {
+        let reply = h
+            .exchange(
+                Dhcpv6PacketBuilder::confirm(client_duid.clone())
+                    .with_ia_na(1, Some(addr))
+                    .build(),
+            )
+            .await
+            .ok_or("no Reply to Confirm")?;
+        assert_eq!(reply.msg_type(), MessageTypeV6::Reply);
+        assert_eq!(status_of(&reply), Some(want), "{addr}");
+    }
+
+    // --- Step 6: Clean Shutdown ---
     h.stop().await
 }
 

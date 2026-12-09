@@ -940,10 +940,10 @@ impl Device {
                     }
                 }
             } else if let Some(v6) = state.ip() {
-                if (v6.segments()[0] & 0xe000) == 0x2000
-                    && let Some(cur_gua) = gua_prefix
-                {
-                    if v6.segments()[..4] == cur_gua.segments()[..4] {
+                if (v6.segments()[0] & 0xe000) == 0x2000 {
+                    // A global address is answered only under the current prefix: without
+                    // one (withdrawn, or unknown after a restart) it may be a dead prefix.
+                    if gua_prefix.is_some_and(|cur| v6.segments()[..4] == cur.segments()[..4]) {
                         push_unique(IpAddr::V6(v6));
                     }
                 } else if !matches!(
@@ -1111,7 +1111,9 @@ impl Device {
         if let FieldUpdate::Set(v4) = update.v4_static {
             self.v4 = IPv4State::Static(v4);
             result = AdminChange::V4StaticChanged { ip: Some(v4) };
-        } else if update.v4_static == FieldUpdate::Clear {
+        } else if update.v4_static == FieldUpdate::Clear && matches!(self.v4, IPv4State::Static(_))
+        {
+            // Only a reservation is cleared: a leased or discovered address is still in use.
             self.v4 = IPv4State::None;
             result = AdminChange::V4StaticChanged { ip: None };
         }
@@ -1167,7 +1169,9 @@ impl Device {
     pub fn release_lease(&mut self, target: LeaseTarget) -> Option<NetworkChange> {
         let changed = match target {
             LeaseTarget::V4 => {
-                if matches!(self.v4, IPv4State::None) {
+                // A static reservation is configuration, not a lease: a client's RELEASE or
+                // DECLINE, or an admin lease release, never removes it (`demote_to_dynamic` does).
+                if matches!(self.v4, IPv4State::None | IPv4State::Static(_)) {
                     false
                 } else {
                     self.v4 = IPv4State::None;

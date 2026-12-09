@@ -14,7 +14,6 @@ use lanforge_api::api::{
 };
 use lanforge_api::config_file::HumanDuration;
 use lanforge_api::rpc::RpcResponse;
-#[cfg(feature = "remote")]
 use lanforge_types::events::{DnsEvent, LanforgeEvent};
 use lanforge_types::network::DnsRecordType;
 use lanforge_types::network::dns::adblock::{

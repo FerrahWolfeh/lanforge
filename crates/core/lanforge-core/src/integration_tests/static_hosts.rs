@@ -50,6 +50,31 @@ fn listed_hosts_are_reserved_exactly() {
     let dev = ctx.get_device(&changed[0].mac).unwrap();
     assert_eq!(dev.v4, IPv4State::Static("192.168.0.129".parse().unwrap()));
     assert_eq!(dev.boot_file, None);
+
+    // A host listed without `v4` keeps the address it leased: it has no reservation to clear,
+    // and dropping the lease freed an address the client still uses.
+    let leased = "192.168.1.40".parse().unwrap();
+    let mut no_v4 = host("c0:4e:30:2e:62:e8", "be220", "192.168.0.3");
+    no_v4.v4 = None;
+    let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+        mac: no_v4.mac,
+        ip: leased,
+        expires: SystemTime::now() + Duration::from_hours(1),
+    });
+    assert!(matches!(
+        ctx.get_device(&no_v4.mac).unwrap().v4,
+        IPv4State::Dynamic(_)
+    ));
+    changed.push(no_v4.clone());
+    let _ = ctx.apply_static_hosts(&changed);
+    let dev = ctx.get_device(&no_v4.mac).unwrap();
+    assert_eq!(dev.origin, Origin::Static);
+    assert!(
+        matches!(dev.v4, IPv4State::Dynamic(ref l) if l.ip == leased),
+        "the lease must survive, got {:?}",
+        dev.v4
+    );
+    assert_eq!(ctx.get_mac_by_ip(leased.into()), Some(no_v4.mac));
 }
 
 /// A host left out of `[hosts]` is a discovered device again: no reservation, a name DHCP

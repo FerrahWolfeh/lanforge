@@ -341,6 +341,9 @@ impl Dhcpv6Server {
             MessageType::InformationRequest => {
                 self.handle_information_request(msg, &client_duid, peer, buf)
             }
+            MessageType::Confirm => {
+                self.handle_confirm(msg, &client_duid, identity.as_ref(), peer, buf)
+            }
             other => {
                 debug!("Ignoring message type: {other:?}");
                 HandleResult::Ignore
@@ -875,6 +878,57 @@ impl Dhcpv6Server {
             Status::Success,
             "Released",
             released_ias,
+            buf,
+        )
+    }
+
+    /// RFC 8415 18.3.3: a client back on a link asks whether its addresses still fit it.
+    /// `Success` when every address is on-link, `NotOnLink` otherwise (the client starts over and
+    /// leaves a withdrawn prefix at once instead of at T1); no Reply without an address.
+    fn handle_confirm<'a>(
+        &self,
+        msg: &Message,
+        client_duid: &Duid,
+        identity: Option<&DeviceIdentity>,
+        peer: Ipv6Addr,
+        buf: &'a mut Vec<u8>,
+    ) -> HandleResult<'a> {
+        // RFC 8415 16.5: a Confirm naming a server is discarded.
+        if msg.opts().get(OptionCode::ServerId).is_some() {
+            return HandleResult::Ignore;
+        }
+        let mut addrs = msg
+            .opts()
+            .iter()
+            .filter_map(|opt| match opt {
+                DhcpOption::IANA(iana) => Some(iana),
+                _ => None,
+            })
+            .flat_map(|iana| iana.opts.iter())
+            .filter_map(|opt| match opt {
+                DhcpOption::IAAddr(a) => Some(a.addr),
+                _ => None,
+            })
+            .peekable();
+        if addrs.peek().is_none() {
+            return HandleResult::Ignore;
+        }
+        let (status, text) = if addrs.all(|a| self.pool.is_on_link(&a)) {
+            (Status::Success, "All addresses still on-link")
+        } else {
+            (Status::NotOnLink, "Some addresses are not on-link")
+        };
+        self.send_status_with_releases(
+            &StatusContext {
+                msg,
+                client_duid,
+                peer,
+                mac: identity.map(|i| i.mac),
+            },
+            MessageType::Reply,
+            status,
+            text,
+            AssignedIAs::default(),
             buf,
         )
     }

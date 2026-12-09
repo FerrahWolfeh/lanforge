@@ -84,7 +84,6 @@ use lanforge_types::config::ConfigDomain;
 use lanforge_types::system::{DormantReason, ServiceId};
 use pnet::datalink;
 use std::fs;
-use std::mem;
 use tokio::time::interval;
 
 /// `DHCPv6` service wrapper — manages `IA_NA` and `IA_PD` address assignment.
@@ -398,14 +397,11 @@ impl Dhcpv6Service {
                     if let Some(delta) = delta_opt {
                         match delta.impact {
                             ChangeImpact::None => {}
+                            // A new run builds the pool from the new ranges (the socket is
+                            // kept): patching the config copy left the old ranges in force.
                             ChangeImpact::Hot | ChangeImpact::Rebind | ChangeImpact::Reconnect => {
-                                info!("pools updated in place");
-                                if delta.new.is_empty() {
-                                    return Ok(RunResult::ConfigChanged);
-                                }
-                                current_cfg.pools.clone_from(&(*delta.new));
-                                server.cfg.pools.clone_from(&current_cfg.pools);
-                                self.publish_pool_stats(&server);
+                                info!("pools changed; rebuilding the pool");
+                                return Ok(RunResult::ConfigChanged);
                             }
                         }
                     }
@@ -414,17 +410,10 @@ impl Dhcpv6Service {
                     if let Some(delta) = delta_opt {
                         match delta.impact {
                             ChangeImpact::None => {}
+                            // The ULA prefix lives in the pool: a new run builds both.
                             ChangeImpact::Hot | ChangeImpact::Rebind | ChangeImpact::Reconnect => {
-                                info!("options updated in place");
-                                if !delta.new.enabled {
-                                    return Ok(RunResult::ConfigChanged);
-                                }
-                                let pools = mem::take(&mut current_cfg.pools);
-                                current_cfg = self.config.with_options(&delta.new);
-                                current_cfg.pools = pools;
-                                server.cfg = current_cfg.clone();
-                                server.recompile_options();
-                                self.publish_pool_stats(&server);
+                                info!("options changed; rebuilding the server");
+                                return Ok(RunResult::ConfigChanged);
                             }
                         }
                     }

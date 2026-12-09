@@ -33,6 +33,10 @@ pub enum DnsError {
     #[error("Timeout waiting for upstream response")]
     UpstreamTimeout,
 
+    /// The upstream answered SERVFAIL or REFUSED: try another one.
+    #[error("Upstream answered rcode {0}")]
+    UpstreamRcode(u8),
+
     /// The response channel (oneshot) was closed prematurely.
     #[error("Response channel closed prematurely")]
     ChannelClosed,

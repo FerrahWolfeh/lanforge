@@ -293,6 +293,24 @@ async fn test_ra_prefix_renumbering_and_deprecation() {
         "LAN prefix must stay preferred"
     );
 
+    // 2b. The OS deprecates the LAN address (preferred 0, still valid: the delegation is being
+    // withdrawn). The RA says so; it used to read 0 as "unknown" and advertise 3600 s.
+    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
+        ifindex: LAN,
+        state: Box::new(InterfaceState {
+            v4: None,
+            link_local: Some("fe80::1".parse().unwrap()),
+            gua: Some("2001:db8:1000::1".parse().unwrap()),
+            ula: None,
+            gua_preferred: 0,
+            gua_valid: 600,
+            mac: Some(MacAddr([0x02, 0, 0, 0, 0, 0x01])),
+        }),
+    });
+    let _ = bus.publish(LanforgeEvent::Network(NetworkEvent::RaTriggerRequested));
+    let ra = next_ra(&handle).await;
+    assert_eq!(lifetimes(&ra, lan_p1), Some((600, 0)));
+
     // 3. The LAN is renumbered: the old prefix is deprecated with what remains of its
     // lifetime (600 s), not stretched to 2 h.
     set_lan(&ctx, LAN, Some("2001:db8:2000::1".parse().unwrap()), 86_400);
@@ -649,6 +667,17 @@ async fn test_ra_waits_for_link_local_instead_of_failing() {
     );
 
     // The kernel adds the link-local address: the RA goes out right away.
+    let _ = ctx.apply(lan(Some("fe80::1".parse().unwrap())));
+    let ra = next_ra(&handle).await;
+    assert!(!ra_prefixes(&ra).is_empty());
+    assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Online);
+
+    // The address goes away while serving (LAN cable or switch replug): the run waits for it
+    // again, dormant. It used to stay Online and, at the next periodic RA, retry the failing
+    // send in a zero-delay loop (a busy core and a warning per iteration).
+    let _ = ctx.apply(lan(None));
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Inactive);
     let _ = ctx.apply(lan(Some("fe80::1".parse().unwrap())));
     let ra = next_ra(&handle).await;
     assert!(!ra_prefixes(&ra).is_empty());

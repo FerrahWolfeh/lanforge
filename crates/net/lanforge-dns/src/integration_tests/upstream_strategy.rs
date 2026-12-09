@@ -14,15 +14,16 @@ use crate::resolver::recursive::{DnsCache, UpstreamManager, UpstreamMode, Upstre
 use lanforge_dns_wire::{WireDecoder, WireEncoder};
 use lanforge_types::network::dns::upstream::UpstreamTarget;
 use lanforge_types::network::dns::{
-    DnsClass, DnsMessage, DnsQuestion, DnsRecordType, QueryResult, UpstreamStatus,
+    DnsClass, DnsMessage, DnsQuestion, DnsRecordType, DnsResponseCode, QueryResult, UpstreamStatus,
 };
 use tokio::net::UdpSocket;
 use tokio::time::sleep;
 
-/// A local UDP upstream answering every query after `delay` (`None` = never answers), and the
-/// number of queries it received.
+/// A local UDP upstream answering every query with `rcode` after `delay` (`None` = never
+/// answers), and the number of queries it received.
 async fn upstream_with(
     delay: Option<Duration>,
+    rcode: DnsResponseCode,
     cache: Arc<DnsCache>,
 ) -> (Arc<UpstreamManager>, Arc<AtomicUsize>) {
     let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -42,6 +43,7 @@ async fn upstream_with(
             resp.header.qr = true;
             resp.header.rd = msg.header.rd;
             resp.header.ra = true;
+            resp.header.rcode = rcode;
             resp.header.qdcount = 1;
             resp.questions = msg.questions;
             let bytes = WireEncoder::new().encode_message(&resp).to_vec();
@@ -60,9 +62,13 @@ async fn upstream_with(
 }
 
 async fn upstream(delay: Option<Duration>) -> Arc<UpstreamManager> {
-    upstream_with(delay, Arc::new(DnsCache::new(100, 30, None)))
-        .await
-        .0
+    upstream_with(
+        delay,
+        DnsResponseCode::NoError,
+        Arc::new(DnsCache::new(100, 30, None)),
+    )
+    .await
+    .0
 }
 
 fn query(i: usize) -> Vec<u8> {
@@ -172,6 +178,35 @@ async fn every_query_has_one_winner_and_queries_count_what_was_sent() {
     assert_eq!(wins(&c), 20, "{c:?}");
 }
 
+/// An upstream that answers SERVFAIL or REFUSED is broken or refuses us, not authoritative for
+/// the name: the query goes to the next one (RFC 1034 5.3.3). The first such answer used to
+/// count as the result, so one failing resolver failed every query.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servfail_or_refused_answer_moves_on_to_the_next_upstream() {
+    for mode in [UpstreamMode::Sequential, UpstreamMode::Parallel] {
+        for rcode in [DnsResponseCode::ServFail, DnsResponseCode::Refused] {
+            let cache = Arc::new(DnsCache::new(100, 30, None));
+            let (failing, _) =
+                upstream_with(Some(Duration::from_millis(5)), rcode, Arc::clone(&cache)).await;
+            let (good, good_hits) = upstream_with(
+                Some(Duration::from_millis(50)),
+                DnsResponseCode::NoError,
+                cache,
+            )
+            .await;
+            let strategy = UpstreamStrategy::new(mode, vec![failing, good]);
+            let resolved = bounded(strategy.resolve(&query(0))).await.unwrap();
+            let msg = WireDecoder::new(&resolved.data).decode_message().unwrap();
+            assert_eq!(
+                msg.header.rcode,
+                DnsResponseCode::NoError,
+                "{mode:?} {rcode:?}"
+            );
+            assert_eq!(good_hits.load(Ordering::SeqCst), 1, "{mode:?} {rcode:?}");
+        }
+    }
+}
+
 /// A backup the sequential order never needed has no evidence: "untested", not "healthy"
 /// (the owner's `::1001` showed 0 queries and "healthy").
 #[tokio::test(flavor = "multi_thread")]
@@ -197,8 +232,12 @@ async fn an_upstream_never_asked_is_untested_not_healthy() {
 async fn concurrent_identical_queries_share_one_upstream_query() {
     let dns_ctx = mock_dns_context(init_test_context(), mock_config()).await;
     // Slow enough for the followers to join the in-flight query.
-    let (mgr, hits) =
-        upstream_with(Some(Duration::from_millis(150)), Arc::clone(&dns_ctx.cache)).await;
+    let (mgr, hits) = upstream_with(
+        Some(Duration::from_millis(150)),
+        DnsResponseCode::NoError,
+        Arc::clone(&dns_ctx.cache),
+    )
+    .await;
     dns_ctx.recursive.replace_upstreams(vec![mgr]);
 
     let make_query = |id: u16| {

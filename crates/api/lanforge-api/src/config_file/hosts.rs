@@ -16,7 +16,8 @@ pub use lanforge_types::device::StaticHost;
 impl ConfigFile {
     /// The static hosts `[hosts]` describes, plus one message per value it gets wrong. A host
     /// without a readable MAC (or with one an earlier host took) is left out: nothing is
-    /// reserved for a guess. A wrong IPv6 is left out of its host, the rest of it applies.
+    /// reserved for a guess. A wrong IPv6, or an address an earlier host reserved, is left out
+    /// of its host, the rest of it applies.
     #[must_use]
     pub fn static_hosts(&self) -> (Vec<StaticHost>, Vec<String>) {
         let mut issues = Vec::new();
@@ -50,10 +51,31 @@ impl ConfigFile {
                 (None, Some(full)) => Some(Ipv6AddrOrSuffix::Full(full)),
                 (None, None) => None,
             };
+            // One address, one owner: a later host reserving it again goes without it.
+            let mut v4 = entry.v4;
+            if let Some(ip) = v4
+                && let Some(first) = hosts.iter().find(|h| h.v4 == Some(ip))
+            {
+                issues.push(format!(
+                    "{at} v4 = \"{ip}\" is already reserved for host \"{}\"; left out",
+                    first.hostname
+                ));
+                v4 = None;
+            }
+            let mut v6 = v6;
+            if let Some(addr) = v6
+                && let Some(first) = hosts.iter().find(|h| h.v6 == Some(addr))
+            {
+                issues.push(format!(
+                    "{at} IPv6 \"{addr}\" is already reserved for host \"{}\"; left out",
+                    first.hostname
+                ));
+                v6 = None;
+            }
             hosts.push(StaticHost {
                 mac,
                 hostname: entry.hostname.clone().unwrap_or_else(|| name.clone()),
-                v4: entry.v4,
+                v4,
                 v6,
                 boot_file: entry.boot_file.clone(),
             });
@@ -200,11 +222,31 @@ v6_suffix = "::zz"
 [hosts.twin]
 mac = "AA:BB:CC:DD:EE:01"
 v4 = "192.168.0.13"
+
+[hosts.same-v4]
+mac = "aa:bb:cc:dd:ee:02"
+v4 = "192.168.0.12"
+v6_suffix = "::7"
+
+[hosts.same-v6]
+mac = "aa:bb:cc:dd:ee:03"
+v4 = "192.168.0.14"
+v6_suffix = "::7"
 "#;
         let (hosts, issues) = ConfigFile::parse(text).unwrap().static_hosts();
-        assert_eq!(hosts.len(), 1, "no reservation from a guess: {hosts:?}");
-        assert_eq!(hosts[0].hostname, "ok");
+        let names: Vec<_> = hosts.iter().map(|h| h.hostname.as_str()).collect();
+        assert_eq!(
+            names,
+            ["ok", "same-v4", "same-v6"],
+            "no reservation from a guess"
+        );
         assert_eq!(hosts[0].v6, None, "the bad IPv6 alone is left out");
-        assert_eq!(issues.len(), 4, "{issues:#?}");
+        // An address another host reserved first is left out of the later host: one address
+        // has one owner (the reservation went to whichever MAC sorted first).
+        assert_eq!(hosts[1].v4, None);
+        assert!(hosts[1].v6.is_some());
+        assert_eq!(hosts[2].v4, Some("192.168.0.14".parse().unwrap()));
+        assert_eq!(hosts[2].v6, None);
+        assert_eq!(issues.len(), 6, "{issues:#?}");
     }
 }

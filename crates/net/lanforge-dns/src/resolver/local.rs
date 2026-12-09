@@ -762,6 +762,17 @@ mod tests {
         .collect();
         want.sort();
         assert_eq!(got, want);
+
+        // No current GUA prefix (PD withdrawn, or not yet known after a restart): an observed
+        // global address belongs to a prefix that may be gone, so only the ULA is answered.
+        let mut no_gua = mock_config();
+        no_gua.ula_prefix = Some("fd00:1234::".parse().unwrap());
+        let resolver = LocalResolver::new(Arc::new(no_gua), ctx);
+        let results = resolver.resolve_ip("hybrid", DnsRecordType::AAAA).unwrap();
+        assert_eq!(
+            results.as_slice(),
+            [IpAddr::V6("fd00:1234::dead:beef".parse().unwrap())]
+        );
     }
 
     /// The site's domains change in place: the PTR domain follows the first one, and
