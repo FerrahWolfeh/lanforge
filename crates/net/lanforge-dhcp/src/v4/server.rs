@@ -403,6 +403,13 @@ impl DhcpServer {
                 return HandleResult::Ignore;
             }
 
+            // RFC 2131 §4.3.3: report the conflict. A reservation is offered to its host
+            // whatever the pool holds, so quarantining it would change nothing.
+            if dev_ref.is_some_and(|d| matches!(d.v4, IPv4State::Static(_))) {
+                warn!(client = %identity, ip = %declined_ip, "DHCPv4 client reported an address conflict on its static reservation; keeping the reservation");
+                return HandleResult::Ignore;
+            }
+
             warn!(client = %identity, ip = %declined_ip, "DHCPv4 client reported an address conflict; quarantining address");
             self.pool.decline(declined_ip);
             HandleResult::Release { ip: declined_ip }

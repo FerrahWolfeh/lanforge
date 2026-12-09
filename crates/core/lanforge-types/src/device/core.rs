@@ -1167,7 +1167,9 @@ impl Device {
     pub fn release_lease(&mut self, target: LeaseTarget) -> Option<NetworkChange> {
         let changed = match target {
             LeaseTarget::V4 => {
-                if matches!(self.v4, IPv4State::None) {
+                // A static reservation is configuration, not a lease: a client's RELEASE or
+                // DECLINE, or an admin lease release, never removes it (`demote_to_dynamic` does).
+                if matches!(self.v4, IPv4State::None | IPv4State::Static(_)) {
                     false
                 } else {
                     self.v4 = IPv4State::None;

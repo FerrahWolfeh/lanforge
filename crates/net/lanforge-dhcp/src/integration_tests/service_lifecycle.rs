@@ -445,6 +445,29 @@ async fn test_dhcpv4_dynamic_lease_becomes_a_static_reservation() -> Result<(), 
     );
     assert_eq!(ctx.get_mac_by_ip(IpAddr::V4(static_ip)), Some(mac));
 
+    // RFC 5227 address conflict detection can make the client DECLINE its own reservation (a
+    // stray ARP probe during its probe window) or it RELEASEs it on shutdown. Neither is the
+    // administrator removing the reservation: the next DISCOVER is still offered the static
+    // address. The reservation used to drop to `None`, so the host got a pool address until
+    // it was configured again.
+    for msg in [
+        Dhcpv4PacketBuilder::decline(mac, static_ip, cfg.server_id).build(),
+        Dhcpv4PacketBuilder::release(mac, static_ip, cfg.server_id).build(),
+    ] {
+        h.send(msg).await;
+        settle().await;
+        let dev = ctx.get_device(&mac).ok_or("device exists")?;
+        assert!(
+            matches!(dev.v4, IPv4State::Static(ip) if ip == static_ip),
+            "a DECLINE or RELEASE must not drop the static reservation, got {:?}",
+            dev.v4
+        );
+        let offer = h
+            .exchange(Dhcpv4PacketBuilder::discover(mac).build())
+            .await?;
+        assert_eq!(offer.yiaddr(), static_ip);
+    }
+
     h.stop().await
 }
 
