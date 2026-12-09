@@ -13,7 +13,7 @@ use dhcproto::v4::{
 };
 use dhcproto::v6::{
     DhcpOption as Dhcpv6Option, Message as MessageV6, MessageType as MessageTypeV6,
-    OptionCode as OptionCodeV6,
+    OptionCode as OptionCodeV6, Status,
 };
 use lanforge_core::bus::{DeviceEvent, LanforgeEvent, PppoeEvent};
 use lanforge_core::context::LanforgeContext;
@@ -840,7 +840,31 @@ async fn test_dhcpv6_synthetic_full_lifecycle() -> Result<(), Box<dyn Error>> {
         "Offered IPv6 must match pinned static suffix"
     );
 
-    // --- Step 5: Clean Shutdown ---
+    // --- Step 5: CONFIRM (RFC 8415 18.3.3) ---
+    // A client back on a link (wake-up, replug) asks whether its addresses still fit: Success
+    // for an on-link address, NotOnLink for one from a prefix this link no longer has (the
+    // client then starts over). It used to get no Reply at all.
+    let status_of = |m: &MessageV6| match m.opts().get(OptionCodeV6::StatusCode) {
+        Some(Dhcpv6Option::StatusCode(s)) => Some(s.status),
+        _ => None,
+    };
+    for (addr, want) in [
+        (offered_v6, Status::Success),
+        ("2001:db8:dead::1".parse()?, Status::NotOnLink),
+    ] {
+        let reply = h
+            .exchange(
+                Dhcpv6PacketBuilder::confirm(client_duid.clone())
+                    .with_ia_na(1, Some(addr))
+                    .build(),
+            )
+            .await
+            .ok_or("no Reply to Confirm")?;
+        assert_eq!(reply.msg_type(), MessageTypeV6::Reply);
+        assert_eq!(status_of(&reply), Some(want), "{addr}");
+    }
+
+    // --- Step 6: Clean Shutdown ---
     h.stop().await
 }
 
