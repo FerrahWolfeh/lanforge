@@ -927,6 +927,24 @@ async fn host_changes_are_written_to_the_config_file() {
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("[hosts"), "{text}");
     assert!(client_ctx.ctx.get_device(&mac).is_some());
+
+    // A class or DUID is device state: set on a discovered device, it stays discovered and
+    // nothing is written (it used to become a static host in `[hosts]`).
+    for (field, value) in [
+        ("class", "printer"),
+        ("duid", "00:03:00:01:04:d9:f5:0a:25:94"),
+    ] {
+        let res = client_ctx
+            .handle_host_set(mac, field.into(), value.into())
+            .await;
+        assert!(matches!(res, Response::Success(_)), "{field}: {res:?}");
+    }
+    let dev = client_ctx.ctx.get_device(&mac).unwrap();
+    assert_eq!(dev.class.to_string(), "printer");
+    assert!(dev.duid.is_some());
+    assert_eq!(dev.origin, Origin::Dynamic);
+    assert!(client_ctx.ctx.static_hosts().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 /// An update without a boot file (the `WebUI` does not send one) keeps the host's.
