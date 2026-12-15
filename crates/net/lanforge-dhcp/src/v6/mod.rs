@@ -756,14 +756,9 @@ fn apply_learned_state(
         }
     }
 
-    // 3. Process Released/Declined IA_NAs and IA_PDs
+    // 3. Process Released/Declined IA_NAs and IA_PDs.
     if let Some(mac) = opt_mac {
-        for &iaid in &released_ias.na {
-            updates.push(DeviceUpdate::LeaseReleased {
-                mac,
-                target: LeaseTarget::V6 { iaid },
-            });
-        }
+        released_na_updates(ctx, mac, learned_duid, released_ias, &mut updates);
         for &iaid in &released_ias.pd {
             updates.push(DeviceUpdate::LeaseReleased {
                 mac,
@@ -774,6 +769,53 @@ fn apply_learned_state(
 
     if !updates.is_empty() {
         let _ = ctx.apply_batch(updates);
+    }
+}
+
+/// The addresses a client gave back (Release/Decline) leave their IA's binding; the IA goes
+/// only when none is left (a declined GUA must not take the IA's healthy ULA with it, or the
+/// client's next Renew gets `NoBinding`).
+fn released_na_updates(
+    ctx: &LanforgeContext,
+    mac: MacAddr,
+    learned_duid: Option<&Duid>,
+    released_ias: &server::AssignedIAs,
+    updates: &mut SmallVec<[DeviceUpdate; 4]>,
+) {
+    for &iaid in &released_ias.na {
+        let (kept, known_duid) = ctx.with_state(|state| {
+            state.devices.get(&mac).map_or((Vec::new(), None), |dev| {
+                let kept: Vec<(Ipv6Addr, u32)> = dev
+                    .v6
+                    .iter()
+                    .filter_map(|s| match s {
+                        IPv6State::Dynamic(l)
+                            if l.iaid == iaid && !released_ias.released_addrs.contains(&l.ip) =>
+                        {
+                            Some((l.ip, l.expires))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (kept, dev.duid.clone())
+            })
+        });
+        let expires = kept.iter().map(|&(_, e)| e).max();
+        match (expires, learned_duid.cloned().or(known_duid)) {
+            (Some(expires), Some(duid)) => {
+                updates.push(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+                    mac: Some(mac),
+                    expires: SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(expires)),
+                    duid,
+                    iaid,
+                    ips: kept.into_iter().map(|(ip, _)| ip).collect(),
+                })));
+            }
+            _ => updates.push(DeviceUpdate::LeaseReleased {
+                mac,
+                target: LeaseTarget::V6 { iaid },
+            }),
+        }
     }
 }
 
@@ -817,7 +859,7 @@ mod tests {
         let renumbered: Ipv6Addr = "2001:db8:b300::1449".parse().unwrap();
         let ias = server::AssignedIAs {
             na: vec![1],
-            pd: Vec::new(),
+            ..Default::default()
         };
         let none = server::AssignedIAs::default();
 

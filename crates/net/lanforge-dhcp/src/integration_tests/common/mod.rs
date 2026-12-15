@@ -293,6 +293,8 @@ pub struct Dhcpv6PacketBuilder {
     client_duid: Duid,
     server_duid: Option<Duid>,
     ia_na: Option<(u32, Option<Ipv6Addr>)>,
+    /// More addresses in the same `IA_NA` (after the one of `ia_na`).
+    more_addrs: Vec<Ipv6Addr>,
     rapid_commit: bool,
 }
 
@@ -304,6 +306,7 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: None,
             ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -315,6 +318,7 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: Some(server_duid),
             ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -326,6 +330,7 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: Some(server_duid),
             ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -338,6 +343,7 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: None,
             ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -349,6 +355,20 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: Some(server_duid),
             ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
+            rapid_commit: false,
+        }
+    }
+
+    /// Declines one address (DAD failed); name it with `with_ia_na`.
+    #[must_use]
+    pub const fn decline(client_duid: Duid, server_duid: Duid) -> Self {
+        Self {
+            msg_type: MessageTypeV6::Decline,
+            client_duid,
+            server_duid: Some(server_duid),
+            ia_na: Some((1, None)),
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -362,6 +382,7 @@ impl Dhcpv6PacketBuilder {
             client_duid,
             server_duid: None,
             ia_na: None,
+            more_addrs: Vec::new(),
             rapid_commit: false,
         }
     }
@@ -369,6 +390,13 @@ impl Dhcpv6PacketBuilder {
     #[must_use]
     pub const fn with_ia_na(mut self, iaid: u32, ip: Option<Ipv6Addr>) -> Self {
         self.ia_na = Some((iaid, ip));
+        self
+    }
+
+    /// Adds `ip` to the `IA_NA` (a client releasing every address of its IA).
+    #[must_use]
+    pub fn with_more_addr(mut self, ip: Ipv6Addr) -> Self {
+        self.more_addrs.push(ip);
         self
     }
 
@@ -391,7 +419,7 @@ impl Dhcpv6PacketBuilder {
 
         if let Some((iaid, maybe_ip)) = self.ia_na {
             let mut opts = Dhcpv6Options::new();
-            if let Some(ip) = maybe_ip {
+            for &ip in maybe_ip.iter().chain(&self.more_addrs) {
                 opts.insert(Dhcpv6Option::IAAddr(IAAddrV6 {
                     addr: ip,
                     preferred_life: 0,

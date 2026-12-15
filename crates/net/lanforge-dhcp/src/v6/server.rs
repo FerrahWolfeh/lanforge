@@ -80,9 +80,42 @@ pub struct AssignedIAs {
     pub na: Vec<u32>,
     /// `IA_PD` (Identity Association — Prefix Delegation) identifiers.
     pub pd: Vec<u32>,
+    /// For released/declined `IA_NA`s: the addresses given back. The IA's other addresses
+    /// stay bound.
+    pub released_addrs: Vec<Ipv6Addr>,
+}
+
+impl AssignedIAs {
+    /// Records `addr` of `IA_NA` `iaid` as given back by the client.
+    fn release_addr(&mut self, iaid: u32, addr: Ipv6Addr) {
+        if !self.na.contains(&iaid) {
+            self.na.push(iaid);
+        }
+        self.released_addrs.push(addr);
+    }
+}
+
+/// `(IAID, address)` of every `IA Address` inside every `IA_NA` of `msg`.
+fn ia_na_addrs(msg: &Message) -> impl Iterator<Item = (u32, Ipv6Addr)> + '_ {
+    msg.opts()
+        .iter()
+        .filter_map(|opt| match opt {
+            DhcpOption::IANA(iana) => Some(iana),
+            _ => None,
+        })
+        .flat_map(|iana| {
+            iana.opts.iter().filter_map(move |opt| match opt {
+                DhcpOption::IAAddr(a) => Some((iana.id, a.addr)),
+                _ => None,
+            })
+        })
 }
 
 /// Outcome of processing a `DHCPv6` message.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Reply is the normal outcome; boxing it would allocate on every answer"
+)]
 pub enum HandleResult<'a> {
     /// A reply packet is ready (encoded bytes, destination IP, learned DUID, MAC, assigned IAIDs, released IAIDs, message type).
     Reply(
@@ -812,33 +845,32 @@ impl Dhcpv6Server {
         let mac = identity.map(|i| i.mac);
         let mut released_ias = AssignedIAs::default();
 
-        if let Some(DhcpOption::IANA(iana)) = msg.opts().get(OptionCode::IANA)
-            && let Some(DhcpOption::IAAddr(ia_addr)) = iana.opts.get(OptionCode::IAAddr)
-        {
+        // Every address of every IA_NA (RFC 8415 18.2.7), not just the first one.
+        for (iaid, addr) in ia_na_addrs(msg) {
             // Validate client lease ownership
-            if self.pool.has_binding(&self.ctx, client_duid, iana.id) {
-                let bindings = self.pool.lookup(&self.ctx, client_duid, iana.id);
-                if bindings.contains(&ia_addr.addr) {
+            if self.pool.has_binding(&self.ctx, client_duid, iaid) {
+                let bindings = self.pool.lookup(&self.ctx, client_duid, iaid);
+                if bindings.contains(&addr) {
                     if let Some(id) = identity {
-                        info!("{id} released its address {}", ia_addr.addr);
+                        info!("{id} released its address {addr}");
                     } else {
-                        info!("Anonymous device released its address {}", ia_addr.addr);
+                        info!("Anonymous device released its address {addr}");
                     }
-                    self.pool.release(&ia_addr.addr);
-                    released_ias.na.push(iana.id);
+                    self.pool.release(&addr);
+                    released_ias.release_addr(iaid, addr);
                 } else {
                     tracing::warn!(
                         "RELEASE from {} for {} ignored: client does not own this lease.",
                         client_duid,
-                        ia_addr.addr
+                        addr
                     );
                 }
             } else {
                 tracing::warn!(
                     "RELEASE from {} for {} ignored: no binding found for IAID {}.",
                     client_duid,
-                    ia_addr.addr,
-                    iana.id
+                    addr,
+                    iaid
                 );
             }
         }
@@ -948,41 +980,32 @@ impl Dhcpv6Server {
         let mac = identity.map(|i| i.mac);
         let mut released_ias = AssignedIAs::default();
 
-        if let Some(DhcpOption::IANA(iana)) = msg.opts().get(OptionCode::IANA) {
-            for opt in iana.opts.iter() {
-                if let DhcpOption::IAAddr(ia_addr) = opt {
-                    // Validate client lease ownership
-                    if self.pool.has_binding(&self.ctx, client_duid, iana.id) {
-                        let bindings = self.pool.lookup(&self.ctx, client_duid, iana.id);
-                        if bindings.contains(&ia_addr.addr) {
-                            if let Some(id) = identity {
-                                info!("{id} declined address {} (DAD Failure)", ia_addr.addr);
-                            } else {
-                                info!(
-                                    "Anonymous device declined address {} (DAD Failure)",
-                                    ia_addr.addr
-                                );
-                            }
-                            self.pool.decline(ia_addr.addr);
-                            if !released_ias.na.contains(&iana.id) {
-                                released_ias.na.push(iana.id);
-                            }
-                        } else {
-                            tracing::warn!(
-                                "DECLINE from {} for {} ignored: client does not own this lease.",
-                                client_duid,
-                                ia_addr.addr
-                            );
-                        }
+        for (iaid, addr) in ia_na_addrs(msg) {
+            // Validate client lease ownership
+            if self.pool.has_binding(&self.ctx, client_duid, iaid) {
+                let bindings = self.pool.lookup(&self.ctx, client_duid, iaid);
+                if bindings.contains(&addr) {
+                    if let Some(id) = identity {
+                        info!("{id} declined address {addr} (DAD Failure)");
                     } else {
-                        tracing::warn!(
-                            "DECLINE from {} for {} ignored: no binding found for IAID {}.",
-                            client_duid,
-                            ia_addr.addr,
-                            iana.id
-                        );
+                        info!("Anonymous device declined address {addr} (DAD Failure)");
                     }
+                    self.pool.decline(addr);
+                    released_ias.release_addr(iaid, addr);
+                } else {
+                    tracing::warn!(
+                        "DECLINE from {} for {} ignored: client does not own this lease.",
+                        client_duid,
+                        addr
+                    );
                 }
+            } else {
+                tracing::warn!(
+                    "DECLINE from {} for {} ignored: no binding found for IAID {}.",
+                    client_duid,
+                    addr,
+                    iaid
+                );
             }
         }
 
