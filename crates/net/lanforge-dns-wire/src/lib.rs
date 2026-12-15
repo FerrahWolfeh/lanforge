@@ -724,9 +724,7 @@ impl WireResponseWriter {
         resp: &mut Vec<u8>,
     ) {
         resp.clear();
-        let is_v6 = matches!(ips.first(), Some(IpAddr::V6(_)));
-        let rd_len = if is_v6 { 16 } else { 4 };
-        let capacity = 12 + question.data.len() + (ips.len() * (12 + rd_len)) + 11;
+        let capacity = 12 + question.data.len() + (ips.len() * (12 + 16)) + 11;
         if resp.capacity() < capacity {
             resp.reserve(capacity);
         }
@@ -752,9 +750,7 @@ impl WireResponseWriter {
         // 2. Question
         resp.extend_from_slice(&question.data[12..]);
 
-        // 3. Answers
-        let qtype = if is_v6 { 28u16 } else { 1u16 }; // AAAA=28, A=1
-        let qtype_bytes = qtype.to_be_bytes();
+        // 3. Answers: each record of its own family (an ANY answer carries both).
         let ttl_bytes = ttl.to_be_bytes();
         for ip in ips {
             match ip {
@@ -763,8 +759,8 @@ impl WireResponseWriter {
                     let record: [u8; 16] = [
                         0xC0,
                         0x0C,
-                        qtype_bytes[0],
-                        qtype_bytes[1],
+                        0x00,
+                        1, // A
                         0x00,
                         0x01,
                         ttl_bytes[0],
@@ -784,7 +780,7 @@ impl WireResponseWriter {
                     let octets = addr.octets();
                     let mut record = [0u8; 28];
                     record[0..2].copy_from_slice(&[0xC0, 0x0C]);
-                    record[2..4].copy_from_slice(&qtype_bytes);
+                    record[2..4].copy_from_slice(&28u16.to_be_bytes()); // AAAA
                     record[4..6].copy_from_slice(&[0x00, 0x01]);
                     record[6..10].copy_from_slice(&ttl_bytes);
                     record[10..12].copy_from_slice(&[0x00, 0x10]);
@@ -1638,6 +1634,15 @@ mod tests {
             msg6.answers[0].rdata,
             DnsRData::AAAA(a) if a == "fd00::1".parse::<Ipv6Addr>().unwrap()
         ));
+
+        // An ANY answer carries both families, each record with its own type.
+        let both = [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), v6[0]];
+        WireResponseWriter::write_ip_response(
+            query_data, &question, &both, 60, None, false, &mut resp6,
+        );
+        let msg = WireDecoder::new(&resp6).decode_message().expect("mixed");
+        let types: Vec<_> = msg.answers.iter().map(|r| r.rtype).collect();
+        assert_eq!(types, [DnsRecordType::A, DnsRecordType::AAAA]);
     }
 
     #[test]
