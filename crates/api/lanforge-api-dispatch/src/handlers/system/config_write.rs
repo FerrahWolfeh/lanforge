@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use lanforge_api::api::Response;
 use lanforge_api::config_file::{
     AdblockFile, AdblockGroup, AdblockSettings, ConfigFile, DhcpSettings, DnsFile, DnsSettings,
-    FirewallFile, NamedUpstream, RaFile, SecretsFile, SecretsState, SectionSet, persist_sections,
-    without_secrets, write_toml_atomically,
+    FirewallFile, NamedUpstream, RaFile, SecretsFile, SecretsState, Section, SectionSet,
+    persist_sections, without_secrets, write_toml_atomically,
 };
 use lanforge_core::context::ConfigPatch;
 use lanforge_crypto::stable_id_or_hash;
@@ -243,6 +243,46 @@ impl ClientContext {
         Ok(persisted)
     }
 
+    /// Why `[hosts]` must not be rewritten from the live hosts now, if so: the section on disk
+    /// holds what the daemon left out (an entry it refused, the router, a section it could not
+    /// read) or hand edits not reloaded yet. Rewriting it would silently drop them.
+    fn hosts_file_unwritable(&self) -> Option<String> {
+        if !self.ctx.is_config_writable() {
+            return None;
+        }
+        let path = self.ctx.config_path()?;
+        let text = fs::read_to_string(&path).ok()?;
+        let fix = "fix the [hosts] section of the config file first";
+        let (file, set_aside) = match ConfigFile::parse_lenient(&text) {
+            Ok(parsed) => parsed,
+            Err(e) => return Some(format!("the config file cannot be read ({e}); {fix}")),
+        };
+        if let Some((_, e)) = set_aside.iter().find(|(sec, _)| *sec == Section::Hosts) {
+            return Some(format!("[hosts] cannot be read ({e}); {fix}"));
+        }
+        let (mut on_disk, issues) = file.static_hosts();
+        if !issues.is_empty() {
+            return Some(format!(
+                "[hosts] has problems ({}); {fix}",
+                issues.join("; ")
+            ));
+        }
+        if let Some(router) = on_disk.iter().find(|h| {
+            self.ctx
+                .get_device(&h.mac)
+                .is_some_and(|d| d.origin == Origin::System)
+        }) {
+            return Some(format!("[hosts] lists this router ({}); {fix}", router.mac));
+        }
+        let mut live = self.ctx.static_hosts();
+        on_disk.sort_by_key(|h| h.mac);
+        live.sort_by_key(|h| h.mac);
+        (on_disk != live).then(|| {
+            "[hosts] was edited in the config file and not reloaded; run `lanforge reload` first"
+                .to_string()
+        })
+    }
+
     /// Changes the static hosts: `change` edits the live ones (`ctx.static_hosts`), the result is
     /// written to `[hosts]` (see [`Self::persist_config_sections`]) and the device table is made
     /// to follow it (`apply_static_hosts`: a host left out becomes a discovered device again).
@@ -253,6 +293,9 @@ impl ClientContext {
         change: impl FnOnce(&mut Vec<StaticHost>),
     ) -> Result<Persisted, ChangeError> {
         let _serial = self.ctx.config_change_lock();
+        if let Some(why) = self.hosts_file_unwritable() {
+            return Err(ChangeError::Rejected(why));
+        }
         let mut wanted = self.ctx.static_hosts();
         change(&mut wanted);
         if let Some(router) = wanted.iter().find(|h| {

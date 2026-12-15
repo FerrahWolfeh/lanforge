@@ -579,7 +579,6 @@ impl State {
                 v4_static: v4_static.into(),
                 v6_suffix: v6_suffix.into(),
                 boot_file: boot_file.into(),
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
                 origin,
             },

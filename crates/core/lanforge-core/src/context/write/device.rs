@@ -65,7 +65,6 @@ impl LanforgeContext {
                     v4_static: host.v4.into(),
                     v6_suffix: host.v6.into(),
                     boot_file: host.boot_file.clone().into(),
-                    dns_fallback: FieldUpdate::NoChange,
                     class: FieldUpdate::NoChange,
                     origin: Origin::Static,
                 }),
@@ -229,7 +228,6 @@ impl LanforgeContext {
                 v6_suffix: FieldUpdate::from(v6_suffix),
                 origin,
                 boot_file: FieldUpdate::from(boot_file),
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });

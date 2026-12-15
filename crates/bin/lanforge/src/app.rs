@@ -138,7 +138,6 @@ impl Daemon {
         let cfg = Arc::clone(&self.bootstrap.cfg);
         #[cfg(feature = "discovery")]
         let target_ifindex = self.bootstrap.target_ifindex;
-        #[cfg(any(feature = "discovery", feature = "traffic"))]
         let rt_handle = self.bootstrap.rt_handle.clone();
         let messages = self.bootstrap.messages.clone();
         let db = Arc::clone(&self.bootstrap.db);
@@ -168,6 +167,9 @@ impl Daemon {
             indexes
         };
 
+        #[cfg(not(feature = "discovery"))]
+        let monitored_ifindexes = vec![self.bootstrap.target_ifindex];
+
         #[cfg(feature = "discovery")]
         if !cfg.monitor_toml.enabled {
             tracing::warn!(
@@ -177,7 +179,7 @@ impl Daemon {
 
         crate::spawn_services!(self.registry, &self.ctx, {
             // 0. Synthetic Graph Nodes (Supervisor & Observer Managed)
-            async [cfg, messages] => InterfacesService::new(cfg.system.iface.clone(), messages.subscribe()),
+            async [cfg, messages, rt_handle, monitored_ifindexes] => InterfacesService::new(cfg.system.iface.clone(), messages.subscribe(), rt_handle, monitored_ifindexes),
             async [] => WanService::new(),
 
             async [ctx, cfg, db, log_db] => DbWorker::new(cfg.database.clone(), ctx, db, log_db),

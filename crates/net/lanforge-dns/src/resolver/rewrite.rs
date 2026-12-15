@@ -1,5 +1,7 @@
 use crate::server::DnsContext;
-use lanforge_dns_wire::{WireHeader, WireOptScanner, WireQuestion, WireResponseWriter};
+use lanforge_dns_wire::{
+    SoaResponseArgs, WireHeader, WireOptScanner, WireQuestion, WireResponseWriter,
+};
 use lanforge_types::network::dns::DnsRecordType;
 use lanforge_types::network::dns::adblock::{RewriteAnswer, RewritePattern, RewriteRule};
 use parking_lot::RwLock;
@@ -92,7 +94,19 @@ impl RewriteStore {
                 return true;
             }
         }
-        WireResponseWriter::write_error_response(data, question, 0, edns, ra, resp);
+        WireResponseWriter::write_soa_response(
+            SoaResponseArgs {
+                query_data: data,
+                question,
+                rcode: 0,
+                zone: None,
+                ttl: ctx.cfg.ttl,
+                answer: false,
+                edns,
+                ra,
+            },
+            resp,
+        );
         true
     }
 

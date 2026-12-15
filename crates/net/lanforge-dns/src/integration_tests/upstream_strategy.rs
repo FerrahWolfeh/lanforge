@@ -245,8 +245,14 @@ async fn concurrent_identical_queries_share_one_upstream_query() {
         q.header.id = id;
         q.header.rd = true;
         q.header.qdcount = 1;
+        // Each caller spells the name its own way (DNS 0x20).
+        let name = match id % 3 {
+            0 => "pipeline-coalesce.example.com",
+            1 => "Pipeline-Coalesce.example.com",
+            _ => "PIPELINE-COALESCE.EXAMPLE.COM",
+        };
         q.questions.push(DnsQuestion {
-            name: Arc::from("pipeline-coalesce.example.com"),
+            name: Arc::from(name),
             qtype: DnsRecordType::A,
             qclass: DnsClass::IN,
         });
@@ -267,6 +273,9 @@ async fn concurrent_identical_queries_share_one_upstream_query() {
     for (result, id) in [results.0, results.1, results.2].into_iter().zip(2001u16..) {
         assert!(result.0.unwrap());
         assert_eq!(&result.1[..2], &id.to_be_bytes(), "ID patched per caller");
+        let asked = make_query(id);
+        let qname = 12..asked.len() - 4;
+        assert_eq!(result.1[qname.clone()], asked[qname], "its spelling echoed");
     }
 
     assert_eq!(

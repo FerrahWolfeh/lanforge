@@ -35,7 +35,6 @@ pub mod config;
 pub mod tests;
 pub mod utils;
 
-use crate::interface::refresh_interface;
 use crate::ndp::config::MonitorConfig;
 use crate::ndp::utils::{extract_neigh_info, get_ipv4_neighbors, get_ipv6_neighbors};
 use crate::ping::IcmpPinger;
@@ -52,7 +51,7 @@ use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::{Ipv6Prefix, NeighborEvent};
 use lanforge_types::system::DormantReason;
 use lanforge_types::update::DeviceUpdate;
-use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
+use netlink_packet_core::NetlinkMessage;
 use netlink_sys::SocketAddr;
 use parking_lot::Mutex;
 use pnet::datalink;
@@ -365,28 +364,7 @@ impl AsyncService for DiscoveryService {
                         }
                         break;
                     };
-                    if let NetlinkPayload::InnerMessage(
-                        RouteNetlinkMessage::NewAddress(addr) | RouteNetlinkMessage::DelAddress(addr),
-                    ) = &msg.payload
-                        && self.target_ifindexes.contains(&addr.header.index)
-                    {
-                        let event_ifindex = addr.header.index;
-                        debug!(
-                            "Address event on ifindex {event_ifindex}, refreshing interface..."
-                        );
-                        if let Err(e) = refresh_interface(
-                            &self.handle,
-                            event_ifindex,
-                            ctx,
-                        )
-                        .await
-                        {
-                            warn!(
-                                "Failed to refresh interface {event_ifindex}: {e}"
-                            );
-                        }
-                    }
-
+                    // Address notifications are the interfaces observer's (`interface_ips`).
                     if let Some(event) = extract_neigh_info(&msg)
                         && self.target_ifindexes.contains(&event.ifindex())
                     {

@@ -1107,6 +1107,8 @@ impl Device {
         }
         if let FieldUpdate::Set(d) = update.duid {
             self.identity_mut().duid = Some(d);
+        } else if update.duid == FieldUpdate::Clear {
+            self.identity_mut().duid = None;
         }
         if let FieldUpdate::Set(v4) = update.v4_static {
             self.v4 = IPv4State::Static(v4);
@@ -1134,9 +1136,6 @@ impl Device {
             };
         } else if update.boot_file == FieldUpdate::Clear {
             self.identity_mut().boot_file = None;
-        }
-        if let FieldUpdate::Set(df) = update.dns_fallback {
-            self.identity_mut().dns_fallback = df;
         }
         if let FieldUpdate::Set(c) = update.class {
             self.identity_mut().class = c;

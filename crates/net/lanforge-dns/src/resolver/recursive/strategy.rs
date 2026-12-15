@@ -6,7 +6,7 @@ use crate::utils::parse_arpa_wire;
 use dashmap::DashMap;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use lanforge_dns_wire::{WireDecoder, WireEncoder, WireHeader, WireQuestion};
+use lanforge_dns_wire::{WireDecoder, WireEncoder, WireHeader, WireQuestion, WireResponseWriter};
 use lanforge_types::network::IpSubnet;
 #[cfg(not(all(feature = "dot", feature = "doq", feature = "doh-upstream")))]
 use lanforge_types::network::dns::upstream::UpstreamProtocol;
@@ -352,7 +352,7 @@ impl UpstreamStrategy {
         header: &WireHeader<'_>,
         question: &WireQuestion<'_>,
     ) -> Result<Resolved, DnsError> {
-        let key = CacheKey::from_question(question);
+        let key = CacheKey::for_query(data, question);
 
         let (mut rx, is_leader) = match self.in_flight.entry(key.clone()) {
             dashmap::Entry::Occupied(occ) => (Some(occ.get().0.subscribe()), false),
@@ -372,6 +372,7 @@ impl UpstreamStrategy {
                         data[0] = id_bytes[0];
                         data[1] = id_bytes[1];
                     }
+                    WireResponseWriter::echo_qname(&mut data, question);
                     return Ok(Resolved {
                         data,
                         cached,

@@ -69,6 +69,7 @@ pub fn spawn_udp_worker(ctx: Arc<DnsContext>, transport: UdpTransport) -> JoinHa
                             // Handled synchronously in-place!
                             // (Local LAN, Rewrite, Adblock, or Cache hit)
                             // ZERO tokio::spawn, ZERO to_vec(), ZERO Arc<str> allocation!
+                            WireResponseWriter::fit_udp(&mut resp_buf, edns);
                             let _ = transport.send(&resp_buf, &src).await;
                         }
                         Ok(false) => {
@@ -146,6 +147,7 @@ async fn handle_udp_upstream_query(
 
     match ctx.pipeline.run_upstream(&ctx, &req, &mut resp_buf).await {
         Ok(true) => {
+            WireResponseWriter::fit_udp(&mut resp_buf, edns);
             transport.send(&resp_buf, &src).await?;
         }
         Ok(false) => {

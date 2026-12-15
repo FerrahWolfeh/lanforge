@@ -372,9 +372,6 @@ impl Dhcpv4Service {
         // Pre-allocate static reservations to avoid collisions with dynamic pool
         let registry = self.ctx.get_static_registry();
         server.pool.reserve_statics(registry.v4_ips());
-        // Ensure server_id and router are never leased dynamically to clients
-        server.pool.remove_from_available(cfg.server_id);
-        server.pool.remove_from_available(cfg.router);
         self.reconcile_and_report(&mut server, transport, cfg);
         server
     }

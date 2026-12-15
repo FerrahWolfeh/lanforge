@@ -42,6 +42,8 @@ pub struct BackupDevice {
     /// The name an admin gave a discovered device (a static host's name is in `[hosts]`).
     pub hostname: Option<String>,
     pub class: DeviceClass,
+    /// Always `host-<mac>`, derived from the MAC: written for older readers, ignored on
+    /// restore (it was an admin setting once).
     pub dns_fallback: String,
     pub boot_file: Option<String>,
     pub ignore_dns_log: bool,
@@ -86,19 +88,16 @@ impl BackupDevice {
             .then(|| device.hostname.name.clone())
             .filter(|name| !name.is_empty());
         let boot_file = dynamic.then(|| device.boot_file.clone()).flatten();
-        let custom_fallback =
-            device.dns_fallback != DeviceIdentity::default_dns_fallback(device.mac);
         let admin_set = hostname.is_some()
             || boot_file.is_some()
             || device.class != DeviceClass::None
-            || custom_fallback
             || device.ignore_dns_log
             || !device.ignored_log_domains.is_empty();
         admin_set.then(|| Self {
             mac: device.mac,
             hostname,
             class: device.class,
-            dns_fallback: device.dns_fallback.clone(),
+            dns_fallback: DeviceIdentity::default_dns_fallback(device.mac),
             boot_file,
             ignore_dns_log: device.ignore_dns_log,
             ignored_log_domains: device.ignored_log_domains.clone(),
@@ -112,7 +111,6 @@ impl BackupDevice {
             identity.hostname.origin = HostnameOrigin::Static;
         }
         identity.class = self.class;
-        identity.dns_fallback.clone_from(&self.dns_fallback);
         identity.boot_file.clone_from(&self.boot_file);
         identity.ignore_dns_log = self.ignore_dns_log;
         identity
@@ -132,7 +130,6 @@ impl BackupDevice {
                 .boot_file
                 .clone()
                 .map_or(FieldUpdate::Clear, FieldUpdate::Set),
-            dns_fallback: FieldUpdate::Set(self.dns_fallback.clone()),
             class: FieldUpdate::Set(self.class),
             origin,
             ..CliHostUpdate::default()

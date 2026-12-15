@@ -218,7 +218,12 @@ export type BackupDevice = { mac: MacAddr,
 /**
  * The name an admin gave a discovered device (a static host's name is in `[hosts]`).
  */
-hostname: string | null, class: DeviceClass, dns_fallback: string, boot_file: string | null, ignore_dns_log: boolean, ignored_log_domains: Array<string>, };
+hostname: string | null, class: DeviceClass, 
+/**
+ * Always `host-<mac>`, derived from the MAC: written for older readers, ignored on
+ * restore (it was an admin setting once).
+ */
+dns_fallback: string, boot_file: string | null, ignore_dns_log: boolean, ignored_log_domains: Array<string>, };
 
 /**
  * A file of the config directory, carried verbatim. `name` is relative to that directory.

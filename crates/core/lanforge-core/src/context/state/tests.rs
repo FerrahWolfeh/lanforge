@@ -366,7 +366,6 @@ fn test_cli_host_updated_sync() {
             v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse("::10").unwrap()),
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -398,7 +397,6 @@ fn test_cli_host_updated_sync() {
             v6_suffix: FieldUpdate::NoChange, // No change
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -848,7 +846,6 @@ fn test_handle_ip_offline_static_ula_persistence() {
             })),
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -954,7 +951,6 @@ fn test_hostname_origin_priority() {
             v6_suffix: FieldUpdate::NoChange,
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -990,7 +986,6 @@ fn test_apply_v4_lease_ignores_static() {
             v6_suffix: FieldUpdate::NoChange,
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -1244,8 +1239,6 @@ fn prune_preserves_static_system_classed_and_admin_configured_devices() {
     router_dev.identity_mut().origin = Origin::System;
     let (logged, mut logged_dev) = device(5, "");
     logged_dev.identity_mut().ignore_dns_log = true;
-    let (fallback_named, mut fallback_named_dev) = device(6, "");
-    fallback_named_dev.identity_mut().dns_fallback = "laptop".to_string();
     // A named device seen today stays; the others stay even when never seen or a year later.
     for (mac, dev) in [
         (named, named_dev),
@@ -1253,24 +1246,20 @@ fn prune_preserves_static_system_classed_and_admin_configured_devices() {
         (classed, seen_at(classed_dev, SystemTime::UNIX_EPOCH)),
         (router, seen_at(router_dev, SystemTime::UNIX_EPOCH)),
         (logged, seen_at(logged_dev, SystemTime::UNIX_EPOCH)),
-        (
-            fallback_named,
-            seen_at(fallback_named_dev, SystemTime::UNIX_EPOCH),
-        ),
     ] {
         ctx.insert_device(mac, dev);
     }
     let mut rx = ctx.bus().subscribe_device();
 
     let _ = ctx.prune_zombies();
-    for mac in [named, host, classed, router, logged, fallback_named] {
+    for mac in [named, host, classed, router, logged] {
         assert!(ctx.get_device(&mac).is_some(), "{mac} was pruned");
     }
     assert_eq!(purged(&mut rx), Vec::<MacAddr>::new());
 
     // Even a year later, admin/system/classed devices remain.
     let _ = ctx.prune_zombies_at(SystemTime::now() + Duration::from_hours(365 * 24));
-    for mac in [host, classed, router, logged, fallback_named] {
+    for mac in [host, classed, router, logged] {
         assert!(ctx.get_device(&mac).is_some(), "{mac} was pruned after 1y");
     }
 

@@ -501,6 +501,48 @@ async fn lists_refresh_during_a_pause() {
     manager.abort();
 }
 
+/// A blocked name answers what was asked: NXDOMAIN, or an address only to an address query
+/// (any other type is NODATA), the negative answers with an SOA so clients cache them.
+#[tokio::test]
+async fn blocked_answers_fit_the_query_type() {
+    use DnsRecordType::{A, AAAA, HTTPS};
+    use DnsResponseCode::{NXDomain, NoError};
+
+    let mut cfg = mock_config();
+    cfg.adblock_enabled = true;
+    let dns_ctx = mock_dns_context(init_test_context(), cfg).await;
+    let filter = dns_ctx.filter.as_ref().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let domains: HashSet<String> = ["ads.com".to_string()].into();
+    filter.replace_blocklist(
+        DiskBlocklist::build(domains, &dir.path().join("blocklist.rkyv"), 100).unwrap(),
+    );
+    filter.set_enabled(true);
+    let ask = async |qtype| {
+        let data = DnsPacketBuilder::query("ads.com", qtype).build_bytes();
+        let mut resp = Vec::new();
+        process_query_test(&data, &dns_ctx, "127.0.0.1".parse().unwrap(), &mut resp)
+            .await
+            .unwrap();
+        let msg = parse_response(&resp).unwrap();
+        let soa = msg
+            .authorities
+            .iter()
+            .any(|r| r.rtype == DnsRecordType::SOA);
+        let types: Vec<_> = msg.answers.iter().map(|r| r.rtype).collect();
+        (msg.header.rcode, types, soa)
+    };
+
+    filter.replace_config(BlockingMode::NxDomain, None, None);
+    assert_eq!(ask(A).await, (NXDomain, vec![], true));
+    for mode in [BlockingMode::NullIp, BlockingMode::CustomIp] {
+        filter.replace_config(mode, None, None);
+        assert_eq!(ask(A).await, (NoError, vec![A], false), "{mode:?}");
+        assert_eq!(ask(AAAA).await, (NoError, vec![AAAA], false), "{mode:?}");
+        assert_eq!(ask(HTTPS).await, (NoError, vec![], true), "{mode:?}");
+    }
+}
+
 /// Blocked answers are never cached (a block must lift the moment the filter turns off).
 #[tokio::test]
 async fn blocked_answers_are_not_cached() {

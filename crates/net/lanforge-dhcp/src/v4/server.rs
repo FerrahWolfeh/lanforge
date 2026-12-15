@@ -123,7 +123,7 @@ impl DhcpServer {
     /// Creates a new DHCP server with an empty pool seeded from the config range.
     #[must_use]
     pub fn new(cfg: Dhcpv4Config, ctx: LanforgeContext) -> Self {
-        let pool = IpPool::new(cfg.get_effective_pools());
+        let pool = IpPool::new(cfg.get_effective_pools(), &[cfg.server_id, cfg.router]);
         let cached_mtu = get_interface_mtu(&cfg.iface).unwrap_or(1500);
         let precompiled_custom_options =
             iter_custom_options(&cfg.options, PROTECTED_OPTIONS).collect();
@@ -978,7 +978,6 @@ mod tests {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });
@@ -1147,7 +1146,6 @@ mod tests {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::Set("custom.efi".to_string()),
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });
@@ -1351,7 +1349,6 @@ mod tests {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });

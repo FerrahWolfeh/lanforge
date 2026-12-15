@@ -58,6 +58,12 @@ impl<'a> WireHeader<'a> {
 
     #[inline]
     #[must_use]
+    pub fn opcode(&self) -> u8 {
+        (self.data[2] & 0x78) >> 3
+    }
+
+    #[inline]
+    #[must_use]
     pub fn tc(&self) -> bool {
         (self.data[2] & 0x02) != 0
     }
@@ -591,6 +597,8 @@ impl<'a> WireResponseScanner<'a> {
 pub struct WireOptScanner {
     /// The maximum message size the requester can handle.
     pub max_payload: u16,
+    /// The DO bit: the requester wants DNSSEC records (RFC 3225).
+    pub dnssec_ok: bool,
 }
 
 impl WireOptScanner {
@@ -604,7 +612,12 @@ impl WireOptScanner {
                 // An OPT record starts with: Name=0 (1 byte), Type=41 (2 bytes)
                 if data[pos] == 0 && u16::from_be_bytes([data[pos + 1], data[pos + 2]]) == 41 {
                     let max_payload = u16::from_be_bytes([data[pos + 3], data[pos + 4]]);
-                    return Some(Self { max_payload });
+                    // TTL: extended RCODE, version, then the flags, DO first.
+                    let dnssec_ok = data[pos + 7] & 0x80 != 0;
+                    return Some(Self {
+                        max_payload,
+                        dnssec_ok,
+                    });
                 }
             }
         }
@@ -634,8 +647,9 @@ pub struct SoaResponseArgs<'a> {
     pub question: &'a WireQuestion<'a>,
     /// `0` (NODATA, or the apex SOA itself) or `3` (NXDOMAIN).
     pub rcode: u8,
-    /// The zone apex, dot-separated (`lan`).
-    pub zone: &'a str,
+    /// The zone apex, dot-separated (`lan`); `None` for the queried name itself (a negative
+    /// answer the router synthesizes for a name it owns no zone of: a block, a rewrite).
+    pub zone: Option<&'a str>,
     /// The record's TTL and its MINIMUM field: how long a resolver keeps the negative answer
     /// (RFC 2308 §5).
     pub ttl: u32,
@@ -724,9 +738,7 @@ impl WireResponseWriter {
         resp: &mut Vec<u8>,
     ) {
         resp.clear();
-        let is_v6 = matches!(ips.first(), Some(IpAddr::V6(_)));
-        let rd_len = if is_v6 { 16 } else { 4 };
-        let capacity = 12 + question.data.len() + (ips.len() * (12 + rd_len)) + 11;
+        let capacity = 12 + question.data.len() + (ips.len() * (12 + 16)) + 11;
         if resp.capacity() < capacity {
             resp.reserve(capacity);
         }
@@ -752,9 +764,7 @@ impl WireResponseWriter {
         // 2. Question
         resp.extend_from_slice(&question.data[12..]);
 
-        // 3. Answers
-        let qtype = if is_v6 { 28u16 } else { 1u16 }; // AAAA=28, A=1
-        let qtype_bytes = qtype.to_be_bytes();
+        // 3. Answers: each record of its own family (an ANY answer carries both).
         let ttl_bytes = ttl.to_be_bytes();
         for ip in ips {
             match ip {
@@ -763,8 +773,8 @@ impl WireResponseWriter {
                     let record: [u8; 16] = [
                         0xC0,
                         0x0C,
-                        qtype_bytes[0],
-                        qtype_bytes[1],
+                        0x00,
+                        1, // A
                         0x00,
                         0x01,
                         ttl_bytes[0],
@@ -784,7 +794,7 @@ impl WireResponseWriter {
                     let octets = addr.octets();
                     let mut record = [0u8; 28];
                     record[0..2].copy_from_slice(&[0xC0, 0x0C]);
-                    record[2..4].copy_from_slice(&qtype_bytes);
+                    record[2..4].copy_from_slice(&28u16.to_be_bytes()); // AAAA
                     record[4..6].copy_from_slice(&[0x00, 0x01]);
                     record[6..10].copy_from_slice(&ttl_bytes);
                     record[10..12].copy_from_slice(&[0x00, 0x10]);
@@ -927,7 +937,7 @@ impl WireResponseWriter {
     pub fn write_soa_response(args: SoaResponseArgs, resp: &mut Vec<u8>) {
         const HOSTMASTER: &[u8] = b"\x0ahostmaster";
         resp.clear();
-        let capacity = 12 + args.question.data.len() + 2 * args.zone.len() + 48 + 11;
+        let capacity = 12 + args.question.data.len() + 2 * args.zone.map_or(2, str::len) + 48 + 11;
         if resp.capacity() < capacity {
             resp.reserve(capacity);
         }
@@ -951,9 +961,15 @@ impl WireResponseWriter {
 
         // 3. SOA: owner, then MNAME (the owner again) and RNAME `hostmaster.<zone>`, both
         // compressed against the owner.
-        let owner = u16::try_from(resp.len()).unwrap_or(u16::MAX) | 0xC000;
-        Self::write_domain_labels(resp, args.zone);
-        resp.push(0);
+        let owner = if let Some(zone) = args.zone {
+            let owner = u16::try_from(resp.len()).unwrap_or(u16::MAX) | 0xC000;
+            Self::write_domain_labels(resp, zone);
+            resp.push(0);
+            owner
+        } else {
+            resp.extend_from_slice(&[0xC0, 0x0C]); // the question's name
+            0xC00C
+        };
         let ttl = args.ttl.to_be_bytes();
         resp.extend_from_slice(&[0x00, 6, 0x00, 0x01]); // Type SOA (6), Class IN (1)
         resp.extend_from_slice(&ttl);
@@ -971,6 +987,44 @@ impl WireResponseWriter {
         // 4. EDNS
         if let Some(opt) = args.edns {
             Self::write_opt(resp, opt);
+        }
+    }
+
+    /// The largest UDP reply sent to a client: what it takes (512 bytes without EDNS, RFC 1035
+    /// §4.2.1), and never more than 1232 bytes, which crosses any path unfragmented (DNS Flag
+    /// Day 2020).
+    #[must_use]
+    pub fn udp_limit(edns: Option<WireOptScanner>) -> usize {
+        edns.map_or(512, |o| usize::from(o.max_payload).clamp(512, 1232))
+    }
+
+    /// Cuts a reply too large for a UDP client (see [`Self::udp_limit`]) down to its header and
+    /// question with TC set, so the client asks again over TCP (RFC 1035 §4.2.1, RFC 6891
+    /// §7). A partial record set would be taken as the whole.
+    pub fn fit_udp(resp: &mut Vec<u8>, edns: Option<WireOptScanner>) {
+        if resp.len() <= Self::udp_limit(edns) || resp.len() < 12 {
+            return;
+        }
+        let question_end = WireQuestion::parse(resp).map_or(12, |q| q.data.len());
+        resp.truncate(question_end);
+        resp[2] |= 0x02; // TC
+        if question_end == 12 {
+            resp[4..6].fill(0); // QDCOUNT
+        }
+        resp[6..12].fill(0); // AN/NS/AR
+        if let Some(opt) = edns {
+            resp[11] = 1;
+            Self::write_opt(resp, opt);
+        }
+    }
+
+    /// Writes the query's spelling of the name into the question of `resp`, a reply to the same
+    /// name in any case: a client that randomizes the case (DNS 0x20) checks the echo, and the
+    /// records point at it.
+    pub fn echo_qname(resp: &mut [u8], question: &WireQuestion<'_>) {
+        let qname = question.qname_raw();
+        if let Some(dst) = resp.get_mut(12..12 + qname.len()) {
+            dst.copy_from_slice(qname);
         }
     }
 
@@ -1604,7 +1658,10 @@ mod tests {
             &question,
             &ips,
             300,
-            Some(WireOptScanner { max_payload: 1232 }),
+            Some(WireOptScanner {
+                max_payload: 1232,
+                dnssec_ok: false,
+            }),
             true,
             &mut resp,
         );
@@ -1638,6 +1695,58 @@ mod tests {
             msg6.answers[0].rdata,
             DnsRData::AAAA(a) if a == "fd00::1".parse::<Ipv6Addr>().unwrap()
         ));
+
+        // An ANY answer carries both families, each record with its own type.
+        let both = [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)), v6[0]];
+        WireResponseWriter::write_ip_response(
+            query_data, &question, &both, 60, None, false, &mut resp6,
+        );
+        let msg = WireDecoder::new(&resp6).decode_message().expect("mixed");
+        let types: Vec<_> = msg.answers.iter().map(|r| r.rtype).collect();
+        assert_eq!(types, [DnsRecordType::A, DnsRecordType::AAAA]);
+    }
+
+    /// A reply larger than the client takes is cut to its question with TC set (it asks
+    /// again over TCP); one that fits is untouched. Without EDNS the limit is 512 bytes, with it
+    /// the client's size, at most 1232.
+    #[test]
+    fn a_reply_too_large_for_udp_is_cut_to_its_question_with_tc() {
+        let query_data =
+            b"\x56\x78\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03app\x03lan\x00\x00\x01\x00\x01";
+        let question = WireQuestion::parse(query_data).unwrap();
+        let ips: Vec<_> = (0..40u8)
+            .map(|i| IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)))
+            .collect();
+        let reply = |edns| {
+            let mut resp = Vec::new();
+            WireResponseWriter::write_ip_response(
+                query_data, &question, &ips, 60, edns, true, &mut resp,
+            );
+            resp
+        };
+        let edns = |max_payload| {
+            Some(WireOptScanner {
+                max_payload,
+                dnssec_ok: false,
+            })
+        };
+        let full = reply(None).len(); // 40 records: over 512, under 1232
+        assert!((513..1232).contains(&full), "{full}");
+
+        for (client, fits) in [(None, false), (edns(4096), true), (edns(600), false)] {
+            let mut resp = reply(client);
+            let before = resp.clone();
+            WireResponseWriter::fit_udp(&mut resp, client);
+            let msg = WireDecoder::new(&resp).decode_message().expect("valid");
+            if fits {
+                assert_eq!(resp, before, "untouched");
+            } else {
+                assert!(msg.header.tc, "TC");
+                assert!(msg.answers.is_empty(), "no partial record set");
+                assert_eq!(msg.questions.len(), 1);
+                assert_eq!(msg.header.arcount, u16::from(client.is_some()), "OPT kept");
+            }
+        }
     }
 
     #[test]

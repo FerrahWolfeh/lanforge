@@ -21,6 +21,8 @@ pub struct DeviceIdentity {
     pub origin: Origin,
     pub class: DeviceClass,
     pub duid: Option<Duid>,
+    /// The name the device answers to in DNS while it has none: always
+    /// `default_dns_fallback` (kept in the stored record, which is positional).
     pub dns_fallback: String,
     pub boot_file: Option<String>,
     pub iface: Option<String>,
@@ -83,6 +85,5 @@ impl DeviceIdentity {
             || self.ignore_dns_log
             || !self.ignored_log_domains.is_empty()
             || self.managed_at.is_some()
-            || self.dns_fallback != Self::default_dns_fallback(self.mac)
     }
 }

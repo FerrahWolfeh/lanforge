@@ -1,6 +1,9 @@
 pub mod middleware;
 
-use lanforge_dns_wire::{StackDomain, WireDecoder, WireEncoder, WireHeader, WireQuestion};
+use lanforge_dns_wire::{
+    StackDomain, WireDecoder, WireEncoder, WireHeader, WireOptScanner, WireQuestion,
+    WireResponseWriter,
+};
 use lanforge_types::device::TransientOrigin;
 use lanforge_types::network::dns::TransportProtocol;
 use lanforge_types::network::dns::{
@@ -102,6 +105,20 @@ impl Pipeline {
     ) -> Result<bool, DnsError> {
         ctx.stats.inc_requests();
         ctx.stats.inc_protocol(req.protocol);
+
+        // Only standard queries are served: NOTIFY, UPDATE and the like are not implemented
+        // (RFC 1035 §4.1.1), never answered or cached as if they were queries.
+        if req.header.opcode() != 0 {
+            WireResponseWriter::write_error_response(
+                req.data,
+                req.question,
+                4, // NOTIMP
+                WireOptScanner::scan(req.data, req.header, req.question),
+                !ctx.recursive.is_empty(),
+                resp,
+            );
+            return Ok(true);
+        }
 
         // Trigger reverse DNS lookup in the background if the client IP is configured
         handle_reverse_dns_trigger(ctx, req.src_ip);

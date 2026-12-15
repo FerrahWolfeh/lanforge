@@ -87,7 +87,6 @@ fn cli_host_update_publishes_events() {
             v6_suffix: FieldUpdate::NoChange,
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });
@@ -117,7 +116,6 @@ fn cli_host_update_publishes_events() {
             v6_suffix: FieldUpdate::NoChange,
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     });

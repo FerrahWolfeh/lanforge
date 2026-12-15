@@ -3,10 +3,13 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicUsize;
+use std::thread;
 #[cfg(feature = "adblock")]
 use std::time::Duration;
 
+use tokio::runtime::Builder;
 use tokio::time::timeout;
 
 use crate::ClientContext;
@@ -518,6 +521,73 @@ async fn firewall_get_serves_an_empty_external_zone_as_written() {
     };
     let external = served.zones.iter().find(|z| z.name == "external").unwrap();
     assert!(external.interfaces.is_empty(), "{:?}", external.interfaces);
+}
+
+/// An API write rebuilds `[hosts]` from the live hosts, so it must not run while the section
+/// on disk holds what the daemon left out (an entry it refused) or hand edits not reloaded:
+/// they were silently dropped from the file.
+#[tokio::test]
+async fn hosts_are_not_rewritten_over_what_the_daemon_left_out() {
+    let nas = "[hosts.nas]\nmac = \"02:00:00:00:05:01\"\nv4 = \"192.168.0.128\"\n";
+    let broken = format!("{nas}\n[hosts.tv]\nmac = \"not-a-mac\"\n");
+    let (client, _dir, path) = offline_file(&broken);
+    reload(&client).await;
+    assert_eq!(
+        client.ctx.static_hosts().len(),
+        1,
+        "the broken entry is left out"
+    );
+    let rename = |c: &ClientContext| c.change_hosts(|h| h[0].hostname = "storage".to_string());
+
+    assert!(
+        rename(&client).is_err(),
+        "refused while [hosts] has a problem"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken, "file untouched");
+
+    fs::write(&path, nas).unwrap();
+    reload(&client).await;
+    rename(&client).expect("fixed and reloaded: written");
+    assert!(fs::read_to_string(&path).unwrap().contains("storage"));
+
+    // A hand edit not reloaded yet is not overwritten either.
+    let edited = format!(
+        "{}\n[hosts.tv]\nmac = \"02:00:00:00:05:02\"\n",
+        fs::read_to_string(&path).unwrap()
+    );
+    fs::write(&path, &edited).unwrap();
+    assert!(client.change_hosts(|h| h.clear()).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+}
+
+/// Two edits of different fields of one host at the same time both land: each applies to the
+/// host as it is under the config change lock, not as it was read before.
+#[test]
+fn concurrent_host_field_edits_both_land() {
+    let mac: MacAddr = "02:00:00:00:05:01".parse().unwrap();
+    let rt = || Builder::new_current_thread().build().unwrap();
+    let (client, _dir, _path) = offline_file("[hosts.nas]\nmac = \"02:00:00:00:05:01\"\n");
+    rt().block_on(reload(&client));
+    for round in 1..=20u8 {
+        let ip = format!("192.168.0.{round}");
+        let name = format!("nas{round}");
+        let start = Barrier::new(2);
+        thread::scope(|s| {
+            for (field, value) in [("v4", &ip), ("hostname", &name)] {
+                let (client, start) = (client.clone(), &start);
+                s.spawn(move || {
+                    start.wait();
+                    rt().block_on(client.handle_host_set(mac, field.into(), value.clone()))
+                });
+            }
+        });
+        let host = client.ctx.static_hosts().remove(0);
+        assert_eq!(
+            (host.hostname, host.v4.map(|v| v.to_string())),
+            (name, Some(ip)),
+            "round {round}"
+        );
+    }
 }
 
 /// Renaming a static host keeps everything that names it: `dev:<old>` in port forwards, DNS
