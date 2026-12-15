@@ -729,9 +729,7 @@ fn apply_learned_state(
 
     // 2. Process IA_PD (Prefix Delegation)
     for &iaid in assigned_ias.pd.iter().filter(|_| binding) {
-        let assigned_prefix = learned_duid
-            .as_ref()
-            .and_then(|duid| server.pool.lookup_prefix(ctx, duid, iaid));
+        let assigned_prefix = learned_duid.and_then(|duid| server.last_prefix_for(duid, iaid));
 
         if let (Some(duid), Some((prefix, len))) = (learned_duid, assigned_prefix) {
             updates.push(DeviceUpdate::V6PrefixAssigned(Box::new(V6PrefixUpdate {
@@ -812,6 +810,7 @@ fn released_na_updates(
 mod tests {
     use super::*;
     use crate::integration_tests::common::{create_test_v6_config, init_test_context};
+    use dhcproto::v6::{DhcpOptions, IAPD};
     use lanforge_types::device::IPv6State;
 
     fn leased(ctx: &LanforgeContext, mac: MacAddr) -> Vec<Ipv6Addr> {
@@ -885,5 +884,63 @@ mod tests {
         let mut got = leased(&ctx, mac);
         got.sort();
         assert_eq!(got, vec![renumbered, ula]);
+    }
+
+    /// The first `IA_PD` binding reaches the state: it was read back from the state, where it is
+    /// only once applied, so it was never recorded, the next client got the same /64 and the
+    /// client's Renew got `NoBinding`.
+    #[test]
+    fn a_delegated_prefix_is_recorded_on_its_first_binding() {
+        let ctx = init_test_context().0;
+        let mut cfg = create_test_v6_config();
+        cfg.ula_prefix_len = 48;
+        let pool = pool::Ipv6Pool::new(&cfg.pools, cfg.ula_prefix, cfg.ula_prefix_len);
+        let mut server = server::Dhcpv6Server::new(
+            cfg.clone(),
+            pool,
+            Duid::new(vec![0, 3, 0, 1, 1]),
+            ctx.clone(),
+        );
+        let mut delegate = |n: u8| {
+            let mac = MacAddr([2, 0, 0, 0, 0, n]);
+            let mut msg = Message::new(MessageType::Request);
+            msg.opts_mut()
+                .insert(DhcpOption::ServerId(server.server_duid.bytes.to_vec()));
+            msg.opts_mut()
+                .insert(DhcpOption::ClientId(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, n]));
+            msg.opts_mut().insert(DhcpOption::IAPD(IAPD {
+                id: 1,
+                t1: 0,
+                t2: 0,
+                opts: DhcpOptions::new(),
+            }));
+            let mut buf = Vec::new();
+            let peer = "fe80::1".parse().unwrap();
+            let HandleResult::Reply(_, _, duid, opt_mac, assigned, released, kind) =
+                server.handle_packet(&msg, peer, Some(mac), &mut buf)
+            else {
+                panic!("no Reply");
+            };
+            apply_learned_state(
+                &ctx,
+                opt_mac,
+                duid.as_ref(),
+                &assigned,
+                &released,
+                &server,
+                &cfg,
+                kind == MessageType::Reply,
+            );
+            ctx.with_state(|s| {
+                s.devices
+                    .get(&mac)
+                    .and_then(|d| d.v6_prefixes.first().map(|p| (p.prefix, p.len)))
+            })
+        };
+
+        let first = delegate(1).expect("the first client's prefix is recorded");
+        let second = delegate(2).expect("the second client's prefix is recorded");
+        assert_eq!(first.1, 64);
+        assert_ne!(first, second, "one /64 per client");
     }
 }

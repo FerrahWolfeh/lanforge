@@ -158,6 +158,8 @@ pub struct Dhcpv6Server {
     pub precompiled_custom_options: Vec<(u16, Vec<u8>)>,
     /// Recent IP assignments keyed by (DUID, IAID) to propagate to context state.
     pub last_assignments: HashMap<(Duid, u32), Vec<Ipv6Addr>>,
+    /// Recent prefix delegations keyed by (DUID, IAID), likewise.
+    pub last_prefix_assignments: HashMap<(Duid, u32), (Ipv6Addr, u8)>,
     /// Index of the LAN interface served: its own address is the DNS server announced when none
     /// is configured.
     pub served_ifindex: Option<u32>,
@@ -176,6 +178,7 @@ impl Dhcpv6Server {
             ctx,
             precompiled_custom_options,
             last_assignments: HashMap::new(),
+            last_prefix_assignments: HashMap::new(),
             served_ifindex: None,
         }
     }
@@ -418,7 +421,8 @@ impl Dhcpv6Server {
 
         // 2. Process IA_PD (Prefix Delegation)
         if let Some(DhcpOption::IAPD(iapd)) = msg.opts().get(OptionCode::IAPD)
-            && let Some(duid) = self.process_iapd_solicit(&mut reply, iapd, client_duid, identity)
+            && let Some(duid) =
+                self.process_iapd_solicit(&mut reply, iapd, client_duid, identity, is_rapid_commit)
         {
             learned_duid = Some(duid);
         }
@@ -535,11 +539,17 @@ impl Dhcpv6Server {
         iapd: &IAPD,
         client_duid: &Duid,
         identity: Option<&DeviceIdentity>,
+        is_rapid_commit: bool,
     ) -> Option<Duid> {
         if let Some((prefix, len)) =
             self.pool
                 .allocate_prefix(&self.ctx, client_duid, iapd.id, None)
         {
+            // A Rapid Commit Reply is the binding, as for IA_NA.
+            if is_rapid_commit {
+                self.last_prefix_assignments
+                    .insert((client_duid.clone(), iapd.id), (prefix, len));
+            }
             let is_static = self.is_static_client(client_duid, identity.map(|i| i.mac));
             let (pref, valid) = self.addr_lifetimes(prefix, is_static);
             info!("Delegating prefix {prefix}/{len} to {identity:?}");
@@ -682,6 +692,8 @@ impl Dhcpv6Server {
             self.pool
                 .allocate_prefix(&self.ctx, client_duid, iapd.id, None)
         {
+            self.last_prefix_assignments
+                .insert((client_duid.clone(), iapd.id), (prefix, len));
             let is_static = self.is_static_client(client_duid, identity.map(|i| i.mac));
             let (pref, valid) = self.addr_lifetimes(prefix, is_static);
             let mut ia_opts = DhcpOptions::new();
@@ -1288,6 +1300,16 @@ impl Dhcpv6Server {
             return ips.clone();
         }
         self.pool.lookup(&self.ctx, duid, iaid)
+    }
+
+    /// The prefix just bound to `duid`'s `IA_PD` `iaid` (the state has it only after this
+    /// binding is applied), else the one the state holds.
+    #[must_use]
+    pub fn last_prefix_for(&self, duid: &Duid, iaid: u32) -> Option<(Ipv6Addr, u8)> {
+        self.last_prefix_assignments
+            .get(&(duid.clone(), iaid))
+            .copied()
+            .or_else(|| self.pool.lookup_prefix(&self.ctx, duid, iaid))
     }
 
     fn get_vendor_class(msg: &Message) -> Option<String> {
