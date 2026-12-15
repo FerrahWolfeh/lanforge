@@ -72,6 +72,14 @@ fn assert_nodata(resp: &DnsMessage, what: &str) {
         "{what}: answers {:?}",
         resp.answers
     );
+    // With an SOA, so clients cache it (RFC 2308 §5).
+    assert!(
+        resp.authorities
+            .iter()
+            .any(|r| r.rtype == DnsRecordType::SOA),
+        "{what}: no SOA in {:?}",
+        resp.authorities
+    );
 }
 
 /// A DNS context with only `rules` and no devices.

@@ -640,8 +640,9 @@ pub struct SoaResponseArgs<'a> {
     pub question: &'a WireQuestion<'a>,
     /// `0` (NODATA, or the apex SOA itself) or `3` (NXDOMAIN).
     pub rcode: u8,
-    /// The zone apex, dot-separated (`lan`).
-    pub zone: &'a str,
+    /// The zone apex, dot-separated (`lan`); `None` for the queried name itself (a negative
+    /// answer the router synthesizes for a name it owns no zone of: a block, a rewrite).
+    pub zone: Option<&'a str>,
     /// The record's TTL and its MINIMUM field: how long a resolver keeps the negative answer
     /// (RFC 2308 §5).
     pub ttl: u32,
@@ -929,7 +930,7 @@ impl WireResponseWriter {
     pub fn write_soa_response(args: SoaResponseArgs, resp: &mut Vec<u8>) {
         const HOSTMASTER: &[u8] = b"\x0ahostmaster";
         resp.clear();
-        let capacity = 12 + args.question.data.len() + 2 * args.zone.len() + 48 + 11;
+        let capacity = 12 + args.question.data.len() + 2 * args.zone.map_or(2, str::len) + 48 + 11;
         if resp.capacity() < capacity {
             resp.reserve(capacity);
         }
@@ -953,9 +954,15 @@ impl WireResponseWriter {
 
         // 3. SOA: owner, then MNAME (the owner again) and RNAME `hostmaster.<zone>`, both
         // compressed against the owner.
-        let owner = u16::try_from(resp.len()).unwrap_or(u16::MAX) | 0xC000;
-        Self::write_domain_labels(resp, args.zone);
-        resp.push(0);
+        let owner = if let Some(zone) = args.zone {
+            let owner = u16::try_from(resp.len()).unwrap_or(u16::MAX) | 0xC000;
+            Self::write_domain_labels(resp, zone);
+            resp.push(0);
+            owner
+        } else {
+            resp.extend_from_slice(&[0xC0, 0x0C]); // the question's name
+            0xC00C
+        };
         let ttl = args.ttl.to_be_bytes();
         resp.extend_from_slice(&[0x00, 6, 0x00, 0x01]); // Type SOA (6), Class IN (1)
         resp.extend_from_slice(&ttl);
