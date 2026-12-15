@@ -983,6 +983,16 @@ impl WireResponseWriter {
         }
     }
 
+    /// Writes the query's spelling of the name into the question of `resp`, a reply to the same
+    /// name in any case: a client that randomizes the case (DNS 0x20) checks the echo, and the
+    /// records point at it.
+    pub fn echo_qname(resp: &mut [u8], question: &WireQuestion<'_>) {
+        let qname = question.qname_raw();
+        if let Some(dst) = resp.get_mut(12..12 + qname.len()) {
+            dst.copy_from_slice(qname);
+        }
+    }
+
     fn write_opt(resp: &mut Vec<u8>, opt: WireOptScanner) {
         let max_payload_bytes = opt.max_payload.to_be_bytes();
         let opt_rr: [u8; 11] = [

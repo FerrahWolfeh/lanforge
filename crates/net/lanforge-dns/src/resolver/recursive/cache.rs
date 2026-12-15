@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lanforge_dns_wire::{WireDecoder, WireQuestion};
+use lanforge_dns_wire::{WireDecoder, WireQuestion, WireResponseWriter};
 use lanforge_types::network::dns::DnsRecordType;
 
 use crate::telemetry::DnsStats;
@@ -125,12 +125,8 @@ impl DnsCache {
             out[0] = query_data[0];
             out[1] = query_data[1];
         }
-        // The asker's spelling of the name, not the first asker's: the key ignores case, and a
-        // client that randomizes it (DNS 0x20) checks the echo. The answers point at it.
-        let qname = question.qname_raw();
-        if let Some(dst) = out.get_mut(12..12 + qname.len()) {
-            dst.copy_from_slice(qname);
-        }
+        // The asker's spelling of the name, not the first asker's: the key ignores case.
+        WireResponseWriter::echo_qname(out, question);
 
         // 2. TTL Scrubbing
         if elapsed > 0 {
