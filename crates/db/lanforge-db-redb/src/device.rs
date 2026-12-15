@@ -35,11 +35,15 @@ impl DeviceStore for RedbDatabase {
             Ok(list)
         })?;
 
-        devices.extend(
-            self.load_static_hosts()?
-                .into_iter()
-                .map(static_host_to_device),
-        );
+        // Static hosts used to be stored only as a `StaticHostEntry` (their leases, class and
+        // DUID lost on every restart); such a record is read until the host is written again.
+        let legacy: Vec<Device> = self
+            .load_static_hosts()?
+            .into_iter()
+            .filter(|h| !devices.iter().any(|d| d.mac == h.mac))
+            .map(static_host_to_device)
+            .collect();
+        devices.extend(legacy);
         Ok(devices)
     }
 
@@ -47,17 +51,6 @@ impl DeviceStore for RedbDatabase {
         if device.origin == Origin::System {
             // Origin::System represents the host's own runtime interfaces;
             // it is injected dynamically at boot and must never be persisted in static_hosts.
-            return Ok(());
-        }
-        if device.origin != Origin::Dynamic {
-            let bytes = encode(&static_host_from_device(device))?;
-            let txn = self.begin_write()?;
-            txn.open_table(TABLE_STATIC_HOSTS)?
-                .insert(device.mac.0, bytes.as_slice())?;
-            if let Ok(mut dynamic) = txn.open_table(TABLE_DEVICES) {
-                dynamic.remove(device.mac.0)?;
-            }
-            txn.commit()?;
             return Ok(());
         }
         let persistent = persistent_device(device);
@@ -82,6 +75,7 @@ impl DeviceStore for RedbDatabase {
     }
 
     fn upsert_base_device_only(&self, device: &Device) -> Result<(), DbError> {
+        // A static host's reservation is part of its row: written whole.
         if device.origin != Origin::Dynamic {
             return self.upsert_device(device);
         }
@@ -224,29 +218,26 @@ impl DeviceStore for RedbDatabase {
                 if dev.origin == Origin::System {
                     continue;
                 }
-                if dev.origin == Origin::Dynamic {
-                    if let Some(persistent) = persistent_device(dev) {
-                        encode_into(&persistent, &mut buf)?;
-                        table.insert(dev.mac.0, buf.as_slice())?;
-                    } else {
-                        table.remove(dev.mac.0)?;
-                    }
-                    static_table.remove(dev.mac.0)?;
+                if let Some(persistent) = persistent_device(dev) {
+                    encode_into(&persistent, &mut buf)?;
+                    table.insert(dev.mac.0, buf.as_slice())?;
                 } else {
-                    encode_into(&static_host_from_device(dev), &mut buf)?;
-                    static_table.insert(dev.mac.0, buf.as_slice())?;
                     table.remove(dev.mac.0)?;
                 }
+                static_table.remove(dev.mac.0)?;
             }
 
             for dev in base_upserts {
                 if dev.origin == Origin::System {
                     continue;
                 }
+                // A static host's reservation is part of its row: written whole.
                 if dev.origin != Origin::Dynamic {
-                    encode_into(&static_host_from_device(dev), &mut buf)?;
-                    static_table.insert(dev.mac.0, buf.as_slice())?;
-                    table.remove(dev.mac.0)?;
+                    if let Some(persistent) = persistent_device(dev) {
+                        encode_into(&persistent, &mut buf)?;
+                        table.insert(dev.mac.0, buf.as_slice())?;
+                    }
+                    static_table.remove(dev.mac.0)?;
                     continue;
                 }
                 let mut updated = None;
@@ -327,31 +318,6 @@ impl ConfigStore for RedbDatabase {
         })?;
         Ok(hosts)
     }
-
-    fn upsert_static_host(&self, host: &StaticHostEntry) -> Result<(), DbError> {
-        let bytes = encode(host)?;
-        let txn = self.begin_write()?;
-        txn.open_table(TABLE_STATIC_HOSTS)?
-            .insert(host.mac.0, bytes.as_slice())?;
-        txn.commit()?;
-        Ok(())
-    }
-
-    fn remove_static_host(&self, mac: MacAddr) -> Result<(), DbError> {
-        let txn = self.begin_write()?;
-        if let Ok(mut table) = txn.open_table(TABLE_STATIC_HOSTS) {
-            table.remove(mac.0)?;
-        }
-        txn.commit()?;
-        Ok(())
-    }
-
-    fn clear_static_hosts(&self) -> Result<(), DbError> {
-        let txn = self.begin_write()?;
-        let _ = txn.delete_table(TABLE_STATIC_HOSTS);
-        txn.commit()?;
-        Ok(())
-    }
 }
 
 /// A device read back from its stored form (see [`persistent_device`]).
@@ -359,24 +325,6 @@ fn restored_device(mut device: Device) -> Device {
     device.last_observed = device.last_seen;
     device.last_seen = SystemTime::UNIX_EPOCH;
     device
-}
-
-fn static_host_from_device(device: &Device) -> StaticHostEntry {
-    StaticHostEntry {
-        mac: device.mac,
-        hostname: device.hostname.clone(),
-        origin: device.origin,
-        v4_fixed: match device.v4 {
-            IPv4State::Static(ip) => Some(ip),
-            _ => None,
-        },
-        v6_suffix: device.v6.iter().find_map(|state| match state {
-            IPv6State::Static(value, _) => Some(*value),
-            _ => None,
-        }),
-        ignore_dns_log: device.ignore_dns_log,
-        ignored_log_domains: device.ignored_log_domains.clone(),
-    }
 }
 
 fn static_host_to_device(host: StaticHostEntry) -> Device {
@@ -418,7 +366,8 @@ fn persistent_device(device: &Device) -> Option<Device> {
             .iter()
             .any(|state| matches!(state, IPv6State::Dynamic(_)))
         || !persistent.v6_prefixes.is_empty();
-    let has_identity = !persistent.hostname.name.is_empty()
+    let has_identity = persistent.origin != Origin::Dynamic
+        || !persistent.hostname.name.is_empty()
         || persistent.duid.is_some()
         || persistent.boot_file.is_some()
         || persistent.class != DeviceClass::None

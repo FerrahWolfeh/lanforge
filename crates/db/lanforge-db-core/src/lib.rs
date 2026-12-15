@@ -209,7 +209,9 @@ pub trait DeviceStore: Send + Sync {
     }
 }
 
-/// A user-managed host record stored separately from runtime observations.
+/// How a static host was stored until 0.76: only its reservation and DNS log switches, so its
+/// leases, class and DUID were lost on every restart. Read for records written before; a static
+/// host is now a full device row like any other.
 #[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct StaticHostEntry {
     pub mac: MacAddr,
@@ -318,9 +320,6 @@ pub trait ConfigStore: PrefixStore + Send + Sync {
     fn set_meta(&self, key: &str, value: &[u8]) -> Result<(), DbError>;
 
     fn load_static_hosts(&self) -> Result<Vec<StaticHostEntry>, DbError>;
-    fn upsert_static_host(&self, host: &StaticHostEntry) -> Result<(), DbError>;
-    fn remove_static_host(&self, mac: MacAddr) -> Result<(), DbError>;
-    fn clear_static_hosts(&self) -> Result<(), DbError>;
 }
 
 /// Device and lease state persistence contract.

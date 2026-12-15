@@ -2,7 +2,8 @@ use lanforge_core::context::ConfigPatch;
 use lanforge_types::network::dhcp::DhcpOptionsConfig;
 use lanforge_types::network::dns::adblock::RewriteRule;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::iter;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
@@ -14,14 +15,14 @@ use lanforge_core::context::state::State;
 use lanforge_core::context::{LanforgeContext, StorageHandle};
 use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
-use lanforge_types::device::{Device, DeviceStatus, Origin};
-use lanforge_types::identifiers::MacAddr;
+use lanforge_types::device::{Device, DeviceClass, DeviceStatus, IPv4State, IPv6State, Origin};
+use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::dhcp::Dhcpv4Pool;
 use lanforge_types::network::dns::DnsRecordType;
 use lanforge_types::network::dns::adblock::RewriteAnswer;
 use lanforge_types::network::firewall::FirewallConfig;
 use lanforge_types::system::ServiceId;
-use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate};
+use lanforge_types::update::{CliHostUpdate, DeviceUpdate, FieldUpdate, V6LeaseUpdate};
 use tempfile::tempdir;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -244,12 +245,40 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
             update: Box::new(CliHostUpdate {
                 hostname: FieldUpdate::from(Some("printer.lan".to_string())),
                 duid: FieldUpdate::NoChange,
-                v4_static: FieldUpdate::from(Some(Ipv4Addr::new(192, 168, 1, 60))),
+                v4_static: FieldUpdate::NoChange,
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
                 dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
+            }),
+        });
+
+        // A static host is a MAC and a name: its leases, class and DUID are state and must
+        // survive the restart (they were dropped: only the reservation was stored).
+        let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+            mac: mac2,
+            ip: Ipv4Addr::new(192, 168, 1, 60),
+            expires: SystemTime::now() + Duration::from_hours(12),
+        });
+        let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+            mac: Some(mac1),
+            duid: Duid::new(vec![0, 3, 0, 1, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60]),
+            iaid: 1,
+            ips: iter::once("fd00::50".parse().unwrap()).collect(),
+            expires: SystemTime::now() + Duration::from_hours(12),
+        })));
+        let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
+            mac: mac1,
+            update: Box::new(CliHostUpdate {
+                hostname: FieldUpdate::NoChange,
+                duid: FieldUpdate::NoChange,
+                v4_static: FieldUpdate::NoChange,
+                v6_suffix: FieldUpdate::NoChange,
+                origin: Origin::Static,
+                boot_file: FieldUpdate::NoChange,
+                dns_fallback: FieldUpdate::NoChange,
+                class: FieldUpdate::Set(DeviceClass::Printer),
             }),
         });
 
@@ -278,9 +307,24 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
             "Rebooted devices must initialize as Offline"
         );
 
+        assert_eq!(dev1.class, DeviceClass::Printer);
+        assert!(dev1.duid.is_some());
+        assert!(
+            dev1.v6
+                .iter()
+                .any(|s| matches!(s, IPv6State::Dynamic(l) if l.ip == "fd00::50".parse::<Ipv6Addr>().unwrap())),
+            "the DHCPv6 lease of a static host survives: {:?}",
+            dev1.v6
+        );
+
         let dev2 = restored_state.devices.get(&mac2).expect("mac2 restored");
         assert_eq!(dev2.display_hostname(), "printer.lan");
-        assert_eq!(dev2.primary_v4(), Some(Ipv4Addr::new(192, 168, 1, 60)));
+        assert_eq!(dev2.origin, Origin::Static);
+        assert!(
+            matches!(&dev2.v4, IPv4State::Dynamic(l) if l.ip == Ipv4Addr::new(192, 168, 1, 60)),
+            "the lease of a static host without a fixed address survives: {:?}",
+            dev2.v4
+        );
         assert_eq!(dev2.status, DeviceStatus::Offline);
     }
 }
