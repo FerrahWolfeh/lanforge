@@ -125,6 +125,12 @@ impl DnsCache {
             out[0] = query_data[0];
             out[1] = query_data[1];
         }
+        // The asker's spelling of the name, not the first asker's: the key ignores case, and a
+        // client that randomizes it (DNS 0x20) checks the echo. The answers point at it.
+        let qname = question.qname_raw();
+        if let Some(dst) = out.get_mut(12..12 + qname.len()) {
+            dst.copy_from_slice(qname);
+        }
 
         // 2. TTL Scrubbing
         if elapsed > 0 {
@@ -330,7 +336,13 @@ mod tests {
             CacheEntryKind::Answer,
         );
 
+        // Another client asks in another case (DNS 0x20): the reply echoes its spelling.
+        query.questions[0].name = Arc::from("ExAmPlE.CoM");
+        let query_data = WireEncoder::new().encode_message(&query);
+        let question = WireQuestion::parse(&query_data).expect("Should parse query");
         let (hit, _) = cache.get_wire(&query_data, &question).expect("cache hit");
+        let qname = question.qname_raw();
+        assert_eq!(&hit[12..12 + qname.len()], qname, "the asker's spelling");
         assert_eq!(
             hit[0..2],
             0xAAAAu16.to_be_bytes(),
