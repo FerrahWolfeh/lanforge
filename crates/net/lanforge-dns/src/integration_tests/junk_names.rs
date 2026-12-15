@@ -199,6 +199,21 @@ async fn no_question_is_formerr_and_a_response_is_ignored() {
         .expect("an answer")
         .expect("reply");
     assert_eq!(parse_response(&reply).expect("valid").header.id, 2);
+
+    // Another opcode (NOTIFY) is not a query: NOTIMP, even for a name the router serves.
+    let mut notify = DnsPacketBuilder::query("printer", DnsRecordType::A)
+        .with_id(3)
+        .build_bytes();
+    notify[2] |= 4 << 3;
+    handle.inject(notify, client).await;
+    let (reply, _) = timeout(Duration::from_secs(2), handle.recv_reply())
+        .await
+        .expect("an answer to NOTIFY")
+        .expect("reply");
+    let resp = parse_response(&reply).expect("valid");
+    assert_eq!((resp.header.id, resp.header.opcode), (3, 4));
+    assert_eq!(resp.header.rcode, DnsResponseCode::NotImp);
+    assert!(resp.answers.is_empty());
     ctx.terminate();
 }
 

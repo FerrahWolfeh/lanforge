@@ -58,6 +58,12 @@ impl<'a> WireHeader<'a> {
 
     #[inline]
     #[must_use]
+    pub fn opcode(&self) -> u8 {
+        (self.data[2] & 0x78) >> 3
+    }
+
+    #[inline]
+    #[must_use]
     pub fn tc(&self) -> bool {
         (self.data[2] & 0x02) != 0
     }
