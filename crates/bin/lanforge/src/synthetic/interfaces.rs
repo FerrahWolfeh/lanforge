@@ -7,6 +7,7 @@ use lanforge_core::service::{
     AsyncService, Condition, LanforgeService, RestartPolicy, RuntimeClass, ServiceCommand,
     ServiceHandle, ServiceSpec,
 };
+use lanforge_discovery::refresh_interface;
 use lanforge_types::network::snapshot::{InterfaceSnapshot, LinkInfo};
 use lanforge_types::network::subnet::IpSubnet;
 use lanforge_types::system::{DegradedReason, ServiceId};
@@ -28,13 +29,52 @@ pub struct InterfacesService {
     lan_iface: String,
     /// Kernel link and address notifications: a rescan runs on each, instead of polling.
     netlink: broadcast::Receiver<NetlinkRawMessage>,
+    /// Reads the addresses of `lan_ifindexes` (`refresh_interface`).
+    rtnl: rtnetlink::Handle,
+    /// The LAN interfaces whose addresses the context tracks (`interface_ips`: RA, DHCP, DNS).
+    lan_ifindexes: Vec<u32>,
 }
 
 impl InterfacesService {
     /// Creates a new `InterfacesService` instance fed by the netlink dispatcher.
     #[must_use]
-    pub const fn new(lan_iface: String, netlink: broadcast::Receiver<NetlinkRawMessage>) -> Self {
-        Self { lan_iface, netlink }
+    pub const fn new(
+        lan_iface: String,
+        netlink: broadcast::Receiver<NetlinkRawMessage>,
+        rtnl: rtnetlink::Handle,
+        lan_ifindexes: Vec<u32>,
+    ) -> Self {
+        Self {
+            lan_iface,
+            netlink,
+            rtnl,
+            lan_ifindexes,
+        }
+    }
+
+    /// Reads again the addresses of the LAN interfaces `ifindex` names (all of them for `None`)
+    /// into the context. Runs on each address notification, at start and after missed
+    /// notifications: whatever else runs, the LAN addresses never stay stale (RA would keep
+    /// advertising a withdrawn prefix).
+    async fn refresh_addresses(&self, ctx: &LanforgeContext, ifindex: Option<u32>) {
+        for &index in &self.lan_ifindexes {
+            if ifindex.is_some_and(|i| i != index) {
+                continue;
+            }
+            if let Err(e) = refresh_interface(&self.rtnl, index, ctx).await {
+                warn!("Failed to read the addresses of interface {index}: {e}");
+            }
+        }
+    }
+
+    /// The interface an address notification is about.
+    const fn address_ifindex(msg: &NetlinkRawMessage) -> Option<u32> {
+        match &msg.0.payload {
+            NetlinkPayload::InnerMessage(
+                RouteNetlinkMessage::NewAddress(addr) | RouteNetlinkMessage::DelAddress(addr),
+            ) => Some(addr.header.index),
+            _ => None,
+        }
     }
 
     /// Whether a netlink message can change the snapshot (a link or an address came or went);
@@ -120,6 +160,7 @@ impl LanforgeService for InterfacesService {
 impl AsyncService for InterfacesService {
     async fn serve(&mut self, ctx: &LanforgeContext, h: &ServiceHandle) -> Result<(), CoreError> {
         let mut generation = 1u64;
+        self.refresh_addresses(ctx, None).await;
         let mut snapshot = Self::scan_interfaces(generation);
         ctx.set_interfaces_snapshot(snapshot.clone());
 
@@ -154,10 +195,14 @@ impl AsyncService for InterfacesService {
                 }
                 msg = self.netlink.recv() => {
                     match msg {
-                        Ok(msg) if Self::touches_links(&msg) => {}
+                        Ok(msg) if Self::touches_links(&msg) => {
+                            if let Some(index) = Self::address_ifindex(&msg) {
+                                self.refresh_addresses(ctx, Some(index)).await;
+                            }
+                        }
                         Ok(_) => continue,
-                        // Missed notifications: the rescan below catches up.
-                        Err(RecvError::Lagged(_)) => {}
+                        // Missed notifications: the rescans below catch up.
+                        Err(RecvError::Lagged(_)) => self.refresh_addresses(ctx, None).await,
                         Err(RecvError::Closed) => {
                             warn!("Netlink dispatcher closed; interfaces observer stops");
                             break;
