@@ -990,6 +990,34 @@ impl WireResponseWriter {
         }
     }
 
+    /// The largest UDP reply sent to a client: what it takes (512 bytes without EDNS, RFC 1035
+    /// §4.2.1), and never more than 1232 bytes, which crosses any path unfragmented (DNS Flag
+    /// Day 2020).
+    #[must_use]
+    pub fn udp_limit(edns: Option<WireOptScanner>) -> usize {
+        edns.map_or(512, |o| usize::from(o.max_payload).clamp(512, 1232))
+    }
+
+    /// Cuts a reply too large for a UDP client (see [`Self::udp_limit`]) down to its header and
+    /// question with TC set, so the client asks again over TCP (RFC 1035 §4.2.1, RFC 6891
+    /// §7). A partial record set would be taken as the whole.
+    pub fn fit_udp(resp: &mut Vec<u8>, edns: Option<WireOptScanner>) {
+        if resp.len() <= Self::udp_limit(edns) || resp.len() < 12 {
+            return;
+        }
+        let question_end = WireQuestion::parse(resp).map_or(12, |q| q.data.len());
+        resp.truncate(question_end);
+        resp[2] |= 0x02; // TC
+        if question_end == 12 {
+            resp[4..6].fill(0); // QDCOUNT
+        }
+        resp[6..12].fill(0); // AN/NS/AR
+        if let Some(opt) = edns {
+            resp[11] = 1;
+            Self::write_opt(resp, opt);
+        }
+    }
+
     /// Writes the query's spelling of the name into the question of `resp`, a reply to the same
     /// name in any case: a client that randomizes the case (DNS 0x20) checks the echo, and the
     /// records point at it.
@@ -1676,6 +1704,49 @@ mod tests {
         let msg = WireDecoder::new(&resp6).decode_message().expect("mixed");
         let types: Vec<_> = msg.answers.iter().map(|r| r.rtype).collect();
         assert_eq!(types, [DnsRecordType::A, DnsRecordType::AAAA]);
+    }
+
+    /// A reply larger than the client takes is cut to its question with TC set (it asks
+    /// again over TCP); one that fits is untouched. Without EDNS the limit is 512 bytes, with it
+    /// the client's size, at most 1232.
+    #[test]
+    fn a_reply_too_large_for_udp_is_cut_to_its_question_with_tc() {
+        let query_data =
+            b"\x56\x78\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03app\x03lan\x00\x00\x01\x00\x01";
+        let question = WireQuestion::parse(query_data).unwrap();
+        let ips: Vec<_> = (0..40u8)
+            .map(|i| IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)))
+            .collect();
+        let reply = |edns| {
+            let mut resp = Vec::new();
+            WireResponseWriter::write_ip_response(
+                query_data, &question, &ips, 60, edns, true, &mut resp,
+            );
+            resp
+        };
+        let edns = |max_payload| {
+            Some(WireOptScanner {
+                max_payload,
+                dnssec_ok: false,
+            })
+        };
+        let full = reply(None).len(); // 40 records: over 512, under 1232
+        assert!((513..1232).contains(&full), "{full}");
+
+        for (client, fits) in [(None, false), (edns(4096), true), (edns(600), false)] {
+            let mut resp = reply(client);
+            let before = resp.clone();
+            WireResponseWriter::fit_udp(&mut resp, client);
+            let msg = WireDecoder::new(&resp).decode_message().expect("valid");
+            if fits {
+                assert_eq!(resp, before, "untouched");
+            } else {
+                assert!(msg.header.tc, "TC");
+                assert!(msg.answers.is_empty(), "no partial record set");
+                assert_eq!(msg.questions.len(), 1);
+                assert_eq!(msg.header.arcount, u16::from(client.is_some()), "OPT kept");
+            }
+        }
     }
 
     #[test]
