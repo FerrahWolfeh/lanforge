@@ -65,9 +65,10 @@ pub struct IpPool {
 }
 
 impl IpPool {
-    /// Creates a new pool from a list of range configurations.
+    /// Creates a new pool from a list of range configurations. `own` are the server's own
+    /// addresses (its identifier, the router): out of the pool for good, whatever a range covers.
     #[must_use]
-    pub fn new(pools: Vec<Dhcpv4Pool>) -> Self {
+    pub fn new(pools: Vec<Dhcpv4Pool>, own: &[Ipv4Addr]) -> Self {
         let mut available = RoaringBitmap::new();
         for pool in &pools {
             if pool.range_start <= pool.range_end {
@@ -81,6 +82,9 @@ impl IpPool {
             }
         }
 
+        for ip in own {
+            available.remove(u32::from(*ip));
+        }
         let all_pool_ips = available.clone();
         let total_size = u32::try_from(all_pool_ips.len()).unwrap_or(0);
 
@@ -389,11 +393,14 @@ mod tests {
     fn pool() -> (IpPool, LanforgeContext) {
         let ctx = init_test_context().0;
         (
-            IpPool::new(vec![Dhcpv4Pool {
-                range_start: Ipv4Addr::new(192, 168, 0, 100),
-                range_end: Ipv4Addr::new(192, 168, 0, 105),
-                ..Default::default()
-            }]),
+            IpPool::new(
+                vec![Dhcpv4Pool {
+                    range_start: Ipv4Addr::new(192, 168, 0, 100),
+                    range_end: Ipv4Addr::new(192, 168, 0, 105),
+                    ..Default::default()
+                }],
+                &[],
+            ),
             ctx,
         )
     }
@@ -478,14 +485,48 @@ mod tests {
         );
     }
 
+    /// The server's own addresses are never leased when a range covers them, also after the
+    /// pool is rebuilt from the leases (`reconcile_active`).
+    #[test]
+    fn own_addresses_are_never_leased() {
+        let ctx = init_test_context().0;
+        let router = Ipv4Addr::new(192, 168, 1, 100);
+        let mut p = IpPool::new(
+            vec![Dhcpv4Pool {
+                range_start: router,
+                range_end: Ipv4Addr::new(192, 168, 1, 101),
+                ..Default::default()
+            }],
+            &[router],
+        );
+        p.reconcile_active(&ctx);
+        p.release(&router);
+        assert_eq!(p.stats().0, 1, "the router is not counted");
+        let first = p.allocate(&ctx, mac(1), None);
+        assert_eq!(first, Some(Ipv4Addr::new(192, 168, 1, 101)));
+        let _ = ctx.apply(grant(
+            mac(1),
+            Ipv4Addr::new(192, 168, 1, 101),
+            SystemTime::now() + Duration::from_hours(1),
+        ));
+        assert_eq!(
+            p.allocate(&ctx, mac(2), Some(router)),
+            None,
+            "pool exhausted"
+        );
+    }
+
     /// A declined address returns to the pool only after the 2h quarantine.
     #[test]
     fn declined_ip_is_released_after_the_quarantine() {
-        let mut p = IpPool::new(vec![Dhcpv4Pool {
-            range_start: Ipv4Addr::new(192, 168, 1, 100),
-            range_end: Ipv4Addr::new(192, 168, 1, 100),
-            ..Default::default()
-        }]);
+        let mut p = IpPool::new(
+            vec![Dhcpv4Pool {
+                range_start: Ipv4Addr::new(192, 168, 1, 100),
+                range_end: Ipv4Addr::new(192, 168, 1, 100),
+                ..Default::default()
+            }],
+            &[],
+        );
         let ip = Ipv4Addr::new(192, 168, 1, 100);
 
         p.decline(ip);
@@ -521,7 +562,7 @@ mod tests {
             range_end: Ipv4Addr::new(192, 168, 1, 150),
             ..Default::default()
         };
-        let p = IpPool::new((0..2).map(dup).collect());
+        let p = IpPool::new((0..2).map(dup).collect(), &[]);
         assert_eq!(p.stats(), (51, 0, 51, 0.0));
     }
 
@@ -551,11 +592,14 @@ mod tests {
 
     #[test]
     fn test_is_valid_dynamic_ip_subnet_alignment() {
-        let p = IpPool::new(vec![Dhcpv4Pool {
-            range_start: Ipv4Addr::new(10, 0, 1, 100),
-            range_end: Ipv4Addr::new(10, 0, 1, 200),
-            ..Default::default()
-        }]);
+        let p = IpPool::new(
+            vec![Dhcpv4Pool {
+                range_start: Ipv4Addr::new(10, 0, 1, 100),
+                range_end: Ipv4Addr::new(10, 0, 1, 200),
+                ..Default::default()
+            }],
+            &[],
+        );
 
         let mask_22 = Ipv4Addr::new(255, 255, 252, 0); // /22: 10.0.0.0 - 10.0.3.255
         let gw_22 = Ipv4Addr::new(10, 0, 3, 1);
