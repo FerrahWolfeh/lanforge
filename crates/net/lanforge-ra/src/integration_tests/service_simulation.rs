@@ -30,7 +30,8 @@ const LAN: u32 = 2;
 
 const RS: [u8; 8] = [133, 0, 0, 0, 0, 0, 0, 0];
 
-const WAIT: Duration = Duration::from_millis(1000);
+/// Longer than `MIN_DELAY_BETWEEN_RAS`: a triggered burst waits 3 s after the last multicast RA.
+const WAIT: Duration = Duration::from_millis(4000);
 
 fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     let bus = Arc::new(EventBus::new());
