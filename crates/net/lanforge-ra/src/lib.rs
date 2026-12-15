@@ -667,7 +667,13 @@ impl RaService {
             tokio::select! {
                 cmd = h.next_command() => {
                     match cmd {
-                        ServiceCommand::Stop | ServiceCommand::Shutdown => return Ok(RunResult::Shutdown),
+                        // An admin stop withdraws the router; a daemon shutdown may be a restart, and
+                        // clients must keep their default route across it.
+                        ServiceCommand::Stop => {
+                            Self::send_final_ra(ctx, &current_cfg, &state);
+                            return Ok(RunResult::Shutdown);
+                        }
+                        ServiceCommand::Shutdown => return Ok(RunResult::Shutdown),
                         ServiceCommand::Restart => {
                             h.request_restart();
                             return Ok(RunResult::Shutdown);
@@ -712,6 +718,7 @@ impl RaService {
                                 info!("Server config updated in place");
                                 current_cfg.update_from_server_config(&delta.new);
                                 if !delta.new.enabled || current_cfg.prefixes.is_empty() {
+                                    Self::send_final_ra(ctx, &current_cfg, &state);
                                     return Ok(RunResult::ConfigChanged);
                                 }
                                 state.initial_sent = 0;
@@ -733,6 +740,7 @@ impl RaService {
                                 info!("RA prefix configuration updated in place — sending immediate RA burst");
                                 current_cfg.prefixes.clone_from(&(*delta.new));
                                 if current_cfg.prefixes.is_empty() {
+                                    Self::send_final_ra(ctx, &current_cfg, &state);
                                     return Ok(RunResult::ConfigChanged);
                                 }
                                 state.initial_sent = 0;
@@ -864,6 +872,26 @@ struct RaContext<'a> {
 }
 
 impl RaService {
+    /// RFC 4861 §6.2.5: an interface that stops advertising sends a final multicast RA with
+    /// Router Lifetime 0, so hosts drop this router as their default at once instead of keeping
+    /// it for the rest of the advertised lifetime.
+    fn send_final_ra(ctx: RaContext<'_>, cfg: &RaConfig, state: &RaState) {
+        let mut last = cfg.clone();
+        last.lifetime = Some(Duration::ZERO);
+        match send_ra_internal(
+            ctx.lctx,
+            ctx.transport,
+            &last,
+            ctx.mac,
+            ctx.iface_index,
+            None,
+            state,
+        ) {
+            Ok(()) => info!("Sent final RA (router lifetime 0)"),
+            Err(e) => warn!("Final RA not sent: {e:?}"),
+        }
+    }
+
     fn perform_periodic_ra(
         ctx: RaContext<'_>,
         cfg: &RaConfig,
