@@ -134,12 +134,28 @@ pub fn build_ra_packet(
     }
 
     // ── Deprecated Prefixes (RFC 4861 §6.2.4 / §6.2.6) ───────────────────
+    // Same length and L/A flags the prefix was advertised with (the config entry it came
+    // from), so a deprecation never turns on SLAAC for a prefix that had A=0. Never R: the
+    // address is the prefix, not this router's.
     for &(addr, remaining_valid) in deprecated_prefixes {
+        let is_ula = addr.segments()[0] & 0xfe00 == 0xfc00;
+        let source = cfg.prefixes.iter().find(|pc| match pc.source {
+            PrefixSource::AutoGua => !is_ula,
+            PrefixSource::AutoUla | PrefixSource::Ula => is_ula,
+            PrefixSource::Static => false,
+        });
+        let (len, on_link, autonomous) = source.map_or((64, true, true), |pc| {
+            (pc.prefix_len, pc.on_link, pc.autonomous)
+        });
         push_prefix_option_raw(
             &mut p,
             &addr,
-            64,
-            PrefixOptionFlags::ALL,
+            len,
+            PrefixOptionFlags {
+                on_link,
+                autonomous,
+                router_addr: false,
+            },
             remaining_valid,
             0,
         );
@@ -224,13 +240,6 @@ pub struct PrefixOptionFlags {
 }
 
 impl PrefixOptionFlags {
-    /// All three PIO flags enabled (`L | A | R`).
-    pub const ALL: Self = Self {
-        on_link: true,
-        autonomous: true,
-        router_addr: true,
-    };
-
     fn to_byte(self) -> u8 {
         (u8::from(self.on_link) << 7)
             | (u8::from(self.autonomous) << 6)
@@ -482,6 +491,29 @@ mod tests {
         let opts = ra_options(&pkt);
         assert_eq!(opts[1].0, 5);
         assert_eq!(opts[1].1, [5u8, 1, 0, 0, 0, 0, 0x05, 0xD4]);
+
+        // A deprecated prefix keeps the length and L/A flags of the entry it was advertised
+        // by (A=0 here: DHCPv6-only), and never R (its address is not this router's).
+        let mut dhcp_only = RAPrefix::gua_dynamic();
+        dhcp_only.autonomous = false;
+        let cfg = RaConfig {
+            prefixes: vec![RAPrefix::ula("fd00::"), dhcp_only],
+            ..Default::default()
+        };
+        let old_gua: Ipv6Addr = "2001:db8:dead:1::".parse().unwrap();
+        let pkt = build_ra_packet(&cfg, mac, None, None, &[(old_gua, 600)], &[]);
+        let old_pio = ra_options(&pkt)
+            .into_iter()
+            .filter(|(kind, _)| *kind == 3)
+            .map(|(_, o)| o)
+            .find(|o| Ipv6Addr::from(<[u8; 16]>::try_from(&o[16..32]).unwrap()) == old_gua)
+            .expect("deprecated PIO");
+        assert_eq!((old_pio[2], old_pio[3]), (64, 0x80), "/64, L only");
+        assert_eq!(
+            &old_pio[4..12],
+            &[0, 0, 0x02, 0x58, 0, 0, 0, 0],
+            "valid 600, pref 0"
+        );
     }
 
     /// Without configured RDNSS servers the router's own address is advertised (while DNS
