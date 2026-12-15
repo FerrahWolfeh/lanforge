@@ -9,7 +9,9 @@ use lanforge_core::context::LanforgeContext;
 use parking_lot::RwLock;
 use tracing::{debug, warn};
 
-use lanforge_dns_wire::{WireHeader, WireOptScanner, WireQuestion, WireResponseWriter};
+use lanforge_dns_wire::{
+    SoaResponseArgs, WireHeader, WireOptScanner, WireQuestion, WireResponseWriter,
+};
 use lanforge_types::network::dns::DnsRecordType;
 use lanforge_types::network::dns::adblock::{
     AdblockPolicy, BlockingMode, ClientSelector, FilterAction, FilterMatch, FilterOrigin,
@@ -517,33 +519,41 @@ impl AdBlocker {
         let edns = WireOptScanner::scan(data, header, question);
         let ra = !ctx.recursive.is_empty();
         let config = *self.config.read();
-
-        match config.mode {
-            BlockingMode::NxDomain => {
-                WireResponseWriter::write_error_response(data, question, 3, edns, ra, resp);
-            }
-            BlockingMode::NullIp => {
-                let qtype = DnsRecordType::from(question.qtype());
-                let ip = if qtype == DnsRecordType::AAAA {
-                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-                } else {
-                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-                };
-                WireResponseWriter::write_ip_response(data, question, &[ip], 3600, edns, ra, resp);
-            }
-            BlockingMode::CustomIp => {
-                let qtype = DnsRecordType::from(question.qtype());
-                let ip = if qtype == DnsRecordType::AAAA {
-                    IpAddr::V6(config.ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED))
-                } else {
-                    IpAddr::V4(config.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED))
-                };
-                WireResponseWriter::write_ip_response(data, question, &[ip], 3600, edns, ra, resp);
-            }
+        // A blocked name does not exist, or has no records of the asked type: either way with
+        // an SOA, so the client caches the negative answer (RFC 2308 §5).
+        let negative = |rcode: u8, resp: &mut Vec<u8>| {
+            WireResponseWriter::write_soa_response(
+                SoaResponseArgs {
+                    query_data: data,
+                    question,
+                    rcode,
+                    zone: None,
+                    ttl: ctx.cfg.ttl,
+                    answer: false,
+                    edns,
+                    ra,
+                },
+                resp,
+            );
+        };
+        let (v4, v6) = match config.mode {
+            BlockingMode::NxDomain => return negative(3, resp),
             BlockingMode::Refused => {
-                WireResponseWriter::write_error_response(data, question, 5, edns, ra, resp);
+                return WireResponseWriter::write_error_response(data, question, 5, edns, ra, resp);
             }
-        }
+            BlockingMode::NullIp => (Ipv4Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED),
+            BlockingMode::CustomIp => (
+                config.ipv4.unwrap_or(Ipv4Addr::UNSPECIFIED),
+                config.ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED),
+            ),
+        };
+        // An address only answers an address query; any other type (HTTPS, TXT) is NODATA.
+        let ip = match DnsRecordType::from(question.qtype()) {
+            DnsRecordType::A | DnsRecordType::ANY => IpAddr::V4(v4),
+            DnsRecordType::AAAA => IpAddr::V6(v6),
+            _ => return negative(0, resp),
+        };
+        WireResponseWriter::write_ip_response(data, question, &[ip], 3600, edns, ra, resp);
     }
 }
 
