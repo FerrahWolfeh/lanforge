@@ -520,6 +520,43 @@ async fn firewall_get_serves_an_empty_external_zone_as_written() {
     assert!(external.interfaces.is_empty(), "{:?}", external.interfaces);
 }
 
+/// An API write rebuilds `[hosts]` from the live hosts, so it must not run while the section
+/// on disk holds what the daemon left out (an entry it refused) or hand edits not reloaded:
+/// they were silently dropped from the file.
+#[tokio::test]
+async fn hosts_are_not_rewritten_over_what_the_daemon_left_out() {
+    let nas = "[hosts.nas]\nmac = \"02:00:00:00:05:01\"\nv4 = \"192.168.0.128\"\n";
+    let broken = format!("{nas}\n[hosts.tv]\nmac = \"not-a-mac\"\n");
+    let (client, _dir, path) = offline_file(&broken);
+    reload(&client).await;
+    assert_eq!(
+        client.ctx.static_hosts().len(),
+        1,
+        "the broken entry is left out"
+    );
+    let rename = |c: &ClientContext| c.change_hosts(|h| h[0].hostname = "storage".to_string());
+
+    assert!(
+        rename(&client).is_err(),
+        "refused while [hosts] has a problem"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), broken, "file untouched");
+
+    fs::write(&path, nas).unwrap();
+    reload(&client).await;
+    rename(&client).expect("fixed and reloaded: written");
+    assert!(fs::read_to_string(&path).unwrap().contains("storage"));
+
+    // A hand edit not reloaded yet is not overwritten either.
+    let edited = format!(
+        "{}\n[hosts.tv]\nmac = \"02:00:00:00:05:02\"\n",
+        fs::read_to_string(&path).unwrap()
+    );
+    fs::write(&path, &edited).unwrap();
+    assert!(client.change_hosts(|h| h.clear()).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+}
+
 /// Renaming a static host keeps everything that names it: `dev:<old>` in port forwards, DNS
 /// rewrites and adblock groups becomes `dev:<new>`, in the file and in what runs.
 #[tokio::test]
