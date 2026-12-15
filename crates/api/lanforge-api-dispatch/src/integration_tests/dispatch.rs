@@ -95,7 +95,6 @@ async fn hosts_list_leaves_out_dynamic_devices() {
             v6_suffix: FieldUpdate::NoChange,
             origin: Origin::Static,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
         }),
     };
@@ -184,7 +183,6 @@ async fn system_config_export_imports_back_with_its_hosts() {
             v4_static: FieldUpdate::Set("192.168.1.1".parse().unwrap()),
             v6_suffix: FieldUpdate::NoChange,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
             origin: Origin::System,
         }),
@@ -945,6 +943,15 @@ async fn host_changes_are_written_to_the_config_file() {
     assert_eq!(dev.origin, Origin::Dynamic);
     assert!(client_ctx.ctx.static_hosts().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    // The DNS fallback name is derived from the MAC, not set.
+    let res = client_ctx
+        .handle_host_set(mac, "dns_fallback".into(), "laptop".into())
+        .await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    assert_eq!(
+        client_ctx.ctx.get_device(&mac).unwrap().dns_fallback,
+        "host-04d9f50a2594"
+    );
     // An empty DUID clears it (it was ignored).
     let res = client_ctx
         .handle_host_set(mac, "duid".into(), String::new())

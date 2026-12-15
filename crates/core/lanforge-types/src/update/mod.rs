@@ -39,7 +39,6 @@ pub struct CliHostUpdate {
     pub v4_static: FieldUpdate<Ipv4Addr>,
     pub v6_suffix: FieldUpdate<Ipv6AddrOrSuffix>,
     pub boot_file: FieldUpdate<String>,
-    pub dns_fallback: FieldUpdate<String>,
     pub class: FieldUpdate<DeviceClass>,
     pub origin: Origin,
 }

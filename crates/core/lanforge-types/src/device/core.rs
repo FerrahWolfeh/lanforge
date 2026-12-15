@@ -1137,9 +1137,6 @@ impl Device {
         } else if update.boot_file == FieldUpdate::Clear {
             self.identity_mut().boot_file = None;
         }
-        if let FieldUpdate::Set(df) = update.dns_fallback {
-            self.identity_mut().dns_fallback = df;
-        }
         if let FieldUpdate::Set(c) = update.class {
             self.identity_mut().class = c;
             result = AdminChange::Classified { class: c };

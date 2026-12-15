@@ -120,7 +120,6 @@ fn the_router_itself_is_not_made_a_static_host() {
             v4_static: router.v4.into(),
             v6_suffix: FieldUpdate::NoChange,
             boot_file: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
             origin: Origin::System,
         }),

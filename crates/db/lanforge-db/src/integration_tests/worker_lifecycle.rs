@@ -235,7 +235,6 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });
@@ -249,7 +248,6 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });
@@ -277,7 +275,6 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::Set(DeviceClass::Printer),
             }),
         });

@@ -732,7 +732,6 @@ mod tests {
                 v6_suffix: FieldUpdate::Set(Ipv6AddrOrSuffix::parse("::dead:beef").unwrap()),
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         });

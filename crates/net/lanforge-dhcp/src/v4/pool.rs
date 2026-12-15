@@ -412,7 +412,6 @@ mod tests {
                 v6_suffix: FieldUpdate::NoChange,
                 origin: Origin::Static,
                 boot_file: FieldUpdate::NoChange,
-                dns_fallback: FieldUpdate::NoChange,
                 class: FieldUpdate::NoChange,
             }),
         }

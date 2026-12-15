@@ -113,16 +113,6 @@ impl ClientContext {
                 v6: None,
                 boot_file: device.as_ref().and_then(|d| d.boot_file.clone()),
             });
-        let mut device_only = CliHostUpdate {
-            hostname: FieldUpdate::NoChange,
-            duid: FieldUpdate::NoChange,
-            v4_static: FieldUpdate::NoChange,
-            v6_suffix: FieldUpdate::NoChange,
-            boot_file: FieldUpdate::NoChange,
-            class: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
-            origin: Origin::Static,
-        };
         let invalid = |what: &str| Response::Rejected {
             error: format!("'{value}' is not {what}"),
         };
@@ -151,7 +141,6 @@ impl ClientContext {
                 let file = value.replace('\0', "").trim().to_string();
                 host.boot_file = (!file.is_empty()).then_some(file);
             }
-            "dns_fallback" => device_only.dns_fallback = FieldUpdate::Set(value.clone()),
             "ignore_dns_log" => {
                 let ign = value.parse::<bool>().unwrap_or(false);
                 let _ = self
@@ -209,18 +198,6 @@ impl ClientContext {
             Ok(p) => p,
             Err(e) => return not_saved(e),
         };
-        let has_device_only = device_only.dns_fallback != FieldUpdate::NoChange;
-        if has_device_only
-            && !self.ctx.apply(DeviceUpdate::CliHostUpdated {
-                mac,
-                update: Box::new(device_only),
-            })
-        {
-            return Response::Error {
-                error: "Failed to update device in memory".to_string(),
-            };
-        }
-
         Response::Success(SimpleSuccess {
             message: persisted.message("Host field"),
         })
@@ -242,7 +219,6 @@ impl ClientContext {
             v6_suffix: FieldUpdate::NoChange,
             boot_file: FieldUpdate::NoChange,
             class: FieldUpdate::NoChange,
-            dns_fallback: FieldUpdate::NoChange,
             origin: device.map_or(Origin::Dynamic, |d| d.origin),
         };
         if field == "duid" {
