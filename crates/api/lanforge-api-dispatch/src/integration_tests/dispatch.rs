@@ -945,6 +945,12 @@ async fn host_changes_are_written_to_the_config_file() {
     assert_eq!(dev.origin, Origin::Dynamic);
     assert!(client_ctx.ctx.static_hosts().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    // An empty DUID clears it (it was ignored).
+    let res = client_ctx
+        .handle_host_set(mac, "duid".into(), String::new())
+        .await;
+    assert!(matches!(res, Response::Success(_)), "{res:?}");
+    assert!(client_ctx.ctx.get_device(&mac).unwrap().duid.is_none());
 }
 
 /// An update without a boot file (the `WebUI` does not send one) keeps the host's.

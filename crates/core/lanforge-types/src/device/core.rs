@@ -1107,6 +1107,8 @@ impl Device {
         }
         if let FieldUpdate::Set(d) = update.duid {
             self.identity_mut().duid = Some(d);
+        } else if update.duid == FieldUpdate::Clear {
+            self.identity_mut().duid = None;
         }
         if let FieldUpdate::Set(v4) = update.v4_static {
             self.v4 = IPv4State::Static(v4);
