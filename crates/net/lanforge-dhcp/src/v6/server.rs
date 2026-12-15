@@ -590,7 +590,32 @@ impl Dhcpv6Server {
             .pool
             .allocate(&self.ctx, client_duid, iana.id, mac, requested_ip);
 
-        if !ips.is_empty() {
+        // RFC 8415 §18.3.2/§18.3.4: an IA the server assigns nothing to comes back with
+        // NoAddrsAvail (and the addresses the client named, at zero lifetimes); leaving the IA
+        // out tells the client nothing.
+        if ips.is_empty() {
+            let mut opts = DhcpOptions::new();
+            for opt in iana.opts.iter() {
+                if let DhcpOption::IAAddr(requested) = opt {
+                    opts.insert(DhcpOption::IAAddr(IAAddr {
+                        addr: requested.addr,
+                        preferred_life: 0,
+                        valid_life: 0,
+                        opts: DhcpOptions::new(),
+                    }));
+                }
+            }
+            opts.insert(DhcpOption::StatusCode(StatusCode {
+                status: Status::NoAddrsAvail,
+                msg: "No addresses available in pool".to_string(),
+            }));
+            reply.opts_mut().insert(DhcpOption::IANA(IANA {
+                id: iana.id,
+                t1: 0,
+                t2: 0,
+                opts,
+            }));
+        } else {
             let previous = self
                 .last_assignments
                 .insert((client_duid.clone(), iana.id), ips.clone());
@@ -673,6 +698,19 @@ impl Dhcpv6Server {
                 t1,
                 t2,
                 opts: ia_opts,
+            }));
+        } else {
+            // RFC 8415 §18.3.2: the IA_PD comes back with NoPrefixAvail.
+            let mut opts = DhcpOptions::new();
+            opts.insert(DhcpOption::StatusCode(StatusCode {
+                status: Status::NoPrefixAvail,
+                msg: "No prefixes available for delegation".to_string(),
+            }));
+            reply.opts_mut().insert(DhcpOption::IAPD(IAPD {
+                id: iapd.id,
+                t1: 0,
+                t2: 0,
+                opts,
             }));
         }
     }
@@ -1303,7 +1341,7 @@ mod tests {
     use crate::integration_tests::common::init_test_context;
     use dhcproto::{
         Decodable, Decoder,
-        v6::{DhcpOptions, IANA, OptionCode},
+        v6::{DhcpOptions, IANA, IAPD, OptionCode},
     };
     use lanforge_types::{
         device::{Ipv6AddrOrSuffix, Origin},
@@ -1312,12 +1350,12 @@ mod tests {
         update::{CliHostUpdate, DeviceUpdate, FieldUpdate, InterfaceState, V6LeaseUpdate},
     };
     use std::iter;
-    use tokio::time;
     use std::{collections::HashMap, time::Duration};
     use std::{
         net::{IpAddr, Ipv6Addr},
         time::SystemTime,
     };
+    use tokio::time;
 
     fn dummy_server() -> Dhcpv6Server {
         let ctx = init_test_context().0;
@@ -1496,8 +1534,23 @@ mod tests {
         status.status
     }
 
-    /// Error statuses inside the `IA_NA` (RFC 8415 §18.3): `NoAddrsAvail` for a SOLICIT with
-    /// nothing to give, `NotOnLink` for a REQUEST for an off-link address, `NoBinding` for a
+    /// The status code inside the first `IA_PD` of a reply (panics on anything else).
+    fn iapd_status(res: &HandleResult<'_>) -> Status {
+        let HandleResult::Reply(bytes, ..) = res else {
+            panic!("Expected a Reply");
+        };
+        let reply = decode_reply(bytes);
+        let Some(DhcpOption::IAPD(iapd)) = reply.opts().get(OptionCode::IAPD) else {
+            panic!("Missing IA_PD in Reply");
+        };
+        let Some(DhcpOption::StatusCode(status)) = iapd.opts.get(OptionCode::StatusCode) else {
+            panic!("Missing StatusCode in IA_PD");
+        };
+        status.status
+    }
+
+    /// Error statuses inside the IA (RFC 8415 §18.3): `NoAddrsAvail` / `NoPrefixAvail` for a
+    /// SOLICIT or REQUEST with nothing to give (a REQUEST used to leave the IAs out), `NotOnLink` for a REQUEST for an off-link address, `NoBinding` for a
     /// RENEW of an unknown IA.
     #[test]
     fn requests_that_cannot_be_served_get_an_ia_error_status() {
@@ -1530,6 +1583,32 @@ mod tests {
             &mut resp_vec,
         );
         assert_eq!(iana_status(&res), Status::NoAddrsAvail);
+
+        let mut msg = Message::new(MessageType::Request);
+        msg.opts_mut()
+            .insert(DhcpOption::ServerId(empty.server_duid.bytes.to_vec()));
+        msg.opts_mut().insert(DhcpOption::IANA(IANA {
+            id: 1,
+            t1: 0,
+            t2: 0,
+            opts: DhcpOptions::new(),
+        }));
+        msg.opts_mut().insert(DhcpOption::IAPD(IAPD {
+            id: 2,
+            t1: 0,
+            t2: 0,
+            opts: DhcpOptions::new(),
+        }));
+        let mut resp_vec = Vec::with_capacity(1024);
+        let res = empty.handle_request(
+            &msg,
+            dummy_client_duid(),
+            Some(&identity),
+            peer_ip(),
+            &mut resp_vec,
+        );
+        assert_eq!(iana_status(&res), Status::NoAddrsAvail);
+        assert_eq!(iapd_status(&res), Status::NoPrefixAvail);
 
         let mut srv = dummy_server();
         let wrong_ip: Ipv6Addr = "2001:db8::1".parse().unwrap();
