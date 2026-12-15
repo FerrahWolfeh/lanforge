@@ -3,10 +3,13 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicUsize;
+use std::thread;
 #[cfg(feature = "adblock")]
 use std::time::Duration;
 
+use tokio::runtime::Builder;
 use tokio::time::timeout;
 
 use crate::ClientContext;
@@ -555,6 +558,36 @@ async fn hosts_are_not_rewritten_over_what_the_daemon_left_out() {
     fs::write(&path, &edited).unwrap();
     assert!(client.change_hosts(|h| h.clear()).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+}
+
+/// Two edits of different fields of one host at the same time both land: each applies to the
+/// host as it is under the config change lock, not as it was read before.
+#[test]
+fn concurrent_host_field_edits_both_land() {
+    let mac: MacAddr = "02:00:00:00:05:01".parse().unwrap();
+    let rt = || Builder::new_current_thread().build().unwrap();
+    let (client, _dir, _path) = offline_file("[hosts.nas]\nmac = \"02:00:00:00:05:01\"\n");
+    rt().block_on(reload(&client));
+    for round in 1..=20u8 {
+        let ip = format!("192.168.0.{round}");
+        let name = format!("nas{round}");
+        let start = Barrier::new(2);
+        thread::scope(|s| {
+            for (field, value) in [("v4", &ip), ("hostname", &name)] {
+                let (client, start) = (client.clone(), &start);
+                s.spawn(move || {
+                    start.wait();
+                    rt().block_on(client.handle_host_set(mac, field.into(), value.clone()))
+                });
+            }
+        });
+        let host = client.ctx.static_hosts().remove(0);
+        assert_eq!(
+            (host.hostname, host.v4.map(|v| v.to_string())),
+            (name, Some(ip)),
+            "round {round}"
+        );
+    }
 }
 
 /// Renaming a static host keeps everything that names it: `dev:<old>` in port forwards, DNS
