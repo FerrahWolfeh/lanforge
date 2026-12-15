@@ -30,7 +30,8 @@ const LAN: u32 = 2;
 
 const RS: [u8; 8] = [133, 0, 0, 0, 0, 0, 0, 0];
 
-const WAIT: Duration = Duration::from_millis(1000);
+/// Longer than `MIN_DELAY_BETWEEN_RAS`: a triggered burst waits 3 s after the last multicast RA.
+const WAIT: Duration = Duration::from_millis(4000);
 
 fn create_test_context() -> (LanforgeContext, Arc<EventBus>) {
     let bus = Arc::new(EventBus::new());
@@ -63,6 +64,11 @@ fn rdnss_servers(ra: &[u8]) -> Vec<Ipv6Addr> {
         .flat_map(|(_, o)| o[8..].chunks(16))
         .map(|c| Ipv6Addr::from(<[u8; 16]>::try_from(c).unwrap()))
         .collect()
+}
+
+/// The Router Lifetime field of an RA (RFC 4861 §4.2).
+fn router_lifetime(ra: &[u8]) -> u16 {
+    u16::from_be_bytes([ra[6], ra[7]])
 }
 
 /// `(valid, preferred)` of `prefix` in `ra`, if advertised.
@@ -195,6 +201,7 @@ async fn test_ra_inert_full_lifecycle() {
         .expect("Timeout waiting for initial inert RA")
         .expect("RA channel closed unexpectedly");
     assert_eq!(startup_ra[0], 134, "ICMPv6 type 134 (Router Advertisement)");
+    assert_eq!(router_lifetime(&startup_ra), 1800);
     assert!(dst.ip().is_multicast());
     assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Online);
     let st = ctx.ra_status().expect("status published");
@@ -211,7 +218,7 @@ async fn test_ra_inert_full_lifecycle() {
     inject(&handle, client_ip).await;
 
     // RFC 4861 §6.2.6: answered after a random delay of up to 500 ms. A periodic multicast of
-    // the startup burst (random 0..16 s) may come first; the unicast one is what is awaited.
+    // the startup burst (3..16 s) may come first; the unicast one is what is awaited.
     let unicast_dst = timeout(WAIT, async {
         loop {
             let (ra, dst) = handle.recv_reply().await.expect("RA channel closed");
@@ -253,7 +260,25 @@ async fn test_ra_inert_full_lifecycle() {
     assert_eq!((st.sent_unicast_ras, st.received_solicitations), (1, 1));
     assert!(st.sent_multicast_ras >= 1);
 
-    shutdown(&bus, task).await;
+    // Disabling the RA withdraws the router (RFC 4861 §6.2.5): a final multicast RA with
+    // Router Lifetime 0, so hosts do not keep it as their default for up to 1800 s.
+    let mut disabled = ctx.get_ra_server_config();
+    disabled.enabled = false;
+    ctx.update_ra_server_config(disabled);
+    timeout(WAIT, async {
+        loop {
+            let (ra, dst) = handle.recv_reply().await.expect("RA channel closed");
+            if dst.ip().is_multicast() && router_lifetime(&ra) == 0 {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a final RA with router lifetime 0");
+
+    // Now dormant: it waits for the supervisor's command, which this bare handle never sends.
+    task.abort();
+    let _ = task.await;
 }
 
 /// RA follows the LAN prefix (delegated by the OS), never the WAN link prefix, and a prefix

@@ -289,20 +289,9 @@ impl Dhcpv6Service {
             server.pool.reserve_statics(ula_ips);
         }
 
-        // Seed with active dynamic leases from context
-        let active_dynamic_ips: Vec<Ipv6Addr> = self.ctx.with_state(|state| {
-            state
-                .devices
-                .values()
-                .flat_map(|dev| {
-                    dev.v6.iter().filter_map(|s| match s {
-                        IPv6State::Dynamic(lease) => Some(lease.ip),
-                        _ => None,
-                    })
-                })
-                .collect()
-        });
-        server.pool.reserve_statics(active_dynamic_ips);
+        // Active dynamic leases are not reserved here: the allocator already skips an address
+        // the state binds to another client, and a reservation would outlive the lease (never
+        // removed, so every restart took the then-active addresses out of the pool for good).
 
         // Re-sync GUA from global state (honoring configured interface)
         if let Some(ifindex) = self.served_ifindex(&current_cfg.iface)
@@ -740,9 +729,7 @@ fn apply_learned_state(
 
     // 2. Process IA_PD (Prefix Delegation)
     for &iaid in assigned_ias.pd.iter().filter(|_| binding) {
-        let assigned_prefix = learned_duid
-            .as_ref()
-            .and_then(|duid| server.pool.lookup_prefix(ctx, duid, iaid));
+        let assigned_prefix = learned_duid.and_then(|duid| server.last_prefix_for(duid, iaid));
 
         if let (Some(duid), Some((prefix, len))) = (learned_duid, assigned_prefix) {
             updates.push(DeviceUpdate::V6PrefixAssigned(Box::new(V6PrefixUpdate {
@@ -756,14 +743,9 @@ fn apply_learned_state(
         }
     }
 
-    // 3. Process Released/Declined IA_NAs and IA_PDs
+    // 3. Process Released/Declined IA_NAs and IA_PDs.
     if let Some(mac) = opt_mac {
-        for &iaid in &released_ias.na {
-            updates.push(DeviceUpdate::LeaseReleased {
-                mac,
-                target: LeaseTarget::V6 { iaid },
-            });
-        }
+        released_na_updates(ctx, mac, learned_duid, released_ias, &mut updates);
         for &iaid in &released_ias.pd {
             updates.push(DeviceUpdate::LeaseReleased {
                 mac,
@@ -777,10 +759,58 @@ fn apply_learned_state(
     }
 }
 
+/// The addresses a client gave back (Release/Decline) leave their IA's binding; the IA goes
+/// only when none is left (a declined GUA must not take the IA's healthy ULA with it, or the
+/// client's next Renew gets `NoBinding`).
+fn released_na_updates(
+    ctx: &LanforgeContext,
+    mac: MacAddr,
+    learned_duid: Option<&Duid>,
+    released_ias: &server::AssignedIAs,
+    updates: &mut SmallVec<[DeviceUpdate; 4]>,
+) {
+    for &iaid in &released_ias.na {
+        let (kept, known_duid) = ctx.with_state(|state| {
+            state.devices.get(&mac).map_or((Vec::new(), None), |dev| {
+                let kept: Vec<(Ipv6Addr, u32)> = dev
+                    .v6
+                    .iter()
+                    .filter_map(|s| match s {
+                        IPv6State::Dynamic(l)
+                            if l.iaid == iaid && !released_ias.released_addrs.contains(&l.ip) =>
+                        {
+                            Some((l.ip, l.expires))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (kept, dev.duid.clone())
+            })
+        });
+        let expires = kept.iter().map(|&(_, e)| e).max();
+        match (expires, learned_duid.cloned().or(known_duid)) {
+            (Some(expires), Some(duid)) => {
+                updates.push(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+                    mac: Some(mac),
+                    expires: SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(expires)),
+                    duid,
+                    iaid,
+                    ips: kept.into_iter().map(|(ip, _)| ip).collect(),
+                })));
+            }
+            _ => updates.push(DeviceUpdate::LeaseReleased {
+                mac,
+                target: LeaseTarget::V6 { iaid },
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::integration_tests::common::{create_test_v6_config, init_test_context};
+    use dhcproto::v6::{DhcpOptions, IAPD};
     use lanforge_types::device::IPv6State;
 
     fn leased(ctx: &LanforgeContext, mac: MacAddr) -> Vec<Ipv6Addr> {
@@ -817,7 +847,7 @@ mod tests {
         let renumbered: Ipv6Addr = "2001:db8:b300::1449".parse().unwrap();
         let ias = server::AssignedIAs {
             na: vec![1],
-            pd: Vec::new(),
+            ..Default::default()
         };
         let none = server::AssignedIAs::default();
 
@@ -854,5 +884,63 @@ mod tests {
         let mut got = leased(&ctx, mac);
         got.sort();
         assert_eq!(got, vec![renumbered, ula]);
+    }
+
+    /// The first `IA_PD` binding reaches the state: it was read back from the state, where it is
+    /// only once applied, so it was never recorded, the next client got the same /64 and the
+    /// client's Renew got `NoBinding`.
+    #[test]
+    fn a_delegated_prefix_is_recorded_on_its_first_binding() {
+        let ctx = init_test_context().0;
+        let mut cfg = create_test_v6_config();
+        cfg.ula_prefix_len = 48;
+        let pool = pool::Ipv6Pool::new(&cfg.pools, cfg.ula_prefix, cfg.ula_prefix_len);
+        let mut server = server::Dhcpv6Server::new(
+            cfg.clone(),
+            pool,
+            Duid::new(vec![0, 3, 0, 1, 1]),
+            ctx.clone(),
+        );
+        let mut delegate = |n: u8| {
+            let mac = MacAddr([2, 0, 0, 0, 0, n]);
+            let mut msg = Message::new(MessageType::Request);
+            msg.opts_mut()
+                .insert(DhcpOption::ServerId(server.server_duid.bytes.to_vec()));
+            msg.opts_mut()
+                .insert(DhcpOption::ClientId(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, n]));
+            msg.opts_mut().insert(DhcpOption::IAPD(IAPD {
+                id: 1,
+                t1: 0,
+                t2: 0,
+                opts: DhcpOptions::new(),
+            }));
+            let mut buf = Vec::new();
+            let peer = "fe80::1".parse().unwrap();
+            let HandleResult::Reply(_, _, duid, opt_mac, assigned, released, kind) =
+                server.handle_packet(&msg, peer, Some(mac), &mut buf)
+            else {
+                panic!("no Reply");
+            };
+            apply_learned_state(
+                &ctx,
+                opt_mac,
+                duid.as_ref(),
+                &assigned,
+                &released,
+                &server,
+                &cfg,
+                kind == MessageType::Reply,
+            );
+            ctx.with_state(|s| {
+                s.devices
+                    .get(&mac)
+                    .and_then(|d| d.v6_prefixes.first().map(|p| (p.prefix, p.len)))
+            })
+        };
+
+        let first = delegate(1).expect("the first client's prefix is recorded");
+        let second = delegate(2).expect("the second client's prefix is recorded");
+        assert_eq!(first.1, 64);
+        assert_ne!(first, second, "one /64 per client");
     }
 }

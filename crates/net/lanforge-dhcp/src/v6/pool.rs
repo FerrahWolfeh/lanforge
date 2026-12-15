@@ -26,7 +26,8 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv6Addr};
-use std::time::Instant;
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::traits::DhcpPool;
 use lanforge_core::context::LanforgeContext;
@@ -218,6 +219,7 @@ pub struct Ipv6Pool {
     /// Prefix length for the ULA (typically 64).
     pub ula_prefix_len: u8,
     /// Blacklisted IPs from DECLINE with quarantine timestamp.
+    /// Declined addresses (DAD failed) and when: out of the pool for `DECLINE_QUARANTINE`.
     blacklisted: HashMap<Ipv6Addr, Instant>,
     /// Static IP reservations to prevent dynamic allocation collisions.
     reserved_static: Vec<Ipv6Addr>,
@@ -637,7 +639,7 @@ impl Ipv6Pool {
 
         ctx.with_state(|state| {
             let is_available_fn = |ip: &Ipv6Addr| -> bool {
-                if self.reserved_static.contains(ip) || self.blacklisted.contains_key(ip) {
+                if self.reserved_static.contains(ip) || self.is_quarantined(ip) {
                     return false;
                 }
                 if let Some(mac) = state.get_mac_by_ip(IpAddr::V6(*ip))
@@ -714,7 +716,7 @@ impl Ipv6Pool {
         target_mac: Option<MacAddr>,
         target_duid: &Duid,
     ) -> bool {
-        if self.reserved_static.contains(ip) || self.blacklisted.contains_key(ip) {
+        if self.reserved_static.contains(ip) || self.is_quarantined(ip) {
             return false;
         }
 
@@ -802,10 +804,20 @@ impl Ipv6Pool {
     }
 
     pub fn decline(&mut self, ip: Ipv6Addr) {
-        self.release(&ip);
-        self.blacklisted.insert(ip, Instant::now());
+        DhcpPool::decline(self, ip);
+    }
+
+    /// A declined address comes back after `DECLINE_QUARANTINE`, as in `DHCPv4`: the host whose
+    /// address clashed may be long gone.
+    fn is_quarantined(&self, ip: &Ipv6Addr) -> bool {
+        self.blacklisted
+            .get(ip)
+            .is_some_and(|t| t.elapsed() < DECLINE_QUARANTINE)
     }
 }
+
+/// How long a declined address stays out of the pool.
+const DECLINE_QUARANTINE: Duration = Duration::from_hours(2);
 
 impl DhcpPool<Ipv6Addr> for Ipv6Pool {
     fn reserve_statics(&mut self, ips: impl IntoIterator<Item = Ipv6Addr>) {
@@ -823,6 +835,8 @@ impl DhcpPool<Ipv6Addr> for Ipv6Pool {
 
     fn decline(&mut self, ip: Ipv6Addr) {
         self.release(&ip);
+        self.blacklisted
+            .retain(|_, t| t.elapsed() < DECLINE_QUARANTINE);
         self.blacklisted.insert(ip, Instant::now());
     }
 }

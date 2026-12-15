@@ -80,9 +80,42 @@ pub struct AssignedIAs {
     pub na: Vec<u32>,
     /// `IA_PD` (Identity Association — Prefix Delegation) identifiers.
     pub pd: Vec<u32>,
+    /// For released/declined `IA_NA`s: the addresses given back. The IA's other addresses
+    /// stay bound.
+    pub released_addrs: Vec<Ipv6Addr>,
+}
+
+impl AssignedIAs {
+    /// Records `addr` of `IA_NA` `iaid` as given back by the client.
+    fn release_addr(&mut self, iaid: u32, addr: Ipv6Addr) {
+        if !self.na.contains(&iaid) {
+            self.na.push(iaid);
+        }
+        self.released_addrs.push(addr);
+    }
+}
+
+/// `(IAID, address)` of every `IA Address` inside every `IA_NA` of `msg`.
+fn ia_na_addrs(msg: &Message) -> impl Iterator<Item = (u32, Ipv6Addr)> + '_ {
+    msg.opts()
+        .iter()
+        .filter_map(|opt| match opt {
+            DhcpOption::IANA(iana) => Some(iana),
+            _ => None,
+        })
+        .flat_map(|iana| {
+            iana.opts.iter().filter_map(move |opt| match opt {
+                DhcpOption::IAAddr(a) => Some((iana.id, a.addr)),
+                _ => None,
+            })
+        })
 }
 
 /// Outcome of processing a `DHCPv6` message.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Reply is the normal outcome; boxing it would allocate on every answer"
+)]
 pub enum HandleResult<'a> {
     /// A reply packet is ready (encoded bytes, destination IP, learned DUID, MAC, assigned IAIDs, released IAIDs, message type).
     Reply(
@@ -125,6 +158,8 @@ pub struct Dhcpv6Server {
     pub precompiled_custom_options: Vec<(u16, Vec<u8>)>,
     /// Recent IP assignments keyed by (DUID, IAID) to propagate to context state.
     pub last_assignments: HashMap<(Duid, u32), Vec<Ipv6Addr>>,
+    /// Recent prefix delegations keyed by (DUID, IAID), likewise.
+    pub last_prefix_assignments: HashMap<(Duid, u32), (Ipv6Addr, u8)>,
     /// Index of the LAN interface served: its own address is the DNS server announced when none
     /// is configured.
     pub served_ifindex: Option<u32>,
@@ -143,6 +178,7 @@ impl Dhcpv6Server {
             ctx,
             precompiled_custom_options,
             last_assignments: HashMap::new(),
+            last_prefix_assignments: HashMap::new(),
             served_ifindex: None,
         }
     }
@@ -385,7 +421,8 @@ impl Dhcpv6Server {
 
         // 2. Process IA_PD (Prefix Delegation)
         if let Some(DhcpOption::IAPD(iapd)) = msg.opts().get(OptionCode::IAPD)
-            && let Some(duid) = self.process_iapd_solicit(&mut reply, iapd, client_duid, identity)
+            && let Some(duid) =
+                self.process_iapd_solicit(&mut reply, iapd, client_duid, identity, is_rapid_commit)
         {
             learned_duid = Some(duid);
         }
@@ -502,11 +539,17 @@ impl Dhcpv6Server {
         iapd: &IAPD,
         client_duid: &Duid,
         identity: Option<&DeviceIdentity>,
+        is_rapid_commit: bool,
     ) -> Option<Duid> {
         if let Some((prefix, len)) =
             self.pool
                 .allocate_prefix(&self.ctx, client_duid, iapd.id, None)
         {
+            // A Rapid Commit Reply is the binding, as for IA_NA.
+            if is_rapid_commit {
+                self.last_prefix_assignments
+                    .insert((client_duid.clone(), iapd.id), (prefix, len));
+            }
             let is_static = self.is_static_client(client_duid, identity.map(|i| i.mac));
             let (pref, valid) = self.addr_lifetimes(prefix, is_static);
             info!("Delegating prefix {prefix}/{len} to {identity:?}");
@@ -557,7 +600,32 @@ impl Dhcpv6Server {
             .pool
             .allocate(&self.ctx, client_duid, iana.id, mac, requested_ip);
 
-        if !ips.is_empty() {
+        // RFC 8415 §18.3.2/§18.3.4: an IA the server assigns nothing to comes back with
+        // NoAddrsAvail (and the addresses the client named, at zero lifetimes); leaving the IA
+        // out tells the client nothing.
+        if ips.is_empty() {
+            let mut opts = DhcpOptions::new();
+            for opt in iana.opts.iter() {
+                if let DhcpOption::IAAddr(requested) = opt {
+                    opts.insert(DhcpOption::IAAddr(IAAddr {
+                        addr: requested.addr,
+                        preferred_life: 0,
+                        valid_life: 0,
+                        opts: DhcpOptions::new(),
+                    }));
+                }
+            }
+            opts.insert(DhcpOption::StatusCode(StatusCode {
+                status: Status::NoAddrsAvail,
+                msg: "No addresses available in pool".to_string(),
+            }));
+            reply.opts_mut().insert(DhcpOption::IANA(IANA {
+                id: iana.id,
+                t1: 0,
+                t2: 0,
+                opts,
+            }));
+        } else {
             let previous = self
                 .last_assignments
                 .insert((client_duid.clone(), iana.id), ips.clone());
@@ -624,6 +692,8 @@ impl Dhcpv6Server {
             self.pool
                 .allocate_prefix(&self.ctx, client_duid, iapd.id, None)
         {
+            self.last_prefix_assignments
+                .insert((client_duid.clone(), iapd.id), (prefix, len));
             let is_static = self.is_static_client(client_duid, identity.map(|i| i.mac));
             let (pref, valid) = self.addr_lifetimes(prefix, is_static);
             let mut ia_opts = DhcpOptions::new();
@@ -640,6 +710,19 @@ impl Dhcpv6Server {
                 t1,
                 t2,
                 opts: ia_opts,
+            }));
+        } else {
+            // RFC 8415 §18.3.2: the IA_PD comes back with NoPrefixAvail.
+            let mut opts = DhcpOptions::new();
+            opts.insert(DhcpOption::StatusCode(StatusCode {
+                status: Status::NoPrefixAvail,
+                msg: "No prefixes available for delegation".to_string(),
+            }));
+            reply.opts_mut().insert(DhcpOption::IAPD(IAPD {
+                id: iapd.id,
+                t1: 0,
+                t2: 0,
+                opts,
             }));
         }
     }
@@ -812,33 +895,32 @@ impl Dhcpv6Server {
         let mac = identity.map(|i| i.mac);
         let mut released_ias = AssignedIAs::default();
 
-        if let Some(DhcpOption::IANA(iana)) = msg.opts().get(OptionCode::IANA)
-            && let Some(DhcpOption::IAAddr(ia_addr)) = iana.opts.get(OptionCode::IAAddr)
-        {
+        // Every address of every IA_NA (RFC 8415 18.2.7), not just the first one.
+        for (iaid, addr) in ia_na_addrs(msg) {
             // Validate client lease ownership
-            if self.pool.has_binding(&self.ctx, client_duid, iana.id) {
-                let bindings = self.pool.lookup(&self.ctx, client_duid, iana.id);
-                if bindings.contains(&ia_addr.addr) {
+            if self.pool.has_binding(&self.ctx, client_duid, iaid) {
+                let bindings = self.pool.lookup(&self.ctx, client_duid, iaid);
+                if bindings.contains(&addr) {
                     if let Some(id) = identity {
-                        info!("{id} released its address {}", ia_addr.addr);
+                        info!("{id} released its address {addr}");
                     } else {
-                        info!("Anonymous device released its address {}", ia_addr.addr);
+                        info!("Anonymous device released its address {addr}");
                     }
-                    self.pool.release(&ia_addr.addr);
-                    released_ias.na.push(iana.id);
+                    self.pool.release(&addr);
+                    released_ias.release_addr(iaid, addr);
                 } else {
                     tracing::warn!(
                         "RELEASE from {} for {} ignored: client does not own this lease.",
                         client_duid,
-                        ia_addr.addr
+                        addr
                     );
                 }
             } else {
                 tracing::warn!(
                     "RELEASE from {} for {} ignored: no binding found for IAID {}.",
                     client_duid,
-                    ia_addr.addr,
-                    iana.id
+                    addr,
+                    iaid
                 );
             }
         }
@@ -948,41 +1030,32 @@ impl Dhcpv6Server {
         let mac = identity.map(|i| i.mac);
         let mut released_ias = AssignedIAs::default();
 
-        if let Some(DhcpOption::IANA(iana)) = msg.opts().get(OptionCode::IANA) {
-            for opt in iana.opts.iter() {
-                if let DhcpOption::IAAddr(ia_addr) = opt {
-                    // Validate client lease ownership
-                    if self.pool.has_binding(&self.ctx, client_duid, iana.id) {
-                        let bindings = self.pool.lookup(&self.ctx, client_duid, iana.id);
-                        if bindings.contains(&ia_addr.addr) {
-                            if let Some(id) = identity {
-                                info!("{id} declined address {} (DAD Failure)", ia_addr.addr);
-                            } else {
-                                info!(
-                                    "Anonymous device declined address {} (DAD Failure)",
-                                    ia_addr.addr
-                                );
-                            }
-                            self.pool.decline(ia_addr.addr);
-                            if !released_ias.na.contains(&iana.id) {
-                                released_ias.na.push(iana.id);
-                            }
-                        } else {
-                            tracing::warn!(
-                                "DECLINE from {} for {} ignored: client does not own this lease.",
-                                client_duid,
-                                ia_addr.addr
-                            );
-                        }
+        for (iaid, addr) in ia_na_addrs(msg) {
+            // Validate client lease ownership
+            if self.pool.has_binding(&self.ctx, client_duid, iaid) {
+                let bindings = self.pool.lookup(&self.ctx, client_duid, iaid);
+                if bindings.contains(&addr) {
+                    if let Some(id) = identity {
+                        info!("{id} declined address {addr} (DAD Failure)");
                     } else {
-                        tracing::warn!(
-                            "DECLINE from {} for {} ignored: no binding found for IAID {}.",
-                            client_duid,
-                            ia_addr.addr,
-                            iana.id
-                        );
+                        info!("Anonymous device declined address {addr} (DAD Failure)");
                     }
+                    self.pool.decline(addr);
+                    released_ias.release_addr(iaid, addr);
+                } else {
+                    tracing::warn!(
+                        "DECLINE from {} for {} ignored: client does not own this lease.",
+                        client_duid,
+                        addr
+                    );
                 }
+            } else {
+                tracing::warn!(
+                    "DECLINE from {} for {} ignored: no binding found for IAID {}.",
+                    client_duid,
+                    addr,
+                    iaid
+                );
             }
         }
 
@@ -1229,6 +1302,16 @@ impl Dhcpv6Server {
         self.pool.lookup(&self.ctx, duid, iaid)
     }
 
+    /// The prefix just bound to `duid`'s `IA_PD` `iaid` (the state has it only after this
+    /// binding is applied), else the one the state holds.
+    #[must_use]
+    pub fn last_prefix_for(&self, duid: &Duid, iaid: u32) -> Option<(Ipv6Addr, u8)> {
+        self.last_prefix_assignments
+            .get(&(duid.clone(), iaid))
+            .copied()
+            .or_else(|| self.pool.lookup_prefix(&self.ctx, duid, iaid))
+    }
+
     fn get_vendor_class(msg: &Message) -> Option<String> {
         match msg.opts().get(OptionCode::VendorClass) {
             Some(DhcpOption::VendorClass(v)) => {
@@ -1280,7 +1363,7 @@ mod tests {
     use crate::integration_tests::common::init_test_context;
     use dhcproto::{
         Decodable, Decoder,
-        v6::{DhcpOptions, IANA, OptionCode},
+        v6::{DhcpOptions, IANA, IAPD, OptionCode},
     };
     use lanforge_types::{
         device::{Ipv6AddrOrSuffix, Origin},
@@ -1294,6 +1377,7 @@ mod tests {
         net::{IpAddr, Ipv6Addr},
         time::SystemTime,
     };
+    use tokio::time;
 
     fn dummy_server() -> Dhcpv6Server {
         let ctx = init_test_context().0;
@@ -1472,8 +1556,23 @@ mod tests {
         status.status
     }
 
-    /// Error statuses inside the `IA_NA` (RFC 8415 §18.3): `NoAddrsAvail` for a SOLICIT with
-    /// nothing to give, `NotOnLink` for a REQUEST for an off-link address, `NoBinding` for a
+    /// The status code inside the first `IA_PD` of a reply (panics on anything else).
+    fn iapd_status(res: &HandleResult<'_>) -> Status {
+        let HandleResult::Reply(bytes, ..) = res else {
+            panic!("Expected a Reply");
+        };
+        let reply = decode_reply(bytes);
+        let Some(DhcpOption::IAPD(iapd)) = reply.opts().get(OptionCode::IAPD) else {
+            panic!("Missing IA_PD in Reply");
+        };
+        let Some(DhcpOption::StatusCode(status)) = iapd.opts.get(OptionCode::StatusCode) else {
+            panic!("Missing StatusCode in IA_PD");
+        };
+        status.status
+    }
+
+    /// Error statuses inside the IA (RFC 8415 §18.3): `NoAddrsAvail` / `NoPrefixAvail` for a
+    /// SOLICIT or REQUEST with nothing to give (a REQUEST used to leave the IAs out), `NotOnLink` for a REQUEST for an off-link address, `NoBinding` for a
     /// RENEW of an unknown IA.
     #[test]
     fn requests_that_cannot_be_served_get_an_ia_error_status() {
@@ -1506,6 +1605,32 @@ mod tests {
             &mut resp_vec,
         );
         assert_eq!(iana_status(&res), Status::NoAddrsAvail);
+
+        let mut msg = Message::new(MessageType::Request);
+        msg.opts_mut()
+            .insert(DhcpOption::ServerId(empty.server_duid.bytes.to_vec()));
+        msg.opts_mut().insert(DhcpOption::IANA(IANA {
+            id: 1,
+            t1: 0,
+            t2: 0,
+            opts: DhcpOptions::new(),
+        }));
+        msg.opts_mut().insert(DhcpOption::IAPD(IAPD {
+            id: 2,
+            t1: 0,
+            t2: 0,
+            opts: DhcpOptions::new(),
+        }));
+        let mut resp_vec = Vec::with_capacity(1024);
+        let res = empty.handle_request(
+            &msg,
+            dummy_client_duid(),
+            Some(&identity),
+            peer_ip(),
+            &mut resp_vec,
+        );
+        assert_eq!(iana_status(&res), Status::NoAddrsAvail);
+        assert_eq!(iapd_status(&res), Status::NoPrefixAvail);
 
         let mut srv = dummy_server();
         let wrong_ip: Ipv6Addr = "2001:db8::1".parse().unwrap();
@@ -1559,9 +1684,9 @@ mod tests {
     /// reported as released and the address is quarantined, so it is not offered again once the
     /// client's binding is gone. The binding is committed to the context first, as the service
     /// does after the REPLY (without it the server logs "no binding found" and ignores the
-    /// address).
-    #[test]
-    fn decline_quarantines_the_address_of_a_committed_binding() {
+    /// address). As in `DHCPv4` the quarantine ends after 2 h; it used to last until a restart.
+    #[tokio::test(start_paused = true)]
+    async fn decline_quarantines_the_address_of_a_committed_binding() {
         let mut srv = dummy_server();
         let ip: Ipv6Addr = "fd97:f00d:cafe:3731::101".parse().unwrap();
         let duid = dummy_client_duid();
@@ -1634,6 +1759,13 @@ mod tests {
         assert!(
             ips.is_empty(),
             "declined {ip} must not be offered again, got {ips:?}"
+        );
+        time::advance(Duration::from_hours(2)).await;
+        assert_eq!(
+            srv.pool
+                .allocate(&srv.ctx, &other, 2, Some(MacAddr([9; 6])), None),
+            vec![ip],
+            "the quarantine ends"
         );
     }
 

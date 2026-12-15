@@ -154,21 +154,26 @@ impl RaState {
 
     /// Determine the interval for the next periodic RA (RFC 4861 §6.2.4).
     ///
-    /// During startup phase: uses shorter intervals (up to `MAX_INITIAL_RTR_ADVERT_INTERVAL`)
-    /// for fast convergence. Afterwards: uniform random interval within [Min, Max].
+    /// During startup phase: the random interval is capped at `MAX_INITIAL_RTR_ADVERT_INTERVAL`
+    /// (RFC 4861 §6.2.4: "if the randomly chosen interval is greater than ..., the timer SHOULD
+    /// be set to ... instead"), so it never drops below `MinRtrAdvInterval` (>= 3 s, keeping
+    /// `MIN_DELAY_BETWEEN_RAS` between multicast RAs). Afterwards: uniform within [Min, Max].
     fn next_interval(&self, cfg: &RaConfig) -> Duration {
-        let mut rng = rand::rng();
+        let min_ms = u64::try_from(cfg.effective_min_interval().as_millis()).unwrap_or(u64::MAX);
+        let max_ms = u64::try_from(cfg.max_interval.as_millis()).unwrap_or(u64::MAX);
+        let interval = Duration::from_millis(rand::rng().random_range(min_ms..=max_ms));
         if self.initial_sent < MAX_INITIAL_RTR_ADVERTISEMENTS {
-            let ms = rng.random_range(
-                0..u64::try_from(MAX_INITIAL_RTR_ADVERT_INTERVAL.as_millis()).unwrap_or(u64::MAX),
-            );
-            Duration::from_millis(ms)
+            interval.min(MAX_INITIAL_RTR_ADVERT_INTERVAL)
         } else {
-            let min_ms =
-                u64::try_from(cfg.effective_min_interval().as_millis()).unwrap_or(u64::MAX);
-            let max_ms = u64::try_from(cfg.max_interval.as_millis()).unwrap_or(u64::MAX);
-            Duration::from_millis(rng.random_range(min_ms..=max_ms))
+            interval
         }
+    }
+
+    /// When an immediate burst (new prefix, config change, API trigger) may start: now, but
+    /// no sooner than `MIN_DELAY_BETWEEN_RAS` after the previous multicast RA (RFC 4861 §6.2.6).
+    fn burst_at(&self, now: Instant) -> Instant {
+        self.last_multicast_ra
+            .map_or(now, |t| (t + MIN_DELAY_BETWEEN_RAS).max(now))
     }
 
     /// When a multicast answer to a Router Solicitation may go out (RFC 4861 §6.2.6): after the
@@ -662,7 +667,13 @@ impl RaService {
             tokio::select! {
                 cmd = h.next_command() => {
                     match cmd {
-                        ServiceCommand::Stop | ServiceCommand::Shutdown => return Ok(RunResult::Shutdown),
+                        // An admin stop withdraws the router; a daemon shutdown may be a restart, and
+                        // clients must keep their default route across it.
+                        ServiceCommand::Stop => {
+                            Self::send_final_ra(ctx, &current_cfg, &state);
+                            return Ok(RunResult::Shutdown);
+                        }
+                        ServiceCommand::Shutdown => return Ok(RunResult::Shutdown),
                         ServiceCommand::Restart => {
                             h.request_restart();
                             return Ok(RunResult::Shutdown);
@@ -707,10 +718,11 @@ impl RaService {
                                 info!("Server config updated in place");
                                 current_cfg.update_from_server_config(&delta.new);
                                 if !delta.new.enabled || current_cfg.prefixes.is_empty() {
+                                    Self::send_final_ra(ctx, &current_cfg, &state);
                                     return Ok(RunResult::ConfigChanged);
                                 }
                                 state.initial_sent = 0;
-                                next_ra_at = Instant::now();
+                                next_ra_at = state.burst_at(Instant::now());
                             }
                             ChangeImpact::Rebind | ChangeImpact::Reconnect => {
                                 info!("Interface rebind requested");
@@ -728,10 +740,11 @@ impl RaService {
                                 info!("RA prefix configuration updated in place — sending immediate RA burst");
                                 current_cfg.prefixes.clone_from(&(*delta.new));
                                 if current_cfg.prefixes.is_empty() {
+                                    Self::send_final_ra(ctx, &current_cfg, &state);
                                     return Ok(RunResult::ConfigChanged);
                                 }
                                 state.initial_sent = 0;
-                                next_ra_at = Instant::now();
+                                next_ra_at = state.burst_at(Instant::now());
                             }
                         }
                     }
@@ -758,13 +771,13 @@ impl RaService {
                                 );
                                 state.prefixes.lock().update_prefix_and_deprecate(details.gua, true, current_cfg.deprecate_on_renumber);
                                 state.initial_sent = 0;
-                                next_ra_at = Instant::now();
+                                next_ra_at = state.burst_at(Instant::now());
                             }
                         }
                         LanforgeEvent::Network(NetworkEvent::RaTriggerRequested) => {
                             info!("Immediate advertisement burst requested via API");
                             state.initial_sent = 0;
-                            next_ra_at = Instant::now();
+                            next_ra_at = state.burst_at(Instant::now());
                         }
                     });
                     // The RA source is gone (LAN link replugged): a new run waits for it,
@@ -859,6 +872,26 @@ struct RaContext<'a> {
 }
 
 impl RaService {
+    /// RFC 4861 §6.2.5: an interface that stops advertising sends a final multicast RA with
+    /// Router Lifetime 0, so hosts drop this router as their default at once instead of keeping
+    /// it for the rest of the advertised lifetime.
+    fn send_final_ra(ctx: RaContext<'_>, cfg: &RaConfig, state: &RaState) {
+        let mut last = cfg.clone();
+        last.lifetime = Some(Duration::ZERO);
+        match send_ra_internal(
+            ctx.lctx,
+            ctx.transport,
+            &last,
+            ctx.mac,
+            ctx.iface_index,
+            None,
+            state,
+        ) {
+            Ok(()) => info!("Sent final RA (router lifetime 0)"),
+            Err(e) => warn!("Final RA not sent: {e:?}"),
+        }
+    }
+
     fn perform_periodic_ra(
         ctx: RaContext<'_>,
         cfg: &RaConfig,
@@ -1093,15 +1126,26 @@ mod tests {
         };
         let mut state = RaState::new();
 
-        // The first 3 RAs use a short interval (<= 16 s)
+        // The first 3 RAs use a short interval (<= 16 s), but never shorter than
+        // MinRtrAdvInterval: back-to-back multicast RAs break MIN_DELAY_BETWEEN_RAS.
         for _ in 0..3 {
-            let interval = state.next_interval(&cfg);
-            assert!(
-                interval <= MAX_INITIAL_RTR_ADVERT_INTERVAL,
-                "startup interval too long: {interval:?}"
-            );
+            for _ in 0..200 {
+                let interval = state.next_interval(&cfg);
+                assert!(
+                    interval <= MAX_INITIAL_RTR_ADVERT_INTERVAL,
+                    "startup interval too long: {interval:?}"
+                );
+                assert!(
+                    interval >= MIN_DELAY_BETWEEN_RAS,
+                    "startup interval too short: {interval:?}"
+                );
+            }
             state.record_multicast();
         }
+        // An immediate burst right after a multicast RA waits for MIN_DELAY_BETWEEN_RAS.
+        let now = Instant::now();
+        assert!(state.burst_at(now) >= now + MIN_DELAY_BETWEEN_RAS - Duration::from_millis(50));
+        assert_eq!(RaState::new().burst_at(now), now);
 
         // From the 4th on, the normal [Min, Max] regime applies
         // Min = 0.33 * Max = 33s. Max = 100s.

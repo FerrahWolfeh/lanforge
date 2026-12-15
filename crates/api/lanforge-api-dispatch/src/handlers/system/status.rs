@@ -23,18 +23,12 @@ impl ClientContext {
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_status(&self) -> Response {
         let devices = self.ctx.with_state(|state| {
-            let now = SystemTime::now();
             let mut stats = DevicesStats {
                 total: state.devices.len(),
                 ..DevicesStats::default()
             };
             for dev in state.devices.values() {
-                if now
-                    .duration_since(dev.last_seen)
-                    .unwrap_or_default()
-                    .as_secs()
-                    < 300
-                {
+                if dev.is_online() {
                     stats.online += 1;
                 }
                 if dev.is_static() {

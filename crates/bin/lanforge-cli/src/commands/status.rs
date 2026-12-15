@@ -76,7 +76,8 @@ pub fn render_status_dashboard(status: &StatusResponse, printer: &Printer) {
         Some(format!(
             "{} total ({} static, {} dynamic)",
             status.devices.total,
-            status.devices.static_toml + status.devices.managed_cli,
+            // `managed_cli` is a subset of `static_toml`.
+            status.devices.static_toml,
             status.devices.dynamic
         )),
     );

@@ -26,8 +26,11 @@ use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::dhcp::{Dhcpv4Options, Dhcpv4Pool, Dhcpv6Pool};
 use lanforge_types::network::{Ipv6Prefix, Ipv6Suffix};
 use lanforge_types::system::{PppoeSessionState, PppoeStatusResponse, ServiceId, ServiceState};
-use lanforge_types::update::{CliHostUpdate, DeviceUpdate, InterfaceState, LeaseTarget};
+use lanforge_types::update::{
+    CliHostUpdate, DeviceUpdate, InterfaceState, LeaseTarget, V6LeaseUpdate,
+};
 use std::error::Error;
+use std::iter;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1254,6 +1257,133 @@ async fn test_dhcpv6_dynamic_lease_follows_renumbered_gua() -> Result<(), Box<dy
     h.stop().await
 }
 
+/// RFC 8415 §18.3.8: a Decline gives back the addresses it names. One IA held a ULA and a GUA;
+/// declining the GUA dropped the whole IA from the state, the healthy ULA with it, so the
+/// client's next Renew of the ULA got NoBinding.
+#[tokio::test(start_paused = true)]
+async fn test_dhcpv6_decline_of_one_address_keeps_the_others() -> Result<(), Box<dyn Error>> {
+    const LAN: u32 = 1;
+    const IAID: u32 = 7;
+    let server_mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    let client_mac = MacAddr([0x54, 0x44, 0xa3, 0x46, 0xc2, 0x94]);
+    let (ctx, _bus) = init_test_context_with_interface(LAN, "lan0", server_mac);
+    let h = start_v6_gua(&ctx, LAN, server_mac).await?;
+    let duid = Duid::new(vec![
+        0x00, 0x03, 0x00, 0x01, 0x54, 0x44, 0xa3, 0x46, 0xc2, 0x94,
+    ]);
+    let gua_prefix = Ipv6Prefix::from_addr("2804:bdc:5090:5600::".parse()?);
+
+    let adv = h
+        .exchange(
+            Dhcpv6PacketBuilder::solicit(duid.clone())
+                .with_ia_na(IAID, None)
+                .build(),
+        )
+        .await
+        .ok_or("no Advertise")?;
+    let server_duid = server_duid_of(&adv)?;
+    let bound = h
+        .exchange(
+            Dhcpv6PacketBuilder::request(duid.clone(), server_duid.clone())
+                .with_ia_na(IAID, None)
+                .build(),
+        )
+        .await
+        .ok_or("no Reply to Request")?;
+    let addrs: Vec<Ipv6Addr> = ia_na_addrs(&bound).into_iter().map(|(a, _, _)| a).collect();
+    let gua = *addrs
+        .iter()
+        .find(|a| gua_prefix.matches(a))
+        .ok_or("GUA bound")?;
+    let ula = *addrs
+        .iter()
+        .find(|a| !gua_prefix.matches(a))
+        .ok_or("ULA bound")?;
+    settle().await;
+    assert!(recorded_v6_lease_secs(&ctx, &client_mac, gua).is_some());
+    assert!(recorded_v6_lease_secs(&ctx, &client_mac, ula).is_some());
+
+    h.exchange(
+        Dhcpv6PacketBuilder::decline(duid.clone(), server_duid.clone())
+            .with_ia_na(IAID, Some(gua))
+            .build(),
+    )
+    .await
+    .ok_or("no Reply to Decline")?;
+    settle().await;
+    assert!(
+        recorded_v6_lease_secs(&ctx, &client_mac, gua).is_none(),
+        "the declined GUA leaves the binding"
+    );
+    assert!(
+        recorded_v6_lease_secs(&ctx, &client_mac, ula).is_some(),
+        "the ULA of the same IA stays bound"
+    );
+
+    let renewed = h
+        .exchange(
+            Dhcpv6PacketBuilder::renew(duid, server_duid)
+                .with_ia_na(IAID, Some(ula))
+                .build(),
+        )
+        .await
+        .ok_or("no Reply to Renew")?;
+    assert!(
+        lifetimes_of(&renewed, ula).is_some_and(|(p, _)| p > 0),
+        "the ULA renews: {:?}",
+        ia_na_addrs(&renewed)
+    );
+
+    h.stop().await
+}
+
+/// A lease active when the service starts protects its address only while it lasts. Startup
+/// reserved every then-active address for good, so each restart shrank the pool.
+#[tokio::test(start_paused = true)]
+async fn test_dhcpv6_lease_active_at_start_is_not_reserved_forever() -> Result<(), Box<dyn Error>> {
+    const LAN: u32 = 1;
+    let server_mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    let holder = MacAddr([0x02, 0, 0, 0, 0, 0xa1]);
+    let (ctx, _bus) = init_test_context_with_interface(LAN, "lan0", server_mac);
+    let taken: Ipv6Addr = "2804:bdc:5090:5600::250".parse()?;
+    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+        mac: Some(holder),
+        duid: Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, 0xa1]),
+        iaid: 1,
+        ips: iter::once(taken).collect(),
+        expires: SystemTime::now() + Duration::from_hours(1),
+    })));
+    let h = start_v6_gua(&ctx, LAN, server_mac).await?;
+    let asks_for_taken = || {
+        Dhcpv6PacketBuilder::solicit(Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, 0xb2]))
+            .with_ia_na(1, Some(taken))
+            .build()
+    };
+    let offered = |adv: &MessageV6| -> Vec<Ipv6Addr> {
+        ia_na_addrs(adv).into_iter().map(|(a, _, _)| a).collect()
+    };
+
+    let adv = h.exchange(asks_for_taken()).await.ok_or("no Advertise")?;
+    assert!(
+        !offered(&adv).contains(&taken),
+        "held by another client: {:?}",
+        offered(&adv)
+    );
+
+    let _ = ctx.apply(DeviceUpdate::LeaseReleased {
+        mac: holder,
+        target: LeaseTarget::V6 { iaid: 1 },
+    });
+    let adv = h.exchange(asks_for_taken()).await.ok_or("no Advertise")?;
+    assert!(
+        offered(&adv).contains(&taken),
+        "free again once the lease is gone: {:?}",
+        offered(&adv)
+    );
+
+    h.stop().await
+}
+
 /// RFC 8415 §18.3.1: an Advertise binds nothing; the binding exists once the server answers a
 /// Request (or a Rapid Commit Solicit) with a Reply. The service recorded the IA's last binding
 /// on every Advertise: a client that released its address and solicited again (and may take
@@ -1283,32 +1413,39 @@ async fn test_dhcpv6_advertise_is_not_a_lease() -> Result<(), Box<dyn Error>> {
     settle().await;
     assert_eq!(recorded_v6_lease_secs(&ctx, &client_mac, ip), None);
 
-    // Bound by Request/Reply, then released.
-    h.exchange(
-        Dhcpv6PacketBuilder::request(duid.clone(), server_duid.clone())
-            .with_ia_na(IAID, Some(ip))
-            .build(),
-    )
-    .await
-    .ok_or("no Reply to Request")?;
+    // Bound by Request/Reply, then released: the client gives back every address of the IA.
+    let reply = h
+        .exchange(
+            Dhcpv6PacketBuilder::request(duid.clone(), server_duid.clone())
+                .with_ia_na(IAID, Some(ip))
+                .build(),
+        )
+        .await
+        .ok_or("no Reply to Request")?;
+    let bound: Vec<Ipv6Addr> = ia_na_addrs(&reply).into_iter().map(|(a, _, _)| a).collect();
     settle().await;
-    assert!(
-        recorded_v6_lease_secs(&ctx, &client_mac, ip).is_some(),
-        "bound"
-    );
-    h.exchange(
-        Dhcpv6PacketBuilder::release(duid.clone(), server_duid)
-            .with_ia_na(IAID, Some(ip))
-            .build(),
-    )
-    .await
-    .ok_or("no Reply to Release")?;
+    for &a in &bound {
+        assert!(
+            recorded_v6_lease_secs(&ctx, &client_mac, a).is_some(),
+            "bound {a}"
+        );
+    }
+    let mut release =
+        Dhcpv6PacketBuilder::release(duid.clone(), server_duid).with_ia_na(IAID, None);
+    for &a in &bound {
+        release = release.with_more_addr(a);
+    }
+    h.exchange(release.build())
+        .await
+        .ok_or("no Reply to Release")?;
     settle().await;
-    assert_eq!(
-        recorded_v6_lease_secs(&ctx, &client_mac, ip),
-        None,
-        "released"
-    );
+    for &a in &bound {
+        assert_eq!(
+            recorded_v6_lease_secs(&ctx, &client_mac, a),
+            None,
+            "released {a}"
+        );
+    }
 
     // Soliciting again only gets an offer: the released lease must not come back.
     let adv = h.exchange(solicit()).await.ok_or("no Advertise")?;

@@ -311,6 +311,37 @@ fn expire_stale_leases_unworthy_removal_and_offline_event() {
         }
     }
     assert!(found, "Should emit StatusChanged(online: false)");
+
+    // 4. The router's own interface MAC never goes stale; an unrelated device with the same
+    // history does.
+    let ctx = setup();
+    let own = MacAddr::parse("84:47:09:85:d2:12").unwrap();
+    let other = MacAddr::parse("aa:bb:cc:dd:ee:01").unwrap();
+    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
+        ifindex: 2,
+        state: Box::new(InterfaceState {
+            mac: Some(own),
+            ..Default::default()
+        }),
+    });
+    let ten_hours_ago = SystemTime::now() - Duration::from_hours(10);
+    for (mac, ip) in [(own, "192.168.3.1"), (other, "192.168.3.9")] {
+        let _ = ctx.apply(DeviceUpdate::ArpSeen {
+            mac,
+            ip: ip.parse().unwrap(),
+            is_active: true,
+        });
+        ctx.mutate_device(mac, |dev| {
+            dev.identity_mut().managed_at = Some(ten_hours_ago);
+            dev.last_seen = ten_hours_ago;
+            if let IPv4State::Discovery(ip, _) = dev.v4 {
+                dev.v4 = IPv4State::Discovery(ip, ten_hours_ago);
+            }
+        });
+    }
+    ctx.expire_stale(Duration::from_hours(1));
+    assert!(!ctx.get_device(&other).unwrap().is_online());
+    assert!(ctx.get_device(&own).unwrap().is_online());
 }
 
 #[test]
