@@ -9,7 +9,7 @@ use crate::bus::{
 use crate::context::state::cache::DiscoveryStore;
 use crate::context::state::{CliHostUpdate, DeviceClass, InterfaceState, LeaseTarget, State};
 use lanforge_types::device::{
-    DeviceStatus, Hostname, HostnameOrigin, IPv4State, IPv6State, IpClassification,
+    Device, DeviceStatus, Hostname, HostnameOrigin, IPv4State, IPv6State, IpClassification,
     ObservationState, Origin, TransientHost, TransientOrigin, V6ObservationOrigin, classify_ipv6,
 };
 use lanforge_types::identifiers::{Duid, MacAddr};
@@ -607,10 +607,24 @@ impl State {
         let now = SystemTime::now();
         let mut events = EventVec::new();
 
+        // The router's own interfaces are up while it runs: its device never goes stale.
+        let own_macs: Vec<MacAddr> = self
+            .interfaces
+            .interface_ips
+            .values()
+            .filter_map(|iface| iface.mac)
+            .collect();
         let macs: Vec<MacAddr> = self.devices.keys().copied().collect();
         for mac in macs {
+            let own = own_macs.contains(&mac);
             let mut dev_events = self.mutate_device(mac, |dev| {
                 let changes = dev.expire_stale_inner(now, stale_timeout);
+                if own
+                    && now.duration_since(dev.last_seen).unwrap_or(Duration::MAX)
+                        > Device::ACTIVITY_DEBOUNCE
+                {
+                    dev.last_seen = now;
+                }
                 changes.into_iter().next()
             });
             events.append(&mut dev_events);
