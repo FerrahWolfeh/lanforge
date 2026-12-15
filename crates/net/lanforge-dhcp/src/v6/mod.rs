@@ -289,20 +289,9 @@ impl Dhcpv6Service {
             server.pool.reserve_statics(ula_ips);
         }
 
-        // Seed with active dynamic leases from context
-        let active_dynamic_ips: Vec<Ipv6Addr> = self.ctx.with_state(|state| {
-            state
-                .devices
-                .values()
-                .flat_map(|dev| {
-                    dev.v6.iter().filter_map(|s| match s {
-                        IPv6State::Dynamic(lease) => Some(lease.ip),
-                        _ => None,
-                    })
-                })
-                .collect()
-        });
-        server.pool.reserve_statics(active_dynamic_ips);
+        // Active dynamic leases are not reserved here: the allocator already skips an address
+        // the state binds to another client, and a reservation would outlive the lease (never
+        // removed, so every restart took the then-active addresses out of the pool for good).
 
         // Re-sync GUA from global state (honoring configured interface)
         if let Some(ifindex) = self.served_ifindex(&current_cfg.iface)

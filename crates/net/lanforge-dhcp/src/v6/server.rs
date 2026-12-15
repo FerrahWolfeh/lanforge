@@ -1312,6 +1312,7 @@ mod tests {
         update::{CliHostUpdate, DeviceUpdate, FieldUpdate, InterfaceState, V6LeaseUpdate},
     };
     use std::iter;
+    use tokio::time;
     use std::{collections::HashMap, time::Duration};
     use std::{
         net::{IpAddr, Ipv6Addr},
@@ -1582,9 +1583,9 @@ mod tests {
     /// reported as released and the address is quarantined, so it is not offered again once the
     /// client's binding is gone. The binding is committed to the context first, as the service
     /// does after the REPLY (without it the server logs "no binding found" and ignores the
-    /// address).
-    #[test]
-    fn decline_quarantines_the_address_of_a_committed_binding() {
+    /// address). As in `DHCPv4` the quarantine ends after 2 h; it used to last until a restart.
+    #[tokio::test(start_paused = true)]
+    async fn decline_quarantines_the_address_of_a_committed_binding() {
         let mut srv = dummy_server();
         let ip: Ipv6Addr = "fd97:f00d:cafe:3731::101".parse().unwrap();
         let duid = dummy_client_duid();
@@ -1657,6 +1658,13 @@ mod tests {
         assert!(
             ips.is_empty(),
             "declined {ip} must not be offered again, got {ips:?}"
+        );
+        time::advance(Duration::from_hours(2)).await;
+        assert_eq!(
+            srv.pool
+                .allocate(&srv.ctx, &other, 2, Some(MacAddr([9; 6])), None),
+            vec![ip],
+            "the quarantine ends"
         );
     }
 

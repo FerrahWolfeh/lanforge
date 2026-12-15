@@ -26,8 +26,11 @@ use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::dhcp::{Dhcpv4Options, Dhcpv4Pool, Dhcpv6Pool};
 use lanforge_types::network::{Ipv6Prefix, Ipv6Suffix};
 use lanforge_types::system::{PppoeSessionState, PppoeStatusResponse, ServiceId, ServiceState};
-use lanforge_types::update::{CliHostUpdate, DeviceUpdate, InterfaceState, LeaseTarget};
+use lanforge_types::update::{
+    CliHostUpdate, DeviceUpdate, InterfaceState, LeaseTarget, V6LeaseUpdate,
+};
 use std::error::Error;
+use std::iter;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1329,6 +1332,53 @@ async fn test_dhcpv6_decline_of_one_address_keeps_the_others() -> Result<(), Box
         lifetimes_of(&renewed, ula).is_some_and(|(p, _)| p > 0),
         "the ULA renews: {:?}",
         ia_na_addrs(&renewed)
+    );
+
+    h.stop().await
+}
+
+/// A lease active when the service starts protects its address only while it lasts. Startup
+/// reserved every then-active address for good, so each restart shrank the pool.
+#[tokio::test(start_paused = true)]
+async fn test_dhcpv6_lease_active_at_start_is_not_reserved_forever() -> Result<(), Box<dyn Error>> {
+    const LAN: u32 = 1;
+    let server_mac = MacAddr([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+    let holder = MacAddr([0x02, 0, 0, 0, 0, 0xa1]);
+    let (ctx, _bus) = init_test_context_with_interface(LAN, "lan0", server_mac);
+    let taken: Ipv6Addr = "2804:bdc:5090:5600::250".parse()?;
+    let _ = ctx.apply(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
+        mac: Some(holder),
+        duid: Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, 0xa1]),
+        iaid: 1,
+        ips: iter::once(taken).collect(),
+        expires: SystemTime::now() + Duration::from_hours(1),
+    })));
+    let h = start_v6_gua(&ctx, LAN, server_mac).await?;
+    let asks_for_taken = || {
+        Dhcpv6PacketBuilder::solicit(Duid::new(vec![0, 3, 0, 1, 2, 0, 0, 0, 0, 0xb2]))
+            .with_ia_na(1, Some(taken))
+            .build()
+    };
+    let offered = |adv: &MessageV6| -> Vec<Ipv6Addr> {
+        ia_na_addrs(adv).into_iter().map(|(a, _, _)| a).collect()
+    };
+
+    let adv = h.exchange(asks_for_taken()).await.ok_or("no Advertise")?;
+    assert!(
+        !offered(&adv).contains(&taken),
+        "held by another client: {:?}",
+        offered(&adv)
+    );
+
+    let _ = ctx.apply(DeviceUpdate::LeaseReleased {
+        mac: holder,
+        target: LeaseTarget::V6 { iaid: 1 },
+    });
+    let adv = h.exchange(asks_for_taken()).await.ok_or("no Advertise")?;
+    assert!(
+        offered(&adv).contains(&taken),
+        "free again once the lease is gone: {:?}",
+        offered(&adv)
     );
 
     h.stop().await
