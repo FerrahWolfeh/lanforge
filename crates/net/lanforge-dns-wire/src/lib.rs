@@ -597,6 +597,8 @@ impl<'a> WireResponseScanner<'a> {
 pub struct WireOptScanner {
     /// The maximum message size the requester can handle.
     pub max_payload: u16,
+    /// The DO bit: the requester wants DNSSEC records (RFC 3225).
+    pub dnssec_ok: bool,
 }
 
 impl WireOptScanner {
@@ -610,7 +612,12 @@ impl WireOptScanner {
                 // An OPT record starts with: Name=0 (1 byte), Type=41 (2 bytes)
                 if data[pos] == 0 && u16::from_be_bytes([data[pos + 1], data[pos + 2]]) == 41 {
                     let max_payload = u16::from_be_bytes([data[pos + 3], data[pos + 4]]);
-                    return Some(Self { max_payload });
+                    // TTL: extended RCODE, version, then the flags, DO first.
+                    let dnssec_ok = data[pos + 7] & 0x80 != 0;
+                    return Some(Self {
+                        max_payload,
+                        dnssec_ok,
+                    });
                 }
             }
         }
@@ -1623,7 +1630,10 @@ mod tests {
             &question,
             &ips,
             300,
-            Some(WireOptScanner { max_payload: 1232 }),
+            Some(WireOptScanner {
+                max_payload: 1232,
+                dnssec_ok: false,
+            }),
             true,
             &mut resp,
         );

@@ -371,7 +371,7 @@ impl UpstreamManager {
         let scanner = WireResponseScanner::new(&final_bytes);
         let (offsets, min_ttl) = scanner.scan_ttls();
 
-        let key = CacheKey::from_question(question);
+        let key = CacheKey::for_query(data, question);
 
         // Only cache NOERROR (0) and NXDOMAIN (3). SERVFAIL (2) and REFUSED (5) say this
         // upstream failed or refuses us, not that the name is bad: the strategy asks the next.

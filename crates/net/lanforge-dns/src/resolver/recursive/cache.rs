@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lanforge_dns_wire::{WireDecoder, WireQuestion, WireResponseWriter};
+use lanforge_dns_wire::{
+    WireDecoder, WireHeader, WireOptScanner, WireQuestion, WireResponseWriter,
+};
 use lanforge_types::network::dns::DnsRecordType;
 
 use crate::telemetry::DnsStats;
@@ -18,20 +20,32 @@ pub struct CacheKey {
     pub qname: SmallVec<[u8; 64]>,
     pub qtype: u16,
     pub qclass: u16,
+    /// What of the query shapes the upstream's answer, which is asked the query as it came:
+    /// [`Self::EDNS`], [`Self::DNSSEC_OK`], [`Self::CHECKING_DISABLED`]. A client without EDNS
+    /// must not get an OPT record, one without DO no RRSIGs, one with DO not an answer stripped
+    /// of them (RFC 6891 §7, RFC 4035 §3.2.1).
+    pub variant: u8,
 }
 
 impl CacheKey {
+    pub const EDNS: u8 = 1;
+    pub const DNSSEC_OK: u8 = 2;
+    pub const CHECKING_DISABLED: u8 = 4;
+
+    /// The key of the query `data` whose question is `question`.
     #[inline]
     #[must_use]
-    pub fn from_question(question: &WireQuestion<'_>) -> Self {
-        let raw = question.qname_raw();
-        let mut qname = SmallVec::<[u8; 64]>::from_slice(raw);
-        qname.make_ascii_lowercase();
-        Self {
-            qname,
-            qtype: question.qtype(),
-            qclass: question.qclass(),
+    pub fn for_query(data: &[u8], question: &WireQuestion<'_>) -> Self {
+        let mut key = Self::new(question.qname_raw(), question.qtype(), question.qclass());
+        if let Some(opt) =
+            WireHeader::parse(data).and_then(|h| WireOptScanner::scan(data, &h, question))
+        {
+            key.variant = Self::EDNS | if opt.dnssec_ok { Self::DNSSEC_OK } else { 0 };
         }
+        if data.get(3).is_some_and(|flags| flags & 0x10 != 0) {
+            key.variant |= Self::CHECKING_DISABLED;
+        }
+        key
     }
 
     #[inline]
@@ -43,6 +57,7 @@ impl CacheKey {
             qname: qname_vec,
             qtype,
             qclass,
+            variant: 0,
         }
     }
 }
@@ -106,7 +121,7 @@ impl DnsCache {
         question: &WireQuestion<'_>,
         out: &mut Vec<u8>,
     ) -> Option<bool> {
-        let key = CacheKey::from_question(question);
+        let key = CacheKey::for_query(query_data, question);
 
         let entry = self.cache.get(&key)?;
         let now = Instant::now();
@@ -323,7 +338,7 @@ mod tests {
         let ttl_offset = 40;
         resp_data[ttl_offset..ttl_offset + 4].copy_from_slice(&60u32.to_be_bytes());
 
-        let key = CacheKey::from_question(&question);
+        let key = CacheKey::for_query(&query_data, &question);
         cache.insert(
             key.clone(),
             resp_data,
@@ -350,6 +365,39 @@ mod tests {
         let (hit, _) = cache.get_wire(&query_data, &question).expect("cache hit");
         let ttl = u32::from_be_bytes(hit[ttl_offset..ttl_offset + 4].try_into().unwrap());
         assert_eq!(ttl, 50);
+    }
+
+    /// The upstream answers the query as it came, so an answer is reused only for a query of
+    /// the same kind: without EDNS (no OPT record), with it, with DO (RRSIGs).
+    #[test]
+    fn answers_are_kept_apart_per_edns_and_dnssec_ok() {
+        let plain = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01a\x00\x00\x01\x00\x01";
+        let with_opt = |flags: u8| {
+            let mut q = plain.to_vec();
+            q[11] = 1; // ARCOUNT
+            q.extend_from_slice(&[0, 0, 41, 0x10, 0, 0, 0, flags, 0, 0, 0]);
+            q
+        };
+        let queries = [plain.to_vec(), with_opt(0), with_opt(0x80)];
+        let cache = DnsCache::new(100, 30, None);
+        for (i, asked) in queries.iter().enumerate() {
+            let question = WireQuestion::parse(asked).unwrap();
+            cache.insert(
+                CacheKey::for_query(asked, &question),
+                asked.clone(),
+                SmallVec::new(),
+                60,
+                CacheEntryKind::Answer,
+            );
+            for (j, other) in queries.iter().enumerate() {
+                let hit = cache.get_wire(other, &WireQuestion::parse(other).unwrap());
+                assert_eq!(
+                    hit.map(|(r, _)| r[11]),
+                    (j <= i).then_some(other[11]),
+                    "query {j} after caching {i}"
+                );
+            }
+        }
     }
 
     #[test]

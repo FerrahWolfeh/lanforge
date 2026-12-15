@@ -352,7 +352,7 @@ impl UpstreamStrategy {
         header: &WireHeader<'_>,
         question: &WireQuestion<'_>,
     ) -> Result<Resolved, DnsError> {
-        let key = CacheKey::from_question(question);
+        let key = CacheKey::for_query(data, question);
 
         let (mut rx, is_leader) = match self.in_flight.entry(key.clone()) {
             dashmap::Entry::Occupied(occ) => (Some(occ.get().0.subscribe()), false),

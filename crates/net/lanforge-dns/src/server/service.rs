@@ -1250,7 +1250,7 @@ async fn resolve_diagnostic_internal(
     {
         format!("{:?}", last.result)
     } else {
-        let key = CacheKey::from_question(&question);
+        let key = CacheKey::for_query(&wire_query, &question);
 
         if let Some(entry) = dns_ctx.cache.cache.get(&key) {
             if entry.is_block {
