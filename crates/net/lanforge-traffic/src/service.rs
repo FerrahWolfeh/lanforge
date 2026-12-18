@@ -30,10 +30,21 @@ const TRAFFIC_DEPS: &[Edge] = &[
     Edge::wants(ServiceId::Wan),
 ];
 
+/// The queues SQM put in place: on `wan`, with the ingress device named by `ingress_device`.
+#[derive(Clone, Debug)]
+struct Shaped {
+    wan: String,
+    ingress_device: String,
+}
+
 #[derive(Clone)]
 pub struct TrafficService<H: TrafficHost = KernelTraffic> {
     cfg: TrafficConfig,
+    /// The WAN link as the WAN and `PPPoE` events report it.
     active_wan: Option<String>,
+    /// Where SQM is applied now, with the names it was applied under: a clear must remove those,
+    /// not the ones a new config or a new WAN link brings.
+    shaped: Option<Shaped>,
     active_ifb: Option<String>,
     /// Framing of the current WAN link; drives `SqmOverhead::Auto` on a configured interface.
     wan_framing: WanFraming,
@@ -71,6 +82,7 @@ impl<H: TrafficHost> TrafficService<H> {
         Self {
             cfg,
             active_wan: None,
+            shaped: None,
             active_ifb: None,
             wan_framing: WanFraming::Ethernet,
             tuned_interfaces: Vec::new(),
@@ -85,8 +97,11 @@ impl<H: TrafficHost> TrafficService<H> {
             tuning_applied: !self.tuned_interfaces.is_empty(),
             tuned_interfaces: self.tuned_interfaces.clone(),
             effective_cpu_mask: self.effective_cpu_mask.clone(),
-            sqm_active: self.active_wan.is_some() && self.cfg.sqm.enabled,
-            wan_interface: self.active_wan.clone(),
+            sqm_active: self.shaped.is_some(),
+            wan_interface: self
+                .shaped_wan()
+                .or(self.active_wan.as_deref())
+                .map(String::from),
             ingress_device: self.active_ifb.clone(),
             download_mbps: self.cfg.sqm.download_mbps,
             upload_mbps: self.cfg.sqm.upload_mbps,
@@ -119,9 +134,9 @@ impl<H: TrafficHost> TrafficService<H> {
             return Some((configured.to_string(), self.wan_framing));
         }
 
-        // If PPPoE is active, prefer PPPoE interface
-        if let Some(ref ppp_iface) = self.active_wan {
-            return Some((ppp_iface.clone(), WanFraming::Pppoe));
+        // The WAN link the events report (the PPPoE session's link when there is one)
+        if let Some(ref wan) = self.active_wan {
+            return Some((wan.clone(), self.wan_framing));
         }
 
         // Check if PPPoE config exists in context
@@ -151,17 +166,20 @@ impl<H: TrafficHost> TrafficService<H> {
             return;
         }
 
-        // Clean up existing if on different interface
-        if let Some(ref current) = self.active_wan
-            && current != iface
+        // Queues on another interface, or an IFB under another name, go first, by their names.
+        if self
+            .shaped
+            .as_ref()
+            .is_some_and(|s| s.wan != iface || s.ingress_device != self.cfg.sqm.ingress_device)
         {
-            self.host
-                .clear_sqm(current, &self.cfg.sqm.ingress_device)
-                .await;
+            self.clear_sqm_internal(ctx).await;
         }
         let ifb = self.host.apply_sqm(iface, &self.cfg.sqm, framing).await;
 
-        self.active_wan = Some(iface.to_string());
+        self.shaped = Some(Shaped {
+            wan: iface.to_string(),
+            ingress_device: self.cfg.sqm.ingress_device.clone(),
+        });
         self.active_ifb.clone_from(&ifb);
 
         let _ = ctx
@@ -175,17 +193,42 @@ impl<H: TrafficHost> TrafficService<H> {
     }
 
     /// Clears any active SQM configuration.
+    /// Removes the queues SQM put in place, if any (never an admin's own root qdisc).
     async fn clear_sqm_internal(&mut self, ctx: &LanforgeContext) {
-        if let Some(wan) = self.active_wan.take() {
+        if let Some(shaped) = self.shaped.take() {
             self.host
-                .clear_sqm(&wan, &self.cfg.sqm.ingress_device)
+                .clear_sqm(&shaped.wan, &shaped.ingress_device)
                 .await;
             self.active_ifb = None;
             let _ = ctx
                 .bus()
                 .publish(LanforgeEvent::Traffic(Box::new(TrafficEvent::SqmCleared {
-                    interface: wan,
+                    interface: shaped.wan,
                 })));
+        }
+    }
+
+    fn shaped_wan(&self) -> Option<&str> {
+        self.shaped.as_ref().map(|s| s.wan.as_str())
+    }
+
+    /// Whether `sqm.interface` names the shaped link: WAN and `PPPoE` events then move nothing.
+    fn interface_configured(&self) -> bool {
+        let configured = self.cfg.sqm.interface.trim();
+        !configured.is_empty() && !configured.eq_ignore_ascii_case("auto")
+    }
+
+    /// Shapes the interface SQM belongs on now, unless it already is (`force`: a new link that
+    /// lost its queues with the old one, such as a new `PPPoE` session).
+    async fn reshape(&mut self, ctx: &LanforgeContext, force: bool) {
+        if !self.cfg.sqm.enabled {
+            return;
+        }
+        let Some((target, framing)) = self.resolve_wan_interface(ctx) else {
+            return;
+        };
+        if force || self.shaped_wan() != Some(target.as_str()) {
+            self.apply_sqm_internal(ctx, &target, framing).await;
         }
     }
 
@@ -233,7 +276,7 @@ impl<H: TrafficHost> TrafficService<H> {
         self.publish_status(ctx, ServiceState::Online);
         h.ready();
 
-        let wan = self.active_wan.as_deref();
+        let wan = self.shaped_wan().or(self.active_wan.as_deref());
         let ifb = self.active_ifb.as_deref();
         let initial_snapshot = self.host.telemetry(wan, ifb).await;
         ctx.set_traffic_telemetry(initial_snapshot);
@@ -271,7 +314,7 @@ impl<H: TrafficHost> TrafficService<H> {
                     info!(wan = %wan_iface, "Reapplying SQM parameters in-place");
                     self.apply_sqm_internal(ctx, &wan_iface, framing).await;
                 }
-            } else if self.active_wan.is_some() {
+            } else if self.shaped.is_some() {
                 info!("SQM disabled, clearing queues");
                 self.clear_sqm_internal(ctx).await;
             }
@@ -292,9 +335,7 @@ impl<H: TrafficHost> TrafficService<H> {
                         "WAN Up/changed, applying SQM"
                     );
                     self.active_wan = Some(ifname.clone());
-                    if self.cfg.sqm.enabled {
-                        self.apply_sqm_internal(ctx, ifname, self.wan_framing).await;
-                    }
+                    self.reshape(ctx, false).await;
                     self.publish_status(ctx, ServiceState::Online);
                 }
             }
@@ -302,7 +343,9 @@ impl<H: TrafficHost> TrafficService<H> {
             info!(generation = snap.generation, "WAN Down, pausing SQM queues");
             self.active_wan = None;
             self.wan_framing = WanFraming::Ethernet;
-            self.clear_sqm_internal(ctx).await;
+            if !self.interface_configured() {
+                self.clear_sqm_internal(ctx).await;
+            }
             self.publish_status(ctx, ServiceState::Online);
         }
     }
@@ -316,16 +359,18 @@ impl<H: TrafficHost> TrafficService<H> {
                 );
                 self.wan_framing = WanFraming::Pppoe;
                 self.active_wan = Some(session.interface.clone());
-                if self.cfg.sqm.enabled {
-                    self.apply_sqm_internal(ctx, &session.interface, WanFraming::Pppoe)
-                        .await;
-                }
+                // A new session is a new link: the queues of the last one went with it.
+                let fresh_link = self.shaped_wan() == Some(session.interface.as_str());
+                self.reshape(ctx, fresh_link).await;
                 self.publish_status(ctx, ServiceState::Online);
             }
             PppoeEvent::SessionDown { reason } => {
                 info!(reason = %reason, "PPPoE SessionDown, removing session SQM queues");
                 self.wan_framing = WanFraming::Ethernet;
-                self.clear_sqm_internal(ctx).await;
+                self.active_wan = None;
+                if !self.interface_configured() {
+                    self.clear_sqm_internal(ctx).await;
+                }
                 self.publish_status(ctx, ServiceState::Online);
             }
             _ => {}
@@ -348,7 +393,7 @@ impl<H: TrafficHost> TrafficService<H> {
             }
         }
         if self.cfg.sqm.enabled
-            && self.active_wan.is_none()
+            && self.shaped.is_none()
             && let Some((wan_iface, framing)) = self.resolve_wan_interface(ctx)
         {
             self.apply_sqm_internal(ctx, &wan_iface, framing).await;
@@ -417,7 +462,7 @@ impl<H: TrafficHost> TrafficService<H> {
                 }
 
                 _ = telemetry_tick.tick() => {
-                    let wan = self.active_wan.as_deref();
+                    let wan = self.shaped_wan().or(self.active_wan.as_deref());
                     let ifb = self.active_ifb.as_deref();
                     let snapshot = self.host.telemetry(wan, ifb).await;
                     ctx.set_traffic_telemetry(snapshot);
