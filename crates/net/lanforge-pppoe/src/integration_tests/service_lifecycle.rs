@@ -1464,6 +1464,7 @@ fn kept_record(cfg: &PppoeConfig, session_id: u16) -> SessionRecord {
         },
         &LcpNegotiated {
             mru: 1492,
+            peer_mru: 1492,
             local_magic: 0x1111_2222,
             peer_magic: 0x8765_4321,
             auth_method: AuthMethod::ChapMd5,

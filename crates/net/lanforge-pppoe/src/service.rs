@@ -1275,7 +1275,8 @@ impl<H: PppoeHost> PppoeService<H> {
             if self.kept {
                 self.kept = self.host.keep_session(link.kernel, &link.record);
             }
-            let changed = new_ipcp != ipcp || new_lcp.mru != lcp.mru;
+            let changed =
+                new_ipcp != ipcp || new_lcp.mru != lcp.mru || new_lcp.link_mtu() != lcp.link_mtu();
             (lcp, ipcp) = (new_lcp, new_ipcp);
             if changed {
                 // Consumers of the session (firewall, DNS, WAN) follow the new addresses.

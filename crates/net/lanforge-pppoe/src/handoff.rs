@@ -164,6 +164,8 @@ impl SessionRecord {
     pub const fn lcp(&self) -> LcpNegotiated {
         LcpNegotiated {
             mru: self.mru,
+            // Not kept: a taken-over link keeps the MTU it was brought up with.
+            peer_mru: self.mru,
             local_magic: self.local_magic,
             peer_magic: self.peer_magic,
             auth_method: self.auth_method,
@@ -207,6 +209,7 @@ mod tests {
         };
         let lcp = LcpNegotiated {
             mru: 1492,
+            peer_mru: 1492,
             local_magic: 0xdead_beef,
             peer_magic: 0x8765_4321,
             auth_method: AuthMethod::ChapMd5,

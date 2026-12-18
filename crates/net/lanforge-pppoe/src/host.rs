@@ -130,7 +130,7 @@ impl PppoeHost for KernelHost {
             ipcp.peer_ip,
             ipcp.local_v6_ll,
             ipcp.peer_v6_ll,
-            lcp.mru,
+            lcp.link_mtu(),
         )
         .await?;
         Ok((kernel_session.interface_name.clone(), Some(kernel_session)))
@@ -168,7 +168,7 @@ impl PppoeHost for KernelHost {
             ipcp.peer_ip,
             ipcp.local_v6_ll,
             ipcp.peer_v6_ll,
-            lcp.mru,
+            lcp.link_mtu(),
         )
         .await
     }

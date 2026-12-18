@@ -75,6 +75,7 @@ pub async fn configure_interface(
     peer_v6_ll: Option<Ipv6Addr>,
     mtu: u16,
 ) -> Result<(), PppoeError> {
+    // `mtu`: what may be sent, at most the peer's MRU (`LcpNegotiated::link_mtu`).
     // 1. Enable IPv6 processing, loose RP filter, and disable TSO/GSO on the interface via procfs and SIOCETHTOOL ioctl.
     enable_interface_procfs(ifname);
 

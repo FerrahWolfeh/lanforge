@@ -53,7 +53,7 @@ fn bras_conf_req(pap: bool) -> Vec<u8> {
     }
     vec![
         0xc0, 0x21, 0x01, 0x01, 0x00, 0x13, // Conf-Req id 1, len 19
-        0x01, 0x04, 0x05, 0xd4, // MRU 1492
+        0x01, 0x04, 0x05, 0xc8, // MRU 1480
         0x03, 0x05, 0xc2, 0x23, 0x05, // Auth: CHAP-MD5
         0x05, 0x06, 0x87, 0x65, 0x43, 0x21, // Magic
     ]
@@ -192,6 +192,11 @@ async fn handshake(b: Bras) -> Result<(), PppoeError> {
     };
     let lcp = negotiate_lcp(&session, 1492, auth, None).await?;
     assert_eq!(lcp.auth_method, auth);
+    // RFC 1661 §6.1: the BRAS receives at most its MRU option, so the link sends no more. The
+    // interface took this end's own MRU (1492) as its MTU, and 1481–1492-byte packets were lost.
+    if !b.pap_drop_first {
+        assert_eq!((lcp.mru, lcp.link_mtu()), (1492, 1480));
+    }
     let res = authenticate(&session, &creds, &lcp).await;
     bras.abort();
     res
