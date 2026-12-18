@@ -134,8 +134,11 @@ pub async fn negotiate_lcp(
     desired_mru: u16,
     desired_auth: AuthMethod,
 ) -> Result<LcpNegotiated, PppoeError> {
-    let local_magic: u32 = random();
+    let mut local_magic: u32 = random();
     let mut req_id = 1u8;
+    // Options the peer Configure-Rejected are left out of every later request (RFC 1661 §5.4).
+    let mut send_mru = true;
+    let mut send_magic = true;
 
     let mut my_ack_received = false;
     let mut peer_ack_sent = false;
@@ -147,9 +150,17 @@ pub async fn negotiate_lcp(
 
     let mut mru_bytes = desired_mru.to_be_bytes();
     let magic_bytes = local_magic.to_be_bytes();
+    let conf_req = |id, mru: &[u8; 2], send_mru: bool, send_magic: bool| {
+        build_conf_req(
+            id,
+            send_mru.then_some(mru),
+            send_magic.then_some(&magic_bytes),
+        )
+        .encode()
+    };
 
     session
-        .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
         .await?;
 
     let deadline = Instant::now() + LCP_DEADLINE;
@@ -179,7 +190,7 @@ pub async fn negotiate_lcp(
             // missing: re-sending ours would make an Opened peer renegotiate.
             if !my_ack_received {
                 session
-                    .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+                    .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
                     .await?;
             }
             retransmit_at = Instant::now() + RESTART_TIMER;
@@ -204,10 +215,25 @@ pub async fn negotiate_lcp(
             LCP_CONF_REJ => {
                 if packet.id == req_id {
                     for opt in packet.options {
-                        if opt.opt_type == LCP_OPT_AUTH {
-                            negotiated_auth = AuthMethod::None;
+                        match opt.opt_type {
+                            LCP_OPT_AUTH => negotiated_auth = AuthMethod::None,
+                            LCP_OPT_MRU => {
+                                send_mru = false;
+                                negotiated_mru = desired_mru;
+                            }
+                            // Without a negotiated magic, ours is zero (RFC 1661 §6.4).
+                            LCP_OPT_MAGIC => {
+                                send_magic = false;
+                                local_magic = 0;
+                            }
+                            _ => {}
                         }
                     }
+                    req_id = req_id.wrapping_add(1);
+                    session
+                        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
+                        .await?;
+                    retransmit_at = Instant::now() + RESTART_TIMER;
                 }
             }
             LCP_CONF_NAK => {
@@ -216,7 +242,7 @@ pub async fn negotiate_lcp(
                     mru_bytes = negotiated_mru.to_be_bytes();
                     req_id = req_id.wrapping_add(1);
                     session
-                        .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+                        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
                         .await?;
                     retransmit_at = Instant::now() + RESTART_TIMER;
                 }
@@ -259,20 +285,29 @@ fn is_auth_frame(bytes: &[u8]) -> bool {
     data.len() >= 2 && matches!(u16::from_be_bytes([data[0], data[1]]), PPP_CHAP | PPP_PAP)
 }
 
-fn build_conf_req<'a>(id: u8, mru_bytes: &'a [u8; 2], magic_bytes: &'a [u8; 4]) -> LcpPacket<'a> {
+/// Our Configure-Request; an option the peer rejected is left out (`None`).
+fn build_conf_req<'a>(
+    id: u8,
+    mru_bytes: Option<&'a [u8; 2]>,
+    magic_bytes: Option<&'a [u8; 4]>,
+) -> LcpPacket<'a> {
+    let mut options = SmallVec::new();
+    if let Some(data) = mru_bytes {
+        options.push(LcpOption {
+            opt_type: LCP_OPT_MRU,
+            data,
+        });
+    }
+    if let Some(data) = magic_bytes {
+        options.push(LcpOption {
+            opt_type: LCP_OPT_MAGIC,
+            data,
+        });
+    }
     LcpPacket {
         code: LCP_CONF_REQ,
         id,
-        options: smallvec![
-            LcpOption {
-                opt_type: LCP_OPT_MRU,
-                data: mru_bytes,
-            },
-            LcpOption {
-                opt_type: LCP_OPT_MAGIC,
-                data: magic_bytes,
-            },
-        ],
+        options,
     }
 }
 
@@ -382,7 +417,7 @@ mod tests {
     fn test_lcp_packet_encode_parse() {
         let mru = 1492u16.to_be_bytes();
         let magic = 0x1234_5678u32.to_be_bytes();
-        let pkt = build_conf_req(1, &mru, &magic);
+        let pkt = build_conf_req(1, Some(&mru), Some(&magic));
         let encoded = pkt.encode();
 
         let parsed = LcpPacket::parse(&encoded).expect("parse encoded LCP packet");

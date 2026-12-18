@@ -35,6 +35,8 @@ struct Bras {
     /// Open LCP but never challenge: a session the concentrator is still tearing down, handed
     /// out again under the same session ID right after a PADT (owner logs, MX204 BNG).
     never_challenge: bool,
+    /// Configure-Reject the client's MRU option and ack only a request without it.
+    reject_mru: bool,
 }
 
 fn bras_conf_req(pap: bool) -> Vec<u8> {
@@ -88,6 +90,11 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
         sleep(b.latency).await;
         let (proto, code, id) = ([f[0], f[1]], f[2], f[3]);
         match (proto, code) {
+            (LCP, 0x01) if b.reject_mru && f.get(6) == Some(&0x01) => {
+                let mut rej = vec![0xc0, 0x21, 0x04, id, 0x00, 0x08];
+                rej.extend_from_slice(&f[6..10]);
+                h.inject_session(rej).await;
+            }
             (LCP, 0x01) => {
                 let mut ack = f.clone();
                 ack[2] = 0x02;
@@ -256,4 +263,17 @@ async fn a_missing_chap_challenge_ends_the_phase_within_seconds() {
         waited <= Duration::from_secs(6),
         "waited {waited:?} for a Challenge"
     );
+}
+
+/// RFC 1661 §5.4: options the peer Configure-Rejects must be left out of the next request. Only
+/// a rejected Authentication-Protocol was honoured, so a BNG that rejects the MRU option got the
+/// same request until the LCP deadline, and the session never came up.
+#[tokio::test(start_paused = true)]
+async fn lcp_drops_an_option_the_bras_rejects() {
+    handshake(Bras {
+        reject_mru: true,
+        ..Bras::default()
+    })
+    .await
+    .expect("LCP must open without the rejected MRU");
 }
