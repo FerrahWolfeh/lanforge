@@ -473,12 +473,15 @@ async fn handle_ipv6cp_code(
     Ok(())
 }
 
+/// Answers an LCP Echo-Request. The reply carries our own Magic-Number (RFC 1661 §5.8): echoing
+/// the request's payload as is sent the peer its own magic back, which looks like a loop.
 async fn handle_lcp_echo(
     session: &PppoeSession,
     code: u8,
     id: u8,
     data: &[u8],
     len: usize,
+    local_magic: u32,
 ) -> Result<(), PppoeError> {
     if code == LCP_ECHO_REQ {
         let mut rep = [0u8; 128];
@@ -490,6 +493,9 @@ async fn handle_lcp_echo(
         let l = (4 + payload_len) as u16;
         rep[4..6].copy_from_slice(&l.to_be_bytes());
         rep[6..6 + payload_len].copy_from_slice(&data[6..6 + payload_len]);
+        if payload_len >= 4 {
+            rep[6..10].copy_from_slice(&local_magic.to_be_bytes());
+        }
         let _ = session.send_ppp_frame(&rep[..6 + payload_len]).await;
     }
     Ok(())
@@ -557,6 +563,7 @@ fn finalize_negotiation(v4: &IpcpV4State, v6: &IpcpV6State) -> Result<IpcpNegoti
 pub async fn negotiate_ipcp(
     session: &PppoeSession,
     local_mac: MacAddr,
+    local_magic: u32,
 ) -> Result<IpcpNegotiated, PppoeError> {
     let mut v4 = IpcpV4State::new();
     let mut v6 = IpcpV6State::new(local_mac);
@@ -631,7 +638,7 @@ pub async fn negotiate_ipcp(
         match proto {
             PPP_IPCP => handle_ipcp_code(session, code, id, data, len, &mut v4).await?,
             PPP_IPV6CP => handle_ipv6cp_code(session, code, id, data, len, &mut v6).await?,
-            PPP_LCP => handle_lcp_echo(session, code, id, data, len).await?,
+            PPP_LCP => handle_lcp_echo(session, code, id, data, len, local_magic).await?,
             _ => {
                 debug!(
                     proto = format_args!("{proto:#06x}"),

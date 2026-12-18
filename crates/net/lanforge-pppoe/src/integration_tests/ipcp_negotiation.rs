@@ -4,6 +4,7 @@
 //! protocol after its own delay, as a busy BNG working through its RADIUS round-trips does.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ipcp::{IpcpNegotiated, negotiate_ipcp};
@@ -11,6 +12,7 @@ use crate::session::PppoeSession;
 use crate::{PppoeError, PppoeTransport};
 use lanforge_transport::PppoeInertHandle;
 use lanforge_types::identifiers::MacAddr;
+use parking_lot::Mutex;
 use tokio::time::sleep;
 
 const IPCP: [u8; 2] = [0x80, 0x21];
@@ -54,11 +56,21 @@ fn asks_assigned(f: &[u8]) -> bool {
         .any(|w| w[..2] == [0x03, 0x06] && w[2..] == ASSIGNED.octets())
 }
 
-async fn run_bras(h: PppoeInertHandle, b: Bras) {
+/// Plays the concentrator; LCP Echo-Replies it receives go to `echoes`.
+async fn run_bras(h: PppoeInertHandle, b: Bras, echoes: Arc<Mutex<Vec<Vec<u8>>>>) {
     for req in bras_requests() {
         h.inject_session(req).await;
     }
+    // A keepalive probe in the middle of IPCP, carrying the concentrator's magic.
+    h.inject_session(vec![
+        0xc0, 0x21, 0x09, 0x07, 0x00, 0x08, 0x87, 0x65, 0x43, 0x21,
+    ])
+    .await;
     while let Some(f) = h.recv_session().await {
+        if f.len() >= 6 && f[..3] == [0xc0, 0x21, 0x0a] {
+            echoes.lock().push(f);
+            continue;
+        }
         if f.len() < 6 || f[2] != 0x01 {
             continue;
         }
@@ -92,11 +104,20 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
     }
 }
 
+const LOCAL_MAGIC: u32 = 0x1234_5678;
+
 async fn negotiate(b: Bras) -> Result<IpcpNegotiated, PppoeError> {
+    negotiate_seen(b, Arc::default()).await
+}
+
+async fn negotiate_seen(
+    b: Bras,
+    echoes: Arc<Mutex<Vec<Vec<u8>>>>,
+) -> Result<IpcpNegotiated, PppoeError> {
     let (handle, transport) = PppoeTransport::inert();
     let session = PppoeSession::connect(transport, "wan0", MAC, 0x42)?;
-    let bras = tokio::spawn(run_bras(handle, b));
-    let res = negotiate_ipcp(&session, MAC).await;
+    let bras = tokio::spawn(run_bras(handle, b, echoes));
+    let res = negotiate_ipcp(&session, MAC, LOCAL_MAGIC).await;
     bras.abort();
     res
 }
@@ -152,4 +173,19 @@ async fn ipv6cp_link_local_follows_a_nakd_interface_identifier() {
         done.local_v6_ll,
         Some("fe80::211:22ff:fe33:4455".parse().unwrap())
     );
+}
+
+/// RFC 1661 §5.8: an Echo-Reply carries the sender's Magic-Number. During IPCP the reply copied
+/// the request's payload, handing the concentrator its own magic back (a looped-back link to a
+/// peer that checks).
+#[tokio::test(start_paused = true)]
+async fn echo_during_ipcp_is_answered_with_our_magic() {
+    let echoes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    negotiate_seen(Bras::default(), Arc::clone(&echoes))
+        .await
+        .expect("negotiated");
+    let echoes = echoes.lock();
+    assert_eq!(echoes.len(), 1, "the probe is answered");
+    assert_eq!(echoes[0][3], 0x07, "same Identifier");
+    assert_eq!(echoes[0][6..10], LOCAL_MAGIC.to_be_bytes());
 }

@@ -491,7 +491,7 @@ impl<H: PppoeHost> PppoeService<H> {
         debug!(wan_iface = %self.cfg.wan_iface, "PPPoE authentication succeeded");
 
         debug!(wan_iface = %self.cfg.wan_iface, "Negotiating IPCP and IPv6CP");
-        let ipcp_res = negotiate_ipcp(&session, mac).await?;
+        let ipcp_res = negotiate_ipcp(&session, mac, lcp_res.local_magic).await?;
         debug!(
             wan_iface = %self.cfg.wan_iface,
             ipv4 = ?ipcp_res.local_ip,
