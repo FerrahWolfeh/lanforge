@@ -5,14 +5,17 @@
 use crate::error::PppoeError;
 use crate::handoff::SessionRecord;
 use crate::ipcp::IpcpNegotiated;
-use crate::kernel::{KernelSession, configure_interface, handoff_to_kernel, store};
+use crate::kernel::{
+    KernelSession, configure_interface, handoff_to_kernel, remove_addresses, set_mru, store,
+};
 use crate::lcp::LcpNegotiated;
 use crate::session::PppoeSession;
 use lanforge_transport::{Icmp6Transport, sys};
 use lanforge_types::identifiers::MacAddr;
 use std::fs::File;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::Path;
 use std::str;
 use tracing::{debug, info, warn};
@@ -48,6 +51,18 @@ pub trait PppoeHost: Send + Sync + 'static {
         lcp: &LcpNegotiated,
         ipcp: &IpcpNegotiated,
     ) -> impl Future<Output = Result<(String, Option<KernelSession>), PppoeError>> + Send;
+
+    /// Applies a link the peer renegotiated in place to the interface brought up for it: the
+    /// MRU and the addresses that changed (`old` → `new`).
+    fn reconfigure(
+        &self,
+        _interface: &str,
+        _kernel: Option<&KernelSession>,
+        _old: (&LcpNegotiated, &IpcpNegotiated),
+        _new: (&LcpNegotiated, &IpcpNegotiated),
+    ) -> impl Future<Output = Result<(), PppoeError>> + Send {
+        ready(Ok(()))
+    }
 
     /// A passive listener for the Router Advertisements the ISP sends on `interface`.
     fn ra_listener(&self, interface: &str) -> Option<Icmp6Transport>;
@@ -105,7 +120,10 @@ impl PppoeHost for KernelHost {
             PppoeError::NegotiationFailed("No session fd available for kernel handoff".into())
         })?;
         let kernel_session = handoff_to_kernel(session_fd, lcp.mru)?;
-        session.attach_kernel_channel(kernel_session.ppp_chan_fd.try_clone()?)?;
+        session.attach_kernel_channel(
+            kernel_session.ppp_chan_fd.try_clone()?,
+            kernel_session.ppp_unit_fd.try_clone()?,
+        )?;
         configure_interface(
             &kernel_session.interface_name,
             ipcp.local_ip,
@@ -116,6 +134,43 @@ impl PppoeHost for KernelHost {
         )
         .await?;
         Ok((kernel_session.interface_name.clone(), Some(kernel_session)))
+    }
+
+    async fn reconfigure(
+        &self,
+        interface: &str,
+        kernel: Option<&KernelSession>,
+        (old_lcp, old_ipcp): (&LcpNegotiated, &IpcpNegotiated),
+        (lcp, ipcp): (&LcpNegotiated, &IpcpNegotiated),
+    ) -> Result<(), PppoeError> {
+        if lcp.mru != old_lcp.mru
+            && let Some(k) = kernel
+        {
+            set_mru(&k.ppp_unit_fd, lcp.mru)?;
+        }
+        let stale: Vec<IpAddr> = [
+            old_ipcp
+                .local_ip
+                .filter(|ip| ipcp.local_ip != Some(*ip))
+                .map(IpAddr::V4),
+            old_ipcp
+                .local_v6_ll
+                .filter(|ip| ipcp.local_v6_ll != Some(*ip))
+                .map(IpAddr::V6),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        remove_addresses(interface, &stale).await;
+        configure_interface(
+            interface,
+            ipcp.local_ip,
+            ipcp.peer_ip,
+            ipcp.local_v6_ll,
+            ipcp.peer_v6_ll,
+            lcp.mru,
+        )
+        .await
     }
 
     fn ra_listener(&self, interface: &str) -> Option<Icmp6Transport> {

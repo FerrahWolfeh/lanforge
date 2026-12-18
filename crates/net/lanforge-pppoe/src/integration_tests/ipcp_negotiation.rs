@@ -117,7 +117,7 @@ async fn negotiate_seen(
     let (handle, transport) = PppoeTransport::inert();
     let session = PppoeSession::connect(transport, "wan0", MAC, 0x42)?;
     let bras = tokio::spawn(run_bras(handle, b, echoes));
-    let res = negotiate_ipcp(&session, MAC, LOCAL_MAGIC).await;
+    let res = negotiate_ipcp(&session, MAC, LOCAL_MAGIC, None).await;
     bras.abort();
     res
 }

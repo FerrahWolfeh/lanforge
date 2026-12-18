@@ -116,7 +116,7 @@ impl<'a> LcpPacket<'a> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LcpNegotiated {
     pub mru: u16,
     pub local_magic: u32,
@@ -128,11 +128,14 @@ pub struct LcpNegotiated {
     pub early_frames: Vec<Vec<u8>>,
 }
 
+/// Negotiates LCP. `peer_request` is a Configure-Request the peer already sent: an opened link
+/// it renegotiates (RFC 1661 §4.3, Opened + RCR: This-Layer-Down, then scr and the answer).
 #[allow(clippy::too_many_lines)]
 pub async fn negotiate_lcp(
     session: &PppoeSession,
     desired_mru: u16,
     desired_auth: AuthMethod,
+    peer_request: Option<&[u8]>,
 ) -> Result<LcpNegotiated, PppoeError> {
     let mut local_magic: u32 = random();
     let mut req_id = 1u8;
@@ -162,6 +165,15 @@ pub async fn negotiate_lcp(
     session
         .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
         .await?;
+    if let Some(packet) = peer_request
+        .and_then(LcpPacket::parse)
+        .filter(|p| p.code == LCP_CONF_REQ)
+        && let Some((magic, auth)) = handle_conf_req(packet, session, desired_auth).await?
+    {
+        peer_magic = magic;
+        negotiated_auth = auth;
+        peer_ack_sent = true;
+    }
 
     let deadline = Instant::now() + LCP_DEADLINE;
     let mut retransmit_at = Instant::now() + RESTART_TIMER;

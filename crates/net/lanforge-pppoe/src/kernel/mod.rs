@@ -4,12 +4,14 @@ pub mod store;
 pub mod sysctl;
 
 use crate::error::PppoeError;
-pub use ppp_dev::{KernelSession, handoff_to_kernel};
+use lanforge_transport::sys;
+pub use ppp_dev::{KernelSession, handoff_to_kernel, set_mru};
 use routes::{
-    add_ipv4_default_route, add_ipv6_link_local, assign_ipv4_address, setup_interface_ifreq,
+    add_ipv4_default_route, add_ipv6_link_local, assign_ipv4_address, delete_address,
+    setup_interface_ifreq,
 };
 use std::mem;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use sysctl::enable_interface_procfs;
 use tracing::{info, warn};
 
@@ -43,6 +45,25 @@ fn sockaddr_v4(ip: Ipv4Addr) -> libc::sockaddr {
     libc::sockaddr {
         sa_family: libc::AF_INET as libc::sa_family_t,
         sa_data,
+    }
+}
+
+/// Removes `stale` addresses from interface `ifname`: the ones a renegotiation replaced.
+pub async fn remove_addresses(ifname: &str, stale: &[IpAddr]) {
+    if stale.is_empty() {
+        return;
+    }
+    let Some(ifindex) = sys::if_name_to_index(ifname) else {
+        return;
+    };
+    match rtnetlink::new_connection() {
+        Err(e) => warn!(error = %e, "Failed to open rtnetlink connection"),
+        Ok((conn, handle, _)) => {
+            tokio::spawn(conn);
+            for &addr in stale {
+                delete_address(&handle, ifindex, addr).await;
+            }
+        }
     }
 }
 

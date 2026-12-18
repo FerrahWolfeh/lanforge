@@ -190,7 +190,7 @@ async fn handshake(b: Bras) -> Result<(), PppoeError> {
         password: "secret".into(),
         auth,
     };
-    let lcp = negotiate_lcp(&session, 1492, auth).await?;
+    let lcp = negotiate_lcp(&session, 1492, auth, None).await?;
     assert_eq!(lcp.auth_method, auth);
     let res = authenticate(&session, &creds, &lcp).await;
     bras.abort();

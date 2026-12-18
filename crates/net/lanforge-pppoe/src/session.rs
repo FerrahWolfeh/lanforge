@@ -25,7 +25,11 @@ impl PppoeSession {
     pub fn adopt(transport: PppoeTransport, link: &KeptLink) -> Result<Option<Self>, PppoeError> {
         match link {
             KeptLink::Kernel(k) => transport
-                .adopt_session(k.session_fd.try_clone()?, k.ppp_chan_fd.try_clone()?)
+                .adopt_session(
+                    k.session_fd.try_clone()?,
+                    k.ppp_chan_fd.try_clone()?,
+                    k.ppp_unit_fd.try_clone()?,
+                )
                 .map_err(|e| PppoeError::NegotiationFailed(e.to_string()))?,
             KeptLink::Transport => {}
             KeptLink::Lost => return Ok(None),
@@ -54,9 +58,13 @@ impl PppoeSession {
             .map_err(|e| PppoeError::NegotiationFailed(e.to_string()))
     }
 
-    pub fn attach_kernel_channel(&self, chan_fd: OwnedFd) -> Result<(), PppoeError> {
+    pub fn attach_kernel_channel(
+        &self,
+        chan_fd: OwnedFd,
+        unit_fd: OwnedFd,
+    ) -> Result<(), PppoeError> {
         self.transport
-            .attach_kernel_channel(chan_fd)
+            .attach_kernel_channel(chan_fd, unit_fd)
             .map_err(|e| PppoeError::NegotiationFailed(e.to_string()))
     }
 

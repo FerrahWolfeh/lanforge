@@ -1,6 +1,7 @@
 use crate::config::PppoeConfig;
 use crate::discovery::frame::{CODE_PADT, PppoeDiscoveryFrame};
 use crate::error::PppoeError;
+use crate::ipcp::{PPP_IPCP, PPP_IPV6CP};
 use crate::lcp::{LCP_CONF_REQ, LCP_ECHO_REP, LCP_ECHO_REQ, LCP_TERM_ACK, LCP_TERM_REQ, PPP_LCP};
 use crate::service::SystemInterrupt;
 use crate::session::PppoeSession;
@@ -50,6 +51,30 @@ fn wan_carrier(links: &InterfaceSnapshot, iface: &str) -> Option<bool> {
     links.find_by_name(iface).map(|l| l.carrier)
 }
 
+/// Why the watch of an opened link ended without an error.
+#[derive(Debug)]
+pub(crate) enum Watched {
+    Interrupted(SystemInterrupt),
+    /// The peer sent a Configure-Request on an opened layer: the link renegotiates from that
+    /// layer up, on the same session.
+    Renegotiate(Renegotiation),
+}
+
+/// The layer a peer renegotiates, and the Configure-Request it opened with (protocol first).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Renegotiation {
+    pub layer: Layer,
+    pub request: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layer {
+    /// LCP: authentication and the NCPs follow (RFC 1661 §3.2).
+    Lcp,
+    /// IPCP or `IPv6CP`: LCP and authentication stay up.
+    Ncp,
+}
+
 /// Watches the live session. `config_sub` is the service's own subscription: a change seen here
 /// counts as applied for the service too, and a change that arrived while the session was being
 /// negotiated is still pending here (a fresh subscription would have missed it).
@@ -62,7 +87,7 @@ pub(crate) async fn run_keepalive(
     config_sub: &mut ConfigSubscription<PppoeConfig>,
     prober: Option<(&ArpProber, Ipv4Addr, Option<Ipv4Addr>, Duration)>,
     padt: PadtWatch<'_>,
-) -> Result<Option<SystemInterrupt>, PppoeError> {
+) -> Result<Watched, PppoeError> {
     let mut echo_id: u8 = 0;
     let mut disc_buf = [0u8; 1500];
     let mut watch_padt = true;
@@ -89,16 +114,16 @@ pub(crate) async fn run_keepalive(
     loop {
         if !ctx.is_running() {
             debug!("Lanforge context stopped, exiting keepalive loop");
-            return Ok(Some(SystemInterrupt::Shutdown));
+            return Ok(Watched::Interrupted(SystemInterrupt::Shutdown));
         }
 
         tokio::select! {
             delta_opt = config_sub.next() => {
                 // The subscription only closes with the context: the daemon is going away.
-                let Some(delta) = delta_opt else { return Ok(Some(SystemInterrupt::Shutdown)); };
+                let Some(delta) = delta_opt else { return Ok(Watched::Interrupted(SystemInterrupt::Shutdown)); };
                 if !delta.new.enabled {
                     info!("PPPoE disabled during keepalive; terminating session");
-                    return Ok(Some(SystemInterrupt::ConfigDisabled));
+                    return Ok(Watched::Interrupted(SystemInterrupt::ConfigDisabled));
                 }
                 match delta.impact {
                     ChangeImpact::None => {}
@@ -115,7 +140,7 @@ pub(crate) async fn run_keepalive(
                     }
                     ChangeImpact::Reconnect | ChangeImpact::Rebind => {
                         info!("PPPoE keepalive received config change requiring reconnect; terminating session to reconnect");
-                        return Ok(Some(SystemInterrupt::ConfigUpdated));
+                        return Ok(Watched::Interrupted(SystemInterrupt::ConfigUpdated));
                     }
                 }
             }
@@ -200,10 +225,16 @@ pub(crate) async fn run_keepalive(
                             peer_magic,
                             &mut failed_echoes,
                         ).await;
-                        if action == KeepaliveAction::PeerTerminated {
-                            return Err(PppoeError::LcpFailed(
-                                "Peer terminated session (LCP Terminate-Request)".into(),
-                            ));
+                        match action {
+                            KeepaliveAction::PeerTerminated => {
+                                return Err(PppoeError::LcpFailed(
+                                    "Peer terminated session (LCP Terminate-Request)".into(),
+                                ));
+                            }
+                            KeepaliveAction::Renegotiate(renegotiation) => {
+                                return Ok(Watched::Renegotiate(renegotiation));
+                            }
+                            KeepaliveAction::Continue => {}
                         }
                         // Pairs every KeepaliveWarning run with its end.
                         if missed_before > 0 && failed_echoes == 0 {
@@ -239,9 +270,9 @@ pub(crate) async fn run_keepalive(
             event_res = bus_rx.recv() => match event_res {
                 Ok(timed) if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) => {
                     info!("PPPoE keepalive received system shutdown");
-                    return Ok(Some(SystemInterrupt::Shutdown));
+                    return Ok(Watched::Interrupted(SystemInterrupt::Shutdown));
                 }
-                Err(RecvError::Closed) => return Ok(Some(SystemInterrupt::Shutdown)),
+                Err(RecvError::Closed) => return Ok(Watched::Interrupted(SystemInterrupt::Shutdown)),
                 // A lagged receiver only missed notifications; the session is fine.
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
             },
@@ -281,7 +312,8 @@ pub(crate) async fn confirm_alive(
             let action =
                 handle_incoming_frame(session, &buf[..n], local_magic, peer_magic, &mut unanswered)
                     .await;
-            if action == KeepaliveAction::PeerTerminated {
+            // A peer that renegotiates is not confirmed: the session is dialled again.
+            if action != KeepaliveAction::Continue {
                 return false;
             }
             if unanswered == 0 {
@@ -303,10 +335,11 @@ async fn send_echo_request(session: &PppoeSession, id: u8, magic: u32) -> Result
     session.send_ppp_frame(&pkt).await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeepaliveAction {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum KeepaliveAction {
     Continue,
     PeerTerminated,
+    Renegotiate(Renegotiation),
 }
 
 async fn handle_incoming_frame(
@@ -329,6 +362,8 @@ async fn handle_incoming_frame(
     let proto = u16::from_be_bytes([data[0], data[1]]);
     if proto == PPP_LCP {
         handle_lcp_frame(session, &data[2..], local_magic, failed_echoes).await
+    } else if proto == PPP_IPCP || proto == PPP_IPV6CP {
+        handle_ncp_frame(session, proto, &data[2..]).await
     } else if proto == PPP_IP || proto == PPP_IPV6 {
         debug!(
             proto = format_args!("{proto:#06x}"),
@@ -413,12 +448,60 @@ async fn handle_lcp_frame(
             debug!(id, "Peer acknowledged LCP termination");
             KeepaliveAction::Continue
         }
+        // RFC 1661 §4.3, Opened + RCR: This-Layer-Down, then the link negotiates again.
         LCP_CONF_REQ => {
-            debug!(id, "Peer renegotiating LCP in active session");
-            KeepaliveAction::Continue
+            info!(id, "Peer renegotiating LCP on the opened link");
+            let mut request = PPP_LCP.to_be_bytes().to_vec();
+            request.extend_from_slice(&lcp_data[..len]);
+            KeepaliveAction::Renegotiate(Renegotiation {
+                layer: Layer::Lcp,
+                request,
+            })
         }
         _ => {
             debug!(code, id, "Unhandled LCP packet in keepalive phase");
+            KeepaliveAction::Continue
+        }
+    }
+}
+
+/// An NCP frame on the opened link (the kernel queues them on the PPP unit). A
+/// Configure-Request renegotiates the NCPs; a Terminate-Request is acknowledged (RFC 1661 §5.2);
+/// the rest answers no request of ours. Never Protocol-Rejected: that would tell the peer this
+/// end does not speak IP.
+async fn handle_ncp_frame(session: &PppoeSession, proto: u16, ncp_data: &[u8]) -> KeepaliveAction {
+    let [code, id, ..] = *ncp_data else {
+        return KeepaliveAction::Continue;
+    };
+    match code {
+        LCP_CONF_REQ => {
+            info!(
+                proto = format_args!("{proto:#06x}"),
+                id, "Peer renegotiating an NCP on the opened link"
+            );
+            let mut request = proto.to_be_bytes().to_vec();
+            request.extend_from_slice(ncp_data);
+            KeepaliveAction::Renegotiate(Renegotiation {
+                layer: Layer::Ncp,
+                request,
+            })
+        }
+        LCP_TERM_REQ => {
+            warn!(
+                proto = format_args!("{proto:#06x}"),
+                id, "Peer closed an NCP; acknowledging"
+            );
+            let [hi, lo] = proto.to_be_bytes();
+            let _ = session
+                .send_ppp_frame(&[hi, lo, LCP_TERM_ACK, id, 0x00, 0x04])
+                .await;
+            KeepaliveAction::Continue
+        }
+        _ => {
+            debug!(
+                proto = format_args!("{proto:#06x}"),
+                code, "NCP frame on the opened link ignored"
+            );
             KeepaliveAction::Continue
         }
     }

@@ -698,6 +698,63 @@ async fn test_pppoe_reacts_to_padt_from_the_concentrator() {
     let _ = timeout(Duration::from_secs(2), handle).await;
 }
 
+/// RFC 1661 §4.3: a Configure-Request on an opened link renegotiates it (This-Layer-Down, then
+/// negotiation from that layer up). The request was only logged: the concentrator, back in
+/// Req-Sent, stopped forwarding until the keepalive gave up and a new session (and a new
+/// delegated prefix) was dialled. From LCP, authentication and the NCPs run again; from IPCP, the
+/// NCPs only; both on the same session, which announces its new address.
+#[tokio::test(start_paused = true)]
+async fn a_peer_renegotiating_the_link_is_answered_on_the_same_session() {
+    let (ctx, bus) = create_test_context();
+    let mut pppoe_sub = bus.subscribe_pppoe();
+    let cfg = PppoeConfig {
+        enabled: true,
+        wan_iface: "eth1".into(),
+        username: "client1".into(),
+        ..Default::default()
+    };
+    let after_lcp = Ipv4Addr::new(100, 64, 0, 20);
+    let after_ipcp = Ipv4Addr::new(100, 64, 0, 30);
+    let (seen, _cmd_tx, handle) = start_with_bras(
+        &ctx,
+        cfg,
+        MockBrasConfig {
+            renegotiations: vec![
+                (Duration::from_secs(1), true, after_lcp),
+                (Duration::from_secs(1), false, after_ipcp),
+            ],
+            ..Default::default()
+        },
+    );
+
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(Ipv4Addr::new(100, 64, 0, 2)));
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(after_lcp), "renegotiated from LCP");
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(after_ipcp), "renegotiated from IPCP");
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            (seen.padis, seen.padts),
+            (1, 0),
+            "one session, never torn down"
+        );
+        assert_eq!(
+            seen.chap_names.len(),
+            2,
+            "LCP renegotiation authenticates again"
+        );
+    }
+    let status = ctx.pppoe_status().expect("status");
+    assert_eq!(status.state, PppoeSessionState::Connected);
+    assert_eq!(status.local_ip, Some(after_ipcp));
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = timeout(Duration::from_secs(2), handle).await;
+}
+
 /// Daemon readiness (`READY=1` to systemd) waits for every service to settle. WAN readiness is the
 /// physical path to the modem/terminal, not the ISP session: a concentrator that does not answer
 /// must not keep `PPPoE` unsettled, or `TimeoutStartSec` kills the daemon and the LAN (DHCP, DNS,

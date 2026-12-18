@@ -51,6 +51,10 @@ enum PppoeSessionBackend {
         /// triggers `pppoe_release` -> `pppox_unbind_sock`, which immediately unregisters
         /// the PPP channel and kills the session.
         _pppox_fd: Option<Arc<OwnedFd>>,
+        /// The `/dev/ppp` unit: the kernel queues the NCP frames (IPCP, `IPv6CP`, any protocol
+        /// below `0xc000`) of an attached channel there, not on the channel. Read and written
+        /// alongside the channel, so the session keeps answering its peer's NCPs.
+        ncp_fd: Option<Arc<AsyncFd<OwnedFd>>>,
     },
     #[cfg(any(test, feature = "inert"))]
     Inert(InertPort<()>),
@@ -224,6 +228,7 @@ impl PppoeTransport {
         *self.inner.session.write() = Some(PppoeSessionBackend::Kernel {
             io_fd: Arc::new(async_fd),
             _pppox_fd: None,
+            ncp_fd: None,
         });
         Ok(())
     }
@@ -237,9 +242,13 @@ impl PppoeTransport {
     /// session reads and writes to the channel descriptor while keeping the `AF_PPPOX` socket
     /// alive so the kernel does not unbind the `PPPoE` channel.
     ///
+    /// `unit_fd` is the PPP unit the channel is connected to, where the kernel queues the NCP
+    /// frames.
+    ///
     /// # Errors
-    /// Duplicating the existing `AF_PPPOX` descriptor or registering `chan_fd` with the reactor fails.
-    pub fn attach_kernel_channel(&self, chan_fd: OwnedFd) -> io::Result<()> {
+    /// Duplicating the existing `AF_PPPOX` descriptor or registering `chan_fd`/`unit_fd` with the
+    /// reactor fails.
+    pub fn attach_kernel_channel(&self, chan_fd: OwnedFd, unit_fd: OwnedFd) -> io::Result<()> {
         let is_inert = self.is_inert();
         if is_inert {
             return Ok(());
@@ -265,17 +274,24 @@ impl PppoeTransport {
         *self.inner.session.write() = Some(PppoeSessionBackend::Kernel {
             io_fd: Arc::new(async_fd),
             _pppox_fd: pppox_fd,
+            ncp_fd: Some(register_unit(unit_fd)?),
         });
         Ok(())
     }
 
     /// Takes over a session already handed to the kernel by a previous process: `pppox_fd` is its
     /// connected `AF_PPPOX` socket (kept open so the kernel keeps the channel), `chan_fd` the
-    /// `/dev/ppp` channel its control frames now travel on. In inert mode, this is a no-op.
+    /// `/dev/ppp` channel its control frames now travel on, `unit_fd` the PPP unit its NCP
+    /// frames travel on. In inert mode, this is a no-op.
     ///
     /// # Errors
-    /// Registering `chan_fd` with the reactor fails.
-    pub fn adopt_session(&self, pppox_fd: OwnedFd, chan_fd: OwnedFd) -> io::Result<()> {
+    /// Registering `chan_fd` or `unit_fd` with the reactor fails.
+    pub fn adopt_session(
+        &self,
+        pppox_fd: OwnedFd,
+        chan_fd: OwnedFd,
+        unit_fd: OwnedFd,
+    ) -> io::Result<()> {
         if self.is_inert() {
             return Ok(());
         }
@@ -283,6 +299,7 @@ impl PppoeTransport {
         *self.inner.session.write() = Some(PppoeSessionBackend::Kernel {
             io_fd: Arc::new(async_fd),
             _pppox_fd: Some(Arc::new(pppox_fd)),
+            ncp_fd: Some(register_unit(unit_fd)?),
         });
         Ok(())
     }
@@ -376,7 +393,13 @@ impl PppoeTransport {
         })?;
 
         let res = match backend {
-            PppoeSessionBackend::Kernel { io_fd, .. } => write_frame(&io_fd, frame).await,
+            PppoeSessionBackend::Kernel { io_fd, ncp_fd, .. } => {
+                let fd = match ncp_fd {
+                    Some(unit) if is_ncp_frame(frame) => unit,
+                    _ => io_fd,
+                };
+                write_frame(&fd, frame).await
+            }
             #[cfg(any(test, feature = "inert"))]
             PppoeSessionBackend::Inert(port) => port
                 .out_tx
@@ -406,6 +429,11 @@ impl PppoeTransport {
         })?;
 
         let res = match &backend {
+            PppoeSessionBackend::Kernel {
+                io_fd,
+                ncp_fd: Some(unit),
+                ..
+            } => read_either(io_fd, unit, buf).await,
             PppoeSessionBackend::Kernel { io_fd, .. } => read_frame(io_fd, buf).await,
             #[cfg(any(test, feature = "inert"))]
             PppoeSessionBackend::Inert(port) => {
@@ -493,6 +521,39 @@ async fn write_frame(fd: &AsyncFd<OwnedFd>, frame: &[u8]) -> io::Result<usize> {
     }
 }
 
+/// The PPP unit descriptor, made non-blocking for the reactor (`/dev/ppp` units open blocking).
+fn register_unit(unit_fd: OwnedFd) -> io::Result<Arc<AsyncFd<OwnedFd>>> {
+    sys::set_nonblocking(unit_fd.as_fd())?;
+    Ok(Arc::new(sys::register_fd(unit_fd)?))
+}
+
+/// Whether `frame` (protocol first, optionally behind `ff 03`) is a network-layer control frame:
+/// below `0xc000`, the kernel routes it through the PPP unit rather than the channel.
+fn is_ncp_frame(frame: &[u8]) -> bool {
+    let data = match frame {
+        [0xff, 0x03, rest @ ..] => rest,
+        _ => frame,
+    };
+    data.len() >= 2 && u16::from_be_bytes([data[0], data[1]]) < 0xc000
+}
+
+/// Reads the next frame from whichever of the channel and the unit has one.
+async fn read_either(
+    chan: &AsyncFd<OwnedFd>,
+    unit: &AsyncFd<OwnedFd>,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    loop {
+        let res = tokio::select! {
+            guard = chan.readable() => guard?.try_io(|fd| sys::read(fd.get_ref().as_fd(), buf)),
+            guard = unit.readable() => guard?.try_io(|fd| sys::read(fd.get_ref().as_fd(), buf)),
+        };
+        if let Ok(res) = res {
+            return res;
+        }
+    }
+}
+
 /// Reads one frame. Readiness is cleared only on `EAGAIN`, so frames queued behind this one are
 /// read without waiting for another arrival.
 async fn read_frame(fd: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<usize> {
@@ -537,13 +598,17 @@ mod tests {
                 session: parking_lot::RwLock::new(Some(PppoeSessionBackend::Kernel {
                     io_fd: Arc::new(async_pppox),
                     _pppox_fd: None,
+                    ncp_fd: None,
                 })),
                 metrics: Arc::new(TransportMetrics::new()),
             }),
         };
 
-        // Attach kernel channel (/dev/ppp equivalent)
-        transport.attach_kernel_channel(chan_client).unwrap();
+        // Attach kernel channel and unit (/dev/ppp equivalents); the unit opens blocking.
+        let (unit_client, unit_peer) = UnixDatagram::pair().unwrap();
+        transport
+            .attach_kernel_channel(chan_client, unit_client.into())
+            .unwrap();
 
         // Verify that the underlying pppox socket WAS NOT closed (peer read returns EAGAIN, not EOF 0)
         let mut probe = [0u8; 4];
@@ -560,6 +625,36 @@ mod tests {
         let mut rx_buf = [0u8; 8];
         let rx_n = transport.recv_session(&mut rx_buf).await.unwrap();
         assert_eq!(&rx_buf[..rx_n], &[0xc0, 0x21, 0x0a, 0x01]);
+
+        // NCP frames go through the unit, where the kernel queues the peer's: an IPCP
+        // Configure-Request there was never read, so the session could not answer it.
+        let unit_peer = OwnedFd::from(unit_peer);
+        sys::write(unit_peer.as_fd(), &[0x80, 0x21, 0x01, 0x07]).unwrap();
+        let rx_n = timeout(Duration::from_secs(2), transport.recv_session(&mut rx_buf))
+            .await
+            .expect("the unit's frame is read")
+            .unwrap();
+        assert_eq!(&rx_buf[..rx_n], &[0x80, 0x21, 0x01, 0x07]);
+        transport
+            .send_session(&[0x80, 0x57, 0x02, 0x07])
+            .await
+            .unwrap();
+        transport
+            .send_session(&[0xc0, 0x21, 0x09, 0x02])
+            .await
+            .unwrap();
+        let n = sys::read(unit_peer.as_fd(), &mut probe).unwrap();
+        assert_eq!(
+            &probe[..n],
+            &[0x80, 0x57, 0x02, 0x07],
+            "IPv6CP leaves by the unit"
+        );
+        let n = sys::read(chan_peer.as_fd(), &mut probe).unwrap();
+        assert_eq!(
+            &probe[..n],
+            &[0xc0, 0x21, 0x09, 0x02],
+            "LCP leaves by the channel"
+        );
 
         // Closing the session must release both the kernel channel and the underlying pppox socket
         transport.close_session();
@@ -587,6 +682,7 @@ mod tests {
                 session: parking_lot::RwLock::new(Some(PppoeSessionBackend::Kernel {
                     io_fd: Arc::new(sys::register_fd(chan).unwrap()),
                     _pppox_fd: None,
+                    ncp_fd: None,
                 })),
                 metrics: Arc::new(TransportMetrics::new()),
             }),

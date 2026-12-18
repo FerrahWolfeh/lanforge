@@ -106,6 +106,19 @@ impl SessionRecord {
         }
     }
 
+    /// The record of the same link after the peer renegotiated it in place.
+    pub fn renegotiated(&mut self, lcp: &LcpNegotiated, ipcp: &IpcpNegotiated) {
+        self.mru = lcp.mru;
+        self.local_magic = lcp.local_magic;
+        self.peer_magic = lcp.peer_magic;
+        self.auth_method = lcp.auth_method;
+        self.local_ip = ipcp.local_ip;
+        self.peer_ip = ipcp.peer_ip;
+        self.dns = ipcp.dns.to_vec();
+        self.local_v6_ll = ipcp.local_v6_ll;
+        self.peer_v6_ll = ipcp.peer_v6_ll;
+    }
+
     /// The record as bytes: a version byte, then the postcard encoding.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
