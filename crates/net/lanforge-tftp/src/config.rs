@@ -1,4 +1,5 @@
 use lanforge_types::network::ListenConfig;
+use lanforge_types::network::dhcp::TftpOptions;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -31,5 +32,22 @@ impl Default for TftpConfig {
             timeout: 5,
             max_retries: 3,
         }
+    }
+}
+
+impl TftpConfig {
+    /// Takes the live `[tftp]` options; an empty or unparsable listen address and an empty root
+    /// keep the current ones.
+    pub fn apply_options(&mut self, opts: &TftpOptions) {
+        self.enabled = opts.enabled;
+        if let Ok(listen) = opts.listen_addr.parse() {
+            self.listen = listen;
+        }
+        if !opts.root_dir.is_empty() {
+            self.root_dir = PathBuf::from(&opts.root_dir);
+        }
+        self.block_size = opts.block_size;
+        self.timeout = opts.timeout;
+        self.max_retries = opts.max_retries;
     }
 }

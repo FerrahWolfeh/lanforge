@@ -104,6 +104,9 @@ impl AsyncService for TftpService {
     #[allow(clippy::too_many_lines)]
     async fn serve(&mut self, ctx: &LanforgeContext, h: &ServiceHandle) -> Result<(), CoreError> {
         let mut tftp_sub = ctx.config_subscription::<TftpOptions>();
+        // The live `[tftp]` section rules: the factory's copy is the one read at boot, and an
+        // instance started later (enabled through the API, restarted after a failure) served it.
+        self.cfg.apply_options(&ctx.get_dhcp_options().tftp);
 
         loop {
             if !self.cfg.enabled {
@@ -126,18 +129,7 @@ impl AsyncService for TftpService {
                             if let Some(delta) = delta_opt
                                 && delta.new.enabled
                             {
-                                self.cfg.enabled = true;
-                                if !delta.new.listen_addr.is_empty()
-                                    && let Ok(listen) = delta.new.listen_addr.parse()
-                                {
-                                    self.cfg.listen = listen;
-                                }
-                                if !delta.new.root_dir.is_empty() {
-                                    self.cfg.root_dir = delta.new.root_dir.clone().into();
-                                }
-                                self.cfg.block_size = delta.new.block_size;
-                                self.cfg.timeout = delta.new.timeout;
-                                self.cfg.max_retries = delta.new.max_retries;
+                                self.cfg.apply_options(&delta.new);
                                 break;
                             }
                         }
@@ -193,7 +185,8 @@ impl AsyncService for TftpService {
             let shutdown_tx_clone = shutdown_tx.clone();
             let mut bus_rx = ctx.bus_ref().subscribe_system();
 
-            let cfg_shared = Arc::new(self.cfg.clone());
+            // Shared with the readers: an in-place change reaches the next request.
+            let cfg_shared = Arc::new(RwLock::new(self.cfg.clone()));
             let mut reader_handles = Vec::new();
             for transport in transports {
                 let cfg = Arc::clone(&cfg_shared);
@@ -210,7 +203,7 @@ impl AsyncService for TftpService {
                                     Ok((size, src)) => {
                                         let data = SmallVec::<[u8; 512]>::from_slice(&buf[..size]);
                                         let trans_clone = transport.clone();
-                                        let cfg_clone = Arc::clone(&cfg);
+                                        let cfg_clone = cfg.read().clone();
                                         requests.spawn(async move {
                                              if let Err(e) = handle_packet(&trans_clone, src, &data, &cfg_clone).await {
                                                 debug!("TFTP error handling request from {src}: {e}");
@@ -252,26 +245,14 @@ impl AsyncService for TftpService {
                         if let Some(delta) = delta_opt {
                             match delta.impact {
                                 ChangeImpact::None => {}
-                                ChangeImpact::Hot => {
+                                ChangeImpact::Hot if delta.new.enabled => {
                                     info!("TFTP: options updated in place");
-                                    self.cfg.block_size = delta.new.block_size;
-                                    self.cfg.timeout = delta.new.timeout;
-                                    self.cfg.max_retries = delta.new.max_retries;
+                                    self.cfg.apply_options(&delta.new);
+                                    *cfg_shared.write() = self.cfg.clone();
                                 }
-                                ChangeImpact::Rebind | ChangeImpact::Reconnect => {
+                                ChangeImpact::Hot | ChangeImpact::Rebind | ChangeImpact::Reconnect => {
                                     info!("TFTP: rebind requested via config update");
-                                    self.cfg.enabled = delta.new.enabled;
-                                    if !delta.new.listen_addr.is_empty()
-                                        && let Ok(listen) = delta.new.listen_addr.parse()
-                                    {
-                                        self.cfg.listen = listen;
-                                    }
-                                    if !delta.new.root_dir.is_empty() {
-                                        self.cfg.root_dir = delta.new.root_dir.clone().into();
-                                    }
-                                    self.cfg.block_size = delta.new.block_size;
-                                    self.cfg.timeout = delta.new.timeout;
-                                    self.cfg.max_retries = delta.new.max_retries;
+                                    self.cfg.apply_options(&delta.new);
                                     let _ = shutdown_tx_clone.send(());
                                     should_rebind = true;
                                     break;
