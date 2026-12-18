@@ -896,6 +896,16 @@ async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     assert!(quiet.is_err(), "session dropped: {quiet:?}");
     assert_eq!(seen.lock().unwrap().chap_names, ["client1"]);
 
+    // The switch is about stopping: a bounce still ends its session with a PADT, or the
+    // concentrator keeps it and the next discovery runs into it.
+    cmd_tx
+        .send(ServiceCommand::Restart)
+        .await
+        .expect("service alive");
+    session_up_within(&mut pppoe_sub, Duration::from_secs(15)).await;
+    let bounce_padts = seen.lock().unwrap().padts;
+    assert!(bounce_padts > 0, "the bounce sent no PADT");
+
     cmd_tx
         .send(ServiceCommand::Stop)
         .await
@@ -907,8 +917,8 @@ async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     assert!(res.is_ok());
     assert_eq!(
         seen.lock().unwrap().padts,
-        0,
-        "PADT sent although switched off"
+        bounce_padts,
+        "PADT sent on stop although switched off"
     );
 }
 

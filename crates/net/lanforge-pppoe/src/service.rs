@@ -42,6 +42,13 @@ struct ActiveSessionMeta {
     peer_ip: Option<Ipv4Addr>,
 }
 
+/// Whether a teardown tells the concentrator (PADT).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Padt {
+    Send,
+    Skip,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemInterrupt {
     Shutdown,
@@ -346,18 +353,26 @@ impl<H: PppoeHost> PppoeService<H> {
         self.host.ra_listener(interface)
     }
 
+    /// The end of the service (stop, shutdown): the PADT follows `send_padt_on_shutdown`.
     async fn teardown_active_session(&mut self, reason: String) {
-        self.teardown_session(reason, true).await;
+        let padt = if self.config_sub.current().send_padt_on_shutdown {
+            Padt::Send
+        } else {
+            Padt::Skip
+        };
+        self.teardown_session(reason, padt).await;
     }
 
     /// Idempotent: PADT once per negotiated session, `SessionDown` once per `SessionUp`.
-    /// `notify_peer` is false when the concentrator already ended the session.
+    /// `padt` is `Skip` when the concentrator already ended the session, or on a stop with
+    /// `send_padt_on_shutdown` off. Every other end (a bounce, a stale or failed session) tells
+    /// the concentrator, or it keeps a session the next discovery runs into.
     /// Runtime settings changed during the session (PADT on stop, reconnect pacing) rule its end;
     /// the identity fields are left alone, the session's link is still the one to deconfigure.
     ///
     /// A kept session outlives a daemon restart ([`LanforgeContext::is_restarting`]): no PADT, no
     /// `SessionDown`, the next instance takes it over. Every other end lets the keeper go.
-    async fn teardown_session(&mut self, reason: String, notify_peer: bool) {
+    async fn teardown_session(&mut self, reason: String, padt: Padt) {
         let latest = self.config_sub.current();
         self.apply_hot_config(&latest);
         let had_session = mem::take(&mut self.announced);
@@ -372,8 +387,7 @@ impl<H: PppoeHost> PppoeService<H> {
             return;
         }
         if let Some(ref meta) = session_meta
-            && notify_peer
-            && self.cfg.send_padt_on_shutdown
+            && padt == Padt::Send
             && let Some(ref transport) = self.transport
         {
             info!(
@@ -1079,7 +1093,7 @@ impl<H: PppoeHost> PppoeService<H> {
                     why = %why,
                     "Not taking over the kept PPPoE session; terminating it"
                 );
-                self.teardown_session(format!("Kept session not taken over: {why}"), true)
+                self.teardown_session(format!("Kept session not taken over: {why}"), Padt::Send)
                     .await;
                 return None;
             }
@@ -1182,7 +1196,8 @@ impl<H: PppoeHost> PppoeService<H> {
 
         self.last_uptime = self.connected_at.map(|t| t.elapsed());
         let peer_ended = matches!(flow_res, Err(PppoeError::PadtReceived));
-        self.teardown_session(reason, !peer_ended).await;
+        let padt = if peer_ended { Padt::Skip } else { Padt::Send };
+        self.teardown_session(reason, padt).await;
         // The next session runs on everything seen so far, identity fields included.
         self.cfg = (*self.config_sub.current()).clone();
 
@@ -1315,7 +1330,7 @@ impl<H: PppoeHost> AsyncService for PppoeService<H> {
                 Err(ServiceCommand::Restart) => {
                     // Bounced in place (PADT + new discovery); the task keeps running.
                     info!("PPPoE service received restart command, restarting session");
-                    self.teardown_active_session("Service restarted".into())
+                    self.teardown_session("Service restarted".into(), Padt::Send)
                         .await;
                     self.backoff.reset();
                     continue 'main_loop;
