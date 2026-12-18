@@ -1087,6 +1087,12 @@ impl<'a> RulesetBuilder<'a> {
             policy: Some(forward_policy),
         }));
 
+        // MSS clamping comes first: every accept below ends evaluation, so a clamp after them
+        // missed the SYN of a port forward or pinhole and every SYN-ACK (`established`).
+        if has_mtu_fix {
+            Self::add_mss_clamping_rules(batch, table, "forward");
+        }
+
         // Rule: ct state established,related accept
         batch.add(Self::make_rule(
             table,
@@ -1156,11 +1162,6 @@ impl<'a> RulesetBuilder<'a> {
 
         // ICMP / ICMPv6
         Self::build_forward_icmp(batch, table);
-
-        // MSS clamping
-        if has_mtu_fix {
-            Self::add_mss_clamping_rules(batch, table, "forward");
-        }
 
         // Zone forwarding matrix
         self.build_forward_zone_matrix(batch, table);

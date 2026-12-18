@@ -843,3 +843,33 @@ fn test_mss_clamp_never_raises_a_smaller_mss() {
         );
     }
 }
+
+/// The forward clamp must see every SYN: the inbound SYN of a port forward or pinhole and the
+/// SYN-ACK (`ct state established`) end evaluation at their accept, so the clamp comes before
+/// any accept in `forward`.
+#[test]
+fn test_mss_clamp_precedes_every_forward_accept() {
+    let mut cfg = nas_forwards_config();
+    cfg.mode = FirewallMode::Full;
+    let rs = rules(&build(&cfg));
+    let forward: Vec<&Rule> = in_chain(&rs, "forward").collect();
+    let is_clamp = |r: &Rule| r.stmt("mangle").is_some();
+    let clamps: Vec<usize> = (0..forward.len())
+        .filter(|&i| is_clamp(forward[i]))
+        .collect();
+    assert_eq!(clamps.len(), 2, "v4 + v6 clamps in forward");
+    let first_accept = forward
+        .iter()
+        .position(|r| r.verdict() == Some("accept"))
+        .expect("forward accepts something");
+    assert!(
+        forward
+            .iter()
+            .any(|r| r.payload("tcp", "dport", 6881) && r.verdict() == Some("accept")),
+        "the forwards are accepted in forward"
+    );
+    assert!(
+        clamps.iter().all(|&i| i < first_accept),
+        "clamps at {clamps:?}, first accept at {first_accept}"
+    );
+}
