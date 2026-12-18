@@ -744,6 +744,24 @@ async fn kernel_applier_installs_and_removes_the_table() {
         "the ruleset must be in the kernel"
     );
 
+    // Full -> minimal in place: minimal hooks `forward` at another priority and has no `input`.
+    let minimal = FirewallConfig {
+        mode: FirewallMode::Minimal,
+        flow_offload: false,
+        ..Default::default()
+    };
+    crate::KernelNft
+        .apply(&crate::ruleset::RulesetBuilder::new(&minimal).build())
+        .expect("the kernel takes minimal over full");
+    let has_chain = |chain: &str| {
+        Command::new("nft")
+            .args(["list", "chain", "inet", "lanforge", chain])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    assert!(has_chain("forward"));
+    assert!(!has_chain("input"), "full mode's input chain stays hooked");
+
     service.cleanup(&ctx).await.expect("cleanup");
     assert!(
         !kernel_has_table("lanforge"),

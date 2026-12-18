@@ -8,7 +8,7 @@ use nftables::expr::{
     CT, Expression, Fib, FibFlag, FibResult, Meta, MetaKey, NamedExpression, Payload, PayloadField,
     Prefix, TcpOption,
 };
-use nftables::schema::{Chain, FlowTable, FlushObject, NfCmd, NfListObject, Nftables, Rule, Table};
+use nftables::schema::{Chain, FlowTable, NfListObject, Nftables, Rule, Table};
 use nftables::stmt::{
     Counter, Flow, Limit, Mangle, Match, NAT, NATFamily, Operator, SetOp, Statement,
 };
@@ -1387,6 +1387,23 @@ impl<'a> RulesetBuilder<'a> {
         self.build_postrouting_nat(batch, table, internal_ifaces);
     }
 
+    /// `add table` + `delete table` + `add table`: the table is rebuilt from nothing in the same
+    /// transaction (a failure keeps the old one). A `flush table` only empties the chains: a base
+    /// chain the new ruleset declares with another priority (full and minimal mode) makes the
+    /// kernel refuse the whole batch, and a chain the new ruleset no longer has (`input` in
+    /// minimal mode) stays hooked with its old policy.
+    #[allow(clippy::ptr_arg)]
+    fn fresh_table(batch: &mut Batch<'static>, table: &Cow<'static, str>) {
+        let table = || Table {
+            family: NfFamily::INet,
+            name: table.clone(),
+            handle: None,
+        };
+        batch.add(NfListObject::Table(table()));
+        batch.delete(NfListObject::Table(table()));
+        batch.add(NfListObject::Table(table()));
+    }
+
     /// Compiles the complete declarative ruleset.
     #[must_use]
     pub fn build(&self) -> Nftables<'static> {
@@ -1397,17 +1414,8 @@ impl<'a> RulesetBuilder<'a> {
         };
         let mut batch = Batch::new();
 
-        // 1. Table: Add if not exists, then flush all previous chains/rules in table
-        batch.add(NfListObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        }));
-        batch.add_cmd(NfCmd::Flush(FlushObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        })));
+        // 1. Table: built from scratch in the same transaction
+        Self::fresh_table(&mut batch, &table);
 
         if !self.cfg.enabled || self.cfg.mode == FirewallMode::Disabled {
             return batch.to_nftables();
@@ -1736,16 +1744,7 @@ impl<'a> RulesetBuilder<'a> {
     ) -> Nftables<'static> {
         let mut batch = Batch::new();
 
-        batch.add(NfListObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        }));
-        batch.add_cmd(NfCmd::Flush(FlushObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        })));
+        Self::fresh_table(&mut batch, table);
 
         let flowtable_name = "f";
         let has_flowtable = self.cfg.flow_offload && !flow_devices.is_empty();
