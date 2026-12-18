@@ -75,8 +75,9 @@ enum StopCause {
 /// Result of waiting for the dependencies of a node.
 enum DepsOutcome {
     Ready,
-    /// A required dependency is dormant: this node is dormant too.
-    Dormant,
+    /// A required dependency is dormant: this node is dormant too, until the dependency's
+    /// status (watched here, seen up to the dormant one) changes.
+    Dormant(watch::Receiver<NodeStatus>),
     Interrupted(Wake),
 }
 
@@ -165,10 +166,18 @@ where
             // 2. Dependency resolution
             match self.wait_for_dependencies().await {
                 DepsOutcome::Ready => {}
-                DepsOutcome::Dormant => match self.wait_while_idle(true).await {
-                    Wake::Retry => continue,
-                    Wake::Shutdown => break,
-                },
+                DepsOutcome::Dormant(mut dependency) => {
+                    // The dependency waking (its own config section, an admin start) is no
+                    // change to this node's condition: watched, or this node slept on.
+                    let wake = tokio::select! {
+                        wake = self.wait_while_idle(true) => wake,
+                        Ok(()) = dependency.changed() => Wake::Retry,
+                    };
+                    match wake {
+                        Wake::Retry => continue,
+                        Wake::Shutdown => break,
+                    }
+                }
                 DepsOutcome::Interrupted(Wake::Retry) => continue,
                 DepsOutcome::Interrupted(Wake::Shutdown) => break,
             }
@@ -431,7 +440,7 @@ where
                                 ServiceState::Inactive,
                                 Some(StateDetail::DependencyDormant(target)),
                             );
-                            return DepsOutcome::Dormant;
+                            return DepsOutcome::Dormant(rx);
                         } else {
                             false
                         }

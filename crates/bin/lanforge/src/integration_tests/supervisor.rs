@@ -6,7 +6,7 @@
 
 use std::future::pending;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -455,22 +455,29 @@ async fn after_waits_for_settled() {
 }
 
 /// Dormancy propagates through a chain of `Requires` edges: C -> B -> A(dormant), and none of
-/// them is ever started.
+/// them is ever started. When A wakes, so does the chain: B and C waited only for changes to
+/// their own condition, so a dependency enabled later (its own config section, an admin start)
+/// left them dormant until the daemon restarted.
 #[tokio::test(start_paused = true)]
 async fn dormancy_propagates_transitively() {
-    static NEVER: Condition = Condition {
-        sections: &[],
-        eval: |_| Activation::Dormant(DormantReason::disabled("test")),
+    static A_ENABLED: AtomicBool = AtomicBool::new(false);
+    static A_CONDITION: Condition = Condition {
+        sections: &[ConfigDomain::Tftp],
+        eval: |_| {
+            if A_ENABLED.load(Ordering::SeqCst) {
+                Activation::Active
+            } else {
+                Activation::Dormant(DormantReason::disabled("test"))
+            }
+        },
     };
     static B_DEPS: &[Edge] = &[Edge::requires(ServiceId::Db, LossPolicy::Continue)];
     static C_DEPS: &[Edge] = &[Edge::requires(ServiceId::Dns, LossPolicy::Continue)];
     let ctx = init_test_ctx();
     let mut a = Counted::new(ServiceId::Db, &[]);
-    a.condition = NEVER.clone();
-    let mut b = Counted::new(ServiceId::Dns, B_DEPS);
-    b.runs = Arc::clone(&a.runs);
-    let mut c = Counted::new(ServiceId::Http, C_DEPS);
-    c.runs = Arc::clone(&a.runs);
+    a.condition = A_CONDITION.clone();
+    let b = Counted::new(ServiceId::Dns, B_DEPS);
+    let c = Counted::new(ServiceId::Http, C_DEPS);
     let mut registry = ServiceRegistry::new();
     a.register(&mut registry, &ctx);
     b.register(&mut registry, &ctx);
@@ -491,7 +498,17 @@ async fn dormancy_propagates_transitively() {
         Some(StateDetail::DependencyDormant(ServiceId::Dns)),
     )
     .await;
-    assert_eq!(a.runs(), 0);
+    assert_eq!(a.runs() + b.runs() + c.runs(), 0);
+
+    // A's own section changes: only A's condition is re-evaluated.
+    A_ENABLED.store(true, Ordering::SeqCst);
+    let _ = ctx
+        .bus()
+        .publish(LanforgeEvent::System(SystemEvent::ConfigChanged {
+            sections: ConfigDomain::Tftp.into(),
+        }));
+    wait_status(&ctx, ServiceId::Http, ServiceState::Online, None).await;
+    assert_eq!((a.runs(), b.runs(), c.runs()), (1, 1, 1));
 
     shutdown(supervisor, &ctx).await;
 }
