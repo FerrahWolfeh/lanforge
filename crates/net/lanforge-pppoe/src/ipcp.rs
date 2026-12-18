@@ -569,14 +569,25 @@ pub async fn negotiate_ipcp(
 
     let mut buf = [0u8; 1500];
 
-    while start.elapsed() < total_timeout {
+    // IPv6CP is an NCP of its own (RFC 5072): once IPv4 is up it still gets its grace, counted
+    // from then, even past the overall deadline. Counted from the start, an IPv4 that finished
+    // after 4 s left IPv6CP no time at all, and it cannot finish later on the bound unit.
+    let v6_grace = Duration::from_secs(4);
+    let mut deadline = start + total_timeout;
+    let mut v4_done_at: Option<Instant> = None;
+
+    while Instant::now() < deadline {
         if v4.is_done() && v6.is_done() {
             break;
         }
 
-        if v4.is_done() && start.elapsed() > Duration::from_secs(4) {
-            debug!("IPv4 negotiated successfully, IPv6CP negotiation finished/skipped");
-            break;
+        if v4.is_done() {
+            let done_at = *v4_done_at.get_or_insert_with(Instant::now);
+            if done_at.elapsed() > v6_grace {
+                debug!("IPv4 negotiated successfully, IPv6CP negotiation finished/skipped");
+                break;
+            }
+            deadline = deadline.max(done_at + v6_grace);
         }
 
         // A retransmission keeps its Identifier (RFC 1661 §4.6): a new one would turn the

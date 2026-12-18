@@ -110,3 +110,18 @@ async fn ipcp_completes_with_a_bras_slower_than_the_retransmit_interval() {
     assert_eq!(done.local_ip, Some(ASSIGNED));
     assert_eq!(done.local_v6_ll, Some(eui64_link_local()));
 }
+
+/// RFC 5072: IPv6CP runs on its own. Its grace after IPv4 was counted from the start of the
+/// phase, so an IPv4 finished after 4 s (Nak, then Ack, from a slow BNG) cut IPv6CP off at once:
+/// the session came up without IPv6 until the next reconnect.
+#[tokio::test(start_paused = true)]
+async fn ipv6cp_keeps_its_grace_when_ipv4_finishes_late() {
+    let done = negotiate(Bras {
+        v4_delay: Duration::from_secs(5),
+        v6_delay: Duration::from_millis(10_500),
+    })
+    .await
+    .expect("negotiated");
+    assert_eq!(done.local_ip, Some(ASSIGNED), "IPv4 done after Nak + Ack");
+    assert_eq!(done.local_v6_ll, Some(eui64_link_local()));
+}
