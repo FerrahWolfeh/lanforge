@@ -174,6 +174,21 @@ impl<'a> RulesetBuilder<'a> {
         ifaces
     }
 
+    /// The interfaces of the WAN zone, whichever of its names (`external`, or `wan` in older
+    /// files) it has: only `external` was looked up, so a `wan` zone got no masquerade.
+    #[must_use]
+    pub fn resolve_external_interfaces(&self) -> Vec<String> {
+        let mut ifaces = Vec::new();
+        for zone in self.cfg.zones.iter().filter(|z| z.is_external()) {
+            for iface in self.resolve_zone_interfaces(&zone.name) {
+                if !ifaces.contains(&iface) {
+                    ifaces.push(iface);
+                }
+            }
+        }
+        ifaces
+    }
+
     /// Resolves all internal (non-external) interfaces across configured zones.
     #[must_use]
     pub fn resolve_internal_interfaces(&self) -> Vec<String> {
@@ -1289,7 +1304,7 @@ impl<'a> RulesetBuilder<'a> {
         table: &Cow<'static, str>,
         internal_ifaces: &[String],
     ) {
-        let external_ifaces = self.resolve_zone_interfaces("external");
+        let external_ifaces = self.resolve_external_interfaces();
         let has_hairpin = self.cfg.port_forwards.iter().any(|p| p.enable_hairpin);
         let has_masquerade =
             !external_ifaces.is_empty() || self.cfg.zones.iter().any(|z| z.masquerade);
@@ -1749,7 +1764,7 @@ impl<'a> RulesetBuilder<'a> {
 
     #[allow(clippy::ptr_arg)]
     fn build_minimal_postrouting(&self, batch: &mut Batch<'static>, table: &Cow<'static, str>) {
-        let external_ifaces = self.resolve_zone_interfaces("external");
+        let external_ifaces = self.resolve_external_interfaces();
         if external_ifaces.is_empty() {
             return;
         }

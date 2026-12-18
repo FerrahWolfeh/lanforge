@@ -808,6 +808,29 @@ fn test_sanity_uplink_zone_with_another_name_faces_the_wan() {
             .any(|r| r.contains("\"ppp0\"") && r.contains("\"dnat\"") && r.contains("\"accept\"")),
         "no DNAT acceptance on the uplink"
     );
+
+    // The legacy name of the WAN zone, `wan`: only `external` was looked up for the masquerade,
+    // so LAN IPv4 had no internet in either mode.
+    for mode in [FirewallMode::Full, FirewallMode::Minimal] {
+        let mut cfg = FirewallConfig {
+            mode,
+            ..FirewallConfig::default()
+        };
+        zone_mut(&mut cfg, "external").name = "wan".into();
+        for fwd in &mut cfg.forwardings {
+            for end in [&mut fwd.from, &mut fwd.to] {
+                if end == "external" {
+                    *end = "wan".into();
+                }
+            }
+        }
+        assert!(
+            super::common::rules(&build(&cfg))
+                .iter()
+                .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade")),
+            "{mode:?}: a `wan` zone masquerades"
+        );
+    }
 }
 
 /// The `rpfilter` chain's rules, as JSON expressions.
