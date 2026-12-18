@@ -319,6 +319,11 @@ async fn handle_packet(
     }
 }
 
+/// The block size of a transfer that negotiates none (RFC 1350).
+const DEFAULT_BLKSIZE: u16 = 512;
+/// The largest block offered: a DATA packet that still fits a 1500-byte Ethernet frame.
+const MAX_BLKSIZE: u16 = 1468;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RrqOptions {
     pub blksize: Option<u16>,
@@ -342,9 +347,13 @@ pub fn parse_rrq_options<'a>(
             str::from_utf8(opt_val_bytes),
         ) {
             if name.eq_ignore_ascii_case("blksize") {
-                if let Ok(bs) = val.parse::<u16>() {
-                    let max_bs = cfg.block_size.clamp(512, 1468);
-                    blksize = Some(bs.clamp(512, max_bs));
+                // RFC 2348: 8 to 65464 octets; the reply may lower it, never raise it. An
+                // invalid value leaves the option out (the transfer keeps 512).
+                if let Ok(bs) = val.parse::<u16>()
+                    && (8..=65464).contains(&bs)
+                {
+                    let max_bs = cfg.block_size.clamp(DEFAULT_BLKSIZE, MAX_BLKSIZE);
+                    blksize = Some(bs.min(max_bs));
                 }
             } else if name.eq_ignore_ascii_case("tsize") {
                 tsize = true;
@@ -507,7 +516,8 @@ async fn handle_rrq(
     info!("TFTP: Sending {filename} ({file_len} bytes) to {src}");
 
     let session_transport = bind_session_transport(src)?;
-    let block_size = opts.blksize.unwrap_or(cfg.block_size) as usize;
+    // `block_size` caps what a client may negotiate: one that asks for nothing gets 512.
+    let block_size = usize::from(opts.blksize.unwrap_or(DEFAULT_BLKSIZE));
 
     if opts.blksize.is_some() || opts.tsize {
         handle_oack_handshake(

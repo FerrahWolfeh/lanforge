@@ -154,3 +154,59 @@ async fn transfers_follow_the_live_section() {
 
     server.stop().await;
 }
+
+/// Reads a file's first DATA block, acknowledging an OACK first; returns the OACK's options.
+async fn first_block(server: SocketAddr, options: &[(&str, &str)]) -> (Option<Vec<u8>>, Vec<u8>) {
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    client
+        .send_to(&rrq("big.bin", options), server)
+        .await
+        .unwrap();
+    let (mut reply, from) = recv(&client).await;
+    let mut oack = None;
+    if reply[..2] == [0, 6] {
+        oack = Some(reply[2..].to_vec());
+        client.send_to(&[0, 4, 0, 0], from).await.unwrap();
+        reply = recv(&client).await.0;
+    }
+    assert_eq!(reply[..4], [0, 3, 0, 1], "DATA block 1: {reply:?}");
+    (oack, reply[4..].to_vec())
+}
+
+/// RFC 1350 transfers use 512-octet blocks; RFC 2348 lets a client negotiate another size, which
+/// the server may lower, never raise. A client without the option got `block_size` blocks, one
+/// asking for 256 got 512, and `block_size = 0` sent empty blocks forever.
+#[tokio::test]
+async fn block_size_negotiation_follows_rfc_2348() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("big.bin"), vec![7u8; 3000]).unwrap();
+    let mut opts = live(root.path());
+    opts.block_size = 1024;
+    let server = Server::start(TftpConfig::default(), opts.clone()).await;
+
+    let (oack, data) = first_block(server.addr, &[]).await;
+    assert_eq!(
+        (oack, data.len()),
+        (None, 512),
+        "no option: RFC 1350 blocks"
+    );
+
+    for (asked, granted) in [("256", 256), ("4000", 1024)] {
+        let (oack, data) = first_block(server.addr, &[("blksize", asked)]).await;
+        assert_eq!(oack.unwrap(), format!("blksize\0{granted}\0").into_bytes());
+        assert_eq!(data.len(), granted, "blksize {asked}");
+    }
+    // Outside RFC 2348's range: the option is left out of the OACK.
+    let (oack, data) = first_block(server.addr, &[("blksize", "4")]).await;
+    assert_eq!((oack, data.len()), (None, 512));
+
+    opts.block_size = 0;
+    server
+        .ctx
+        .apply_config(ConfigPatch::default().with_tftp(opts));
+    sleep(Duration::from_millis(50)).await;
+    let (_, data) = first_block(server.addr, &[]).await;
+    assert_eq!(data.len(), 512, "block_size = 0 still sends whole blocks");
+
+    server.stop().await;
+}
