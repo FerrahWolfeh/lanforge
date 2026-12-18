@@ -1093,6 +1093,31 @@ impl<'a> RulesetBuilder<'a> {
             Self::add_mss_clamping_rules(batch, table, "forward");
         }
 
+        // Flowtable offload before the established accept, which would end evaluation first: the
+        // kernel only offloads a confirmed connection, so this never lets a new one bypass the
+        // rules below.
+        if has_flowtable {
+            for proto in ["tcp", "udp"] {
+                batch.add(Self::make_rule(
+                    table,
+                    "forward",
+                    vec![
+                        Statement::Match(Match {
+                            left: Expression::Named(NamedExpression::Meta(Meta {
+                                key: MetaKey::L4proto,
+                            })),
+                            right: Expression::String(proto.into()),
+                            op: Operator::EQ,
+                        }),
+                        Statement::Flow(Flow {
+                            op: SetOp::Add,
+                            flowtable: format!("@{flowtable_name}").into(),
+                        }),
+                    ],
+                ));
+            }
+        }
+
         // Rule: ct state established,related accept
         batch.add(Self::make_rule(
             table,
@@ -1134,29 +1159,6 @@ impl<'a> RulesetBuilder<'a> {
 
         // DNAT and explicit pinholes
         self.build_forward_dnat_and_pinholes(batch, table, internal_ifaces);
-
-        // Flowtable offload in forward chain
-        if has_flowtable {
-            for proto in ["tcp", "udp"] {
-                batch.add(Self::make_rule(
-                    table,
-                    "forward",
-                    vec![
-                        Statement::Match(Match {
-                            left: Expression::Named(NamedExpression::Meta(Meta {
-                                key: MetaKey::L4proto,
-                            })),
-                            right: Expression::String(proto.into()),
-                            op: Operator::EQ,
-                        }),
-                        Statement::Flow(Flow {
-                            op: SetOp::Add,
-                            flowtable: format!("@{flowtable_name}").into(),
-                        }),
-                    ],
-                ));
-            }
-        }
 
         self.build_forward_vowifi_bypass(batch, table, internal_ifaces);
 

@@ -604,6 +604,20 @@ fn test_sanity_firewall_modes_compile_what_they_promise() {
             .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade"))
     );
 
+    // Full: `flow add` only offloads an established connection, so it must come before the
+    // established accept, which ends evaluation.
+    let full = rules(&build(&FirewallConfig {
+        flow_offload: true,
+        ..FirewallConfig::default()
+    }));
+    let forward: Vec<&Rule> = in_chain(&full, "forward").collect();
+    let flow_add = forward.iter().position(|r| r.stmt("flow").is_some());
+    let first_accept = forward.iter().position(|r| r.verdict() == Some("accept"));
+    assert!(
+        flow_add.is_some() && flow_add < first_accept,
+        "flow add at {flow_add:?}, first accept at {first_accept:?}"
+    );
+
     let disabled = build(&FirewallConfig {
         enabled: false,
         ..FirewallConfig::default()
