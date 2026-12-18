@@ -791,6 +791,15 @@ async fn test_pppoe_follows_the_isp_ipv6_resolvers_from_ra() {
     let ipcp_dns = session.dns.clone();
     assert_eq!(ipcp_dns.len(), 2);
 
+    // The listener solicits an RA at once: after a takeover nothing else does, and the ISP's
+    // periodic RA can be minutes away.
+    let (rs, to) = timeout(Duration::from_secs(1), ra_handle.recv_reply())
+        .await
+        .expect("a Router Solicitation")
+        .expect("open");
+    assert_eq!((rs[0], rs[1]), (133, 0), "{rs:?}");
+    assert_eq!(*to.ip(), "ff02::2".parse::<Ipv6Addr>().unwrap());
+
     let router: SocketAddrV6 = "[fe80::1]:0".parse().unwrap();
     let isp_v6: Ipv6Addr = "2001:db8::53".parse().unwrap();
     ra_handle.inject(ra(600, isp_v6), router).await;
