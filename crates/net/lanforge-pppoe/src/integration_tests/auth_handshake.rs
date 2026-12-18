@@ -37,6 +37,9 @@ struct Bras {
     never_challenge: bool,
     /// Configure-Reject the client's MRU option and ack only a request without it.
     reject_mru: bool,
+    /// Once the client acks the opening request, propose PAP instead (the client Naks it), ack
+    /// the client's request, and only then send an acceptable request again.
+    withdraw_first: bool,
 }
 
 fn bras_conf_req(pap: bool) -> Vec<u8> {
@@ -78,6 +81,7 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
     let mut challenge_id = 1u8;
     let mut responses = 0u32;
     let mut pap_requests = 0u32;
+    let mut held_request: Option<Vec<u8>> = None;
 
     while let Some(f) = h.recv_session().await {
         if f.len() < 6 {
@@ -90,6 +94,27 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
         sleep(b.latency).await;
         let (proto, code, id) = ([f[0], f[1]], f[2], f[3]);
         match (proto, code) {
+            (LCP, 0x01) if b.withdraw_first && !acked_client => held_request = Some(f),
+            (LCP, 0x02) if b.withdraw_first && id == 0x01 => {
+                h.inject_session(vec![
+                    0xc0, 0x21, 0x01, 0x02, 0x00, 0x08, 0x03, 0x04, 0xc0, 0x23, // PAP
+                ])
+                .await;
+            }
+            (LCP, 0x03) if b.withdraw_first && id == 0x02 => {
+                // The client's request is acked before the BRAS asks again: a client still
+                // counting its Ack of request 1 opens LCP while the BRAS is in Req-Sent.
+                if let Some(mut ack) = held_request.take() {
+                    ack[2] = 0x02;
+                    h.inject_session(ack).await;
+                    acked_client = true;
+                }
+                sleep(Duration::from_millis(100)).await;
+                let mut again = bras_conf_req(false);
+                again[3] = 0x03;
+                h.inject_session(again).await;
+            }
+            (LCP, 0x02) if b.withdraw_first && id == 0x03 => got_ack = true,
             (LCP, 0x01) if b.reject_mru && f.get(6) == Some(&0x01) => {
                 let mut rej = vec![0xc0, 0x21, 0x04, id, 0x00, 0x08];
                 rej.extend_from_slice(&f[6..10]);
@@ -276,4 +301,17 @@ async fn lcp_drops_an_option_the_bras_rejects() {
     })
     .await
     .expect("LCP must open without the rejected MRU");
+}
+
+/// RFC 1661 §4.1: a Configure-Request Nak'd after an earlier one was acked takes the peer back to
+/// Req-Sent. The client still counted its first Ack, opened LCP as soon as its own request was
+/// acked, and waited for a Challenge from a BRAS that was not Opened.
+#[tokio::test(start_paused = true)]
+async fn lcp_waits_for_a_new_request_after_naking_one() {
+    handshake(Bras {
+        withdraw_first: true,
+        ..Bras::default()
+    })
+    .await
+    .expect("LCP must open on the request the client acked last");
 }
