@@ -50,7 +50,7 @@ pub async fn apply_sqm(
 
     // 1. Egress shaping on the WAN interface
     let egress = build_cake_args(cfg, cfg.upload_mbps, SqmDirection::Egress, framing);
-    match replace_cake(rt, wan_index, &egress).await {
+    match fresh_cake(rt, wan_index, &egress).await {
         Ok(()) => debug!(wan = %wan_iface, "Attached CAKE to WAN egress"),
         Err(e) => warn!(wan = %wan_iface, error = %e, "Failed to apply CAKE qdisc to WAN egress"),
     }
@@ -72,7 +72,7 @@ pub async fn apply_sqm(
     }
 
     let ingress = build_cake_args(cfg, cfg.download_mbps, SqmDirection::Ingress, framing);
-    match replace_cake(rt, ifb_index, &ingress).await {
+    match fresh_cake(rt, ifb_index, &ingress).await {
         Ok(()) => {
             info!(
                 wan = %wan_iface,
@@ -103,6 +103,14 @@ pub async fn clear_sqm(rt: &rtnetlink::Handle, wan_iface: &str, configured_ifb: 
         }
     }
     teardown_ifb(rt, &ifb_name).await;
+}
+
+/// A root CAKE built from `args` alone. Replacing a live CAKE only changes the options sent, and
+/// an option the config turned off is not sent at all (`nat`, `rtt`, overhead, `raw_cake_args`
+/// tokens), so the old root goes first and the new one starts from the kernel's defaults.
+async fn fresh_cake(rt: &rtnetlink::Handle, index: u32, args: &[String]) -> Result<(), String> {
+    let _ = tc_request(rt, del_qdisc(index, TcHandle::ROOT), 0).await;
+    replace_cake(rt, index, args).await
 }
 
 /// `tc qdisc replace dev <index> root cake <args>`.
@@ -307,6 +315,35 @@ mod tests {
             flowid 1:1 action mirred egress redirect dev ifb4wan",
         );
         assert_eq!(ingress_filters("wan"), ingress_filters("ref"));
+
+        // A config change applies in place: options turned off (nat, rtt, overhead, raw tokens)
+        // must not survive from the previous queues.
+        let plain = SqmConfig {
+            overhead: SqmOverhead::None,
+            per_host_isolation: false,
+            raw_cake_args: None,
+            ..cfg.clone()
+        };
+        let cfg = SqmConfig {
+            rtt_ms: Some(45),
+            ..cfg
+        };
+        apply_sqm(&rt, "wan", &cfg, WanFraming::Pppoe).await;
+        apply_sqm(&rt, "wan", &plain, WanFraming::Pppoe).await;
+        let plain_cake =
+            |rate, direction| build_cake_args(&plain, rate, direction, WanFraming::Pppoe).join(" ");
+        for (dev, rate, direction) in [
+            ("ref", plain.upload_mbps, SqmDirection::Egress),
+            ("ifbref", plain.download_mbps, SqmDirection::Ingress),
+        ] {
+            sh(&format!("tc qdisc del dev {dev} root"));
+            sh(&format!(
+                "tc qdisc add dev {dev} root cake {}",
+                plain_cake(rate, direction)
+            ));
+        }
+        assert_eq!(root_qdisc("wan"), root_qdisc("ref"));
+        assert_eq!(root_qdisc("ifb4wan"), root_qdisc("ifbref"));
 
         clear_sqm(&rt, "wan", "auto").await;
         assert!(!sh("tc qdisc show dev wan").contains("cake"));
