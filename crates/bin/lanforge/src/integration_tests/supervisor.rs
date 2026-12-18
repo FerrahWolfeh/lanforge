@@ -73,8 +73,10 @@ struct Counted {
     degraded: bool,
     /// Ignore `Stop` (never calls `run_until_stopped`), so only the supervisor's timeout ends it.
     deaf: bool,
-    /// Records the id from `on_shutdown`.
+    /// Records the id from `on_shutdown`, and again once `cleanup` ends.
     stops: Option<Arc<Mutex<Vec<ServiceId>>>>,
+    /// How long `cleanup` takes.
+    cleanup: Duration,
 }
 
 impl Counted {
@@ -89,6 +91,7 @@ impl Counted {
             degraded: false,
             deaf: false,
             stops: None,
+            cleanup: Duration::ZERO,
         }
     }
 
@@ -134,6 +137,16 @@ impl AsyncService for Counted {
         h.run_until_stopped(pending::<Result<(), CoreError>>())
             .await
             .map(|_| ())
+    }
+
+    async fn cleanup(&mut self, _ctx: &LanforgeContext) -> Result<(), CoreError> {
+        if !self.cleanup.is_zero() {
+            sleep(self.cleanup).await;
+            if let Some(stops) = &self.stops {
+                stops.lock().unwrap().push(self.id);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -513,7 +526,8 @@ async fn dormancy_propagates_transitively() {
     shutdown(supervisor, &ctx).await;
 }
 
-/// Shutdown stops dependents before their dependencies.
+/// Shutdown stops dependents before their dependencies, each within its own shutdown timeout:
+/// an even share of the graph's (here 30 ms each) moved on while http was still cleaning up.
 #[tokio::test(start_paused = true)]
 async fn shutdown_runs_in_reverse_dependency_order() {
     static HTTP_DEPS: &[Edge] = &[Edge::requires(ServiceId::Db, LossPolicy::Continue)];
@@ -523,18 +537,24 @@ async fn shutdown_runs_in_reverse_dependency_order() {
     db.stops = Some(Arc::clone(&stops));
     let mut http = Counted::new(ServiceId::Http, HTTP_DEPS);
     http.stops = Some(Arc::clone(&stops));
+    http.cleanup = Duration::from_millis(40); // within its 50 ms shutdown timeout
     let mut registry = ServiceRegistry::new();
     db.register(&mut registry, &ctx);
     http.register(&mut registry, &ctx);
     let supervisor = registry.start(&ctx).expect("start supervisor");
     wait_status(&ctx, ServiceId::Http, ServiceState::Online, None).await;
 
-    shutdown(supervisor, &ctx).await;
+    timeout(
+        Duration::from_secs(2),
+        supervisor.shutdown(&ctx, Duration::from_millis(60)),
+    )
+    .await
+    .expect("shutdown must complete");
 
     assert_eq!(
         *stops.lock().unwrap(),
-        vec![ServiceId::Http, ServiceId::Db],
-        "reverse-topological shutdown must stop http before db"
+        vec![ServiceId::Http, ServiceId::Http, ServiceId::Db],
+        "http stops and finishes its clean-up before db stops"
     );
 }
 

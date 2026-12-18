@@ -25,8 +25,8 @@ use std::time::Duration;
 use tokio::runtime::Builder;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle as TaskJoinHandle;
-use tokio::time::timeout;
+use tokio::task::{JoinHandle as TaskJoinHandle, spawn_blocking};
+use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, info, warn};
 
 /// Channels wiring one runner to the rest of the graph.
@@ -365,8 +365,10 @@ impl GraphSupervisor {
         // 1. Calling ctx.terminate() BEFORE broadcasting shutdown (Supervisor Rule)
         ctx.terminate();
 
-        let num_nodes = self.graph.reverse_topological_order().len().max(1);
-        let per_node_timeout = timeout_dur / u32::try_from(num_nodes).unwrap_or(1);
+        // Each node gets its own shutdown timeout, within `timeout_dur` for the whole graph. An
+        // even share (`timeout_dur` / nodes, ~0.4 s) moved on while a dependent was still
+        // cleaning up, and its dependencies shut down under it.
+        let deadline = Instant::now() + timeout_dur;
 
         // 2. Shut down nodes in reverse topological order (dependents first)
         for id in self.graph.reverse_topological_order() {
@@ -383,18 +385,22 @@ impl GraphSupervisor {
                         }
                     }
                 };
-
-                let _ = timeout(per_node_timeout, wait_fut).await;
+                let budget = self
+                    .graph
+                    .spec_of(id)
+                    .map_or(Duration::ZERO, |spec| spec.shutdown_timeout);
+                let _ = timeout_at((Instant::now() + budget).min(deadline), wait_fut).await;
             }
         }
 
-        // 3. Await all tasks and threads
+        // 3. Await all tasks and threads. A dedicated thread is joined off the runtime: a
+        //    blocking join here would stall this task, and the timeout with it, for good.
         let join_fut = async {
             for task in self.shared_tasks {
                 let _ = task.await;
             }
             for thread in self.dedicated_threads {
-                let _ = thread.join();
+                let _ = spawn_blocking(move || thread.join()).await;
             }
         };
 
