@@ -579,14 +579,14 @@ pub async fn negotiate_ipcp(
             break;
         }
 
+        // A retransmission keeps its Identifier (RFC 1661 §4.6): a new one would turn the
+        // answer of a concentrator slower than this interval into a reply to a replaced request.
         if last_retransmit.elapsed() >= retransmit_interval {
             last_retransmit = Instant::now();
             if !v4.my_ack_received {
-                v4.rebuild_req();
                 let _ = session.send_ppp_frame(&v4.req_pkt).await;
             }
             if !v6.my_ack_received && !v6.rejected {
-                v6.rebuild_req();
                 let _ = session.send_ppp_frame(&v6.req_pkt).await;
             }
         }

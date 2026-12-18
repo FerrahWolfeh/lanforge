@@ -1,0 +1,112 @@
+//! IPCP + IPv6CP against a scripted access concentrator (RFC 1332, RFC 5072, RFC 1661 §4.6).
+//!
+//! The concentrator answers every Configure-Request with the request's own Identifier, each
+//! protocol after its own delay, as a busy BNG working through its RADIUS round-trips does.
+
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
+
+use crate::ipcp::{IpcpNegotiated, negotiate_ipcp};
+use crate::session::PppoeSession;
+use crate::{PppoeError, PppoeTransport};
+use lanforge_transport::PppoeInertHandle;
+use lanforge_types::identifiers::MacAddr;
+use tokio::time::sleep;
+
+const IPCP: [u8; 2] = [0x80, 0x21];
+const IPV6CP: [u8; 2] = [0x80, 0x57];
+const MAC: MacAddr = MacAddr([2, 0, 0, 0xac, 0, 1]);
+const ASSIGNED: Ipv4Addr = Ipv4Addr::new(100, 64, 7, 9);
+
+/// How the scripted concentrator answers.
+#[derive(Clone, Copy, Default)]
+struct Bras {
+    /// Delay before answering an IPCP Configure-Request.
+    v4_delay: Duration,
+    /// Delay before answering an `IPv6CP` Configure-Request.
+    v6_delay: Duration,
+}
+
+/// The concentrator's own Configure-Request: IPCP with its address, `IPv6CP` with its IFID.
+fn bras_requests() -> [Vec<u8>; 2] {
+    [
+        vec![0x80, 0x21, 0x01, 0x01, 0x00, 0x0a, 0x03, 0x06, 10, 0, 0, 1],
+        vec![
+            0x80, 0x57, 0x01, 0x01, 0x00, 0x0e, 0x01, 0x0a, 0, 0, 0, 0, 0, 0, 0, 1,
+        ],
+    ]
+}
+
+/// IPCP Configure-Nak for `id`: our address and DNS, as a BNG hands them out.
+fn ipcp_nak(id: u8) -> Vec<u8> {
+    let mut f = vec![0x80, 0x21, 0x03, id, 0x00, 0x16];
+    f.extend([0x03, 0x06]);
+    f.extend(ASSIGNED.octets());
+    f.extend([129, 0x06, 1, 1, 1, 1, 131, 0x06, 1, 0, 0, 1]);
+    f
+}
+
+/// Whether an IPCP Configure-Request already carries the address the concentrator assigns.
+fn asks_assigned(f: &[u8]) -> bool {
+    f.windows(6)
+        .any(|w| w[..2] == [0x03, 0x06] && w[2..] == ASSIGNED.octets())
+}
+
+async fn run_bras(h: PppoeInertHandle, b: Bras) {
+    for req in bras_requests() {
+        h.inject_session(req).await;
+    }
+    while let Some(f) = h.recv_session().await {
+        if f.len() < 6 || f[2] != 0x01 {
+            continue;
+        }
+        let (proto, id) = ([f[0], f[1]], f[3]);
+        let reply = match proto {
+            IPCP if asks_assigned(&f) => {
+                let mut ack = f.clone();
+                ack[2] = 0x02;
+                (b.v4_delay, ack)
+            }
+            IPCP => (b.v4_delay, ipcp_nak(id)),
+            IPV6CP => {
+                let mut ack = f.clone();
+                ack[2] = 0x02;
+                (b.v6_delay, ack)
+            }
+            _ => continue,
+        };
+        let h = h.clone();
+        tokio::spawn(async move {
+            sleep(reply.0).await;
+            h.inject_session(reply.1).await;
+        });
+    }
+}
+
+async fn negotiate(b: Bras) -> Result<IpcpNegotiated, PppoeError> {
+    let (handle, transport) = PppoeTransport::inert();
+    let session = PppoeSession::connect(transport, "wan0", MAC, 0x42)?;
+    let bras = tokio::spawn(run_bras(handle, b));
+    let res = negotiate_ipcp(&session, MAC).await;
+    bras.abort();
+    res
+}
+
+fn eui64_link_local() -> Ipv6Addr {
+    "fe80::ff:feac:1".parse().unwrap()
+}
+
+/// RFC 1661 §4.6: a retransmission may keep its Identifier, and must, when answers take longer
+/// than the retransmit interval: a new Identifier on every 1.5 s resend made each late Ack
+/// answer a request already replaced, so a BNG answering in 2 s never completed IPCP.
+#[tokio::test(start_paused = true)]
+async fn ipcp_completes_with_a_bras_slower_than_the_retransmit_interval() {
+    let done = negotiate(Bras {
+        v4_delay: Duration::from_secs(2),
+        v6_delay: Duration::from_secs(2),
+    })
+    .await
+    .expect("a slow BNG must still complete IPCP");
+    assert_eq!(done.local_ip, Some(ASSIGNED));
+    assert_eq!(done.local_v6_ll, Some(eui64_link_local()));
+}
