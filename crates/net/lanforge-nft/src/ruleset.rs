@@ -23,6 +23,17 @@ fn is_external_zone(name: &str) -> bool {
     name == "external" || name == "wan"
 }
 
+/// A rule comment as nft takes it: past 128 bytes `nft` refuses (or aborts on) the whole batch,
+/// so a long description would keep the old ruleset forever. Cut at a character boundary.
+fn rule_comment(comment: &str) -> Cow<'static, str> {
+    const MAX: usize = 128;
+    let mut end = comment.len().min(MAX);
+    while !comment.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(comment[..end].to_string())
+}
+
 const fn protocol_l4_names(proto: L4Protocol) -> &'static [&'static str] {
     match proto {
         L4Protocol::Tcp => &["tcp"],
@@ -1593,7 +1604,7 @@ impl<'a> RulesetBuilder<'a> {
                 .into(),
                 handle: None,
                 index: None,
-                comment: comment.map(|c| c.to_string().into()),
+                comment: comment.map(rule_comment),
             }));
         }
     }
@@ -1651,7 +1662,7 @@ impl<'a> RulesetBuilder<'a> {
             .into(),
             handle: None,
             index: None,
-            comment: rule.comment.as_ref().map(|c| c.clone().into()),
+            comment: rule.comment.as_deref().map(rule_comment),
         }));
     }
 

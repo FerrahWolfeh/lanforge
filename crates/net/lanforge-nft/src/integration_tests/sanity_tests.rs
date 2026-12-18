@@ -547,7 +547,24 @@ fn test_sanity_port_forward_and_hairpin_follow_the_config() {
     cfg.port_forwards
         .push(forward_rule("192.168.1.100", 8080, 80, true));
 
-    let rs = rules(&build(&cfg));
+    // A long description: nft refuses a comment past 128 bytes, and with it the whole batch.
+    let long = "Plex café server ".repeat(20);
+    cfg.port_forwards[0].comment = Some(long.clone());
+    let built = build(&cfg);
+    let comments: Vec<String> = objects(&built)
+        .iter()
+        .filter_map(|o| o.pointer("/add/rule/comment")?.as_str().map(String::from))
+        .filter(|c| c.starts_with("Plex"))
+        .collect();
+    assert!(
+        !comments.is_empty(),
+        "the forward's rules carry its comment"
+    );
+    for c in &comments {
+        assert!(c.len() <= 128 && long.starts_with(c.as_str()), "{c:?}");
+    }
+
+    let rs = rules(&built);
     let ifaces: BTreeSet<String> = dnat_of(&rs).into_iter().map(|d| d.0).collect();
     for iface in ["ppp0", "eth0", "lan0", "vlan20"] {
         assert!(ifaces.contains(iface), "{iface}: {ifaces:?}");
