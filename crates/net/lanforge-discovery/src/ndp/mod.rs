@@ -413,6 +413,8 @@ impl AsyncService for DiscoveryService {
 /// Pings every device not seen for a sweep interval. The pings are children of this task: they
 /// end with it.
 async fn sweep_pings(pinger: Arc<IcmpPinger>, ctx: LanforgeContext, ping_interval: u64) {
+    // `ping_interval_secs = 0` panicked the timer (a zero period) and with it the sweep.
+    let ping_interval = ping_interval.max(1);
     let mut sweep_timer = interval(Duration::from_secs(ping_interval));
     let mut seq_counter = 0u16;
     let sweep_threshold = Duration::from_secs(ping_interval);
