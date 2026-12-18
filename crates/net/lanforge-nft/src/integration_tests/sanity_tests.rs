@@ -152,6 +152,33 @@ fn test_sanity_no_interface_less_accept_reaches_wan() {
     );
 }
 
+/// D-26: a forwarded echo request is accepted ahead of the zone matrix only from the WAN, so an
+/// isolated zone (a guest network allowed only to the internet) cannot ping the other zones.
+/// Error messages stay open in every direction (PMTUD).
+#[test]
+fn test_forwarded_echo_request_only_from_the_wan() {
+    let mut cfg = FirewallConfig::default();
+    cfg.zones.push(zone("guest", "vlan20"));
+    let rs = rules(&build(&cfg));
+    let echo: Vec<&Rule> = in_chain(&rs, "forward")
+        .filter(|r| {
+            r.verdict() == Some("accept")
+                && (r.payload("icmp", "type", "echo-request")
+                    || r.payload("icmpv6", "type", "echo-request"))
+        })
+        .collect();
+    assert_eq!(echo.len(), 2, "v4 + v6 echo from ppp0: {echo:?}");
+    for r in &echo {
+        assert_eq!(r.iifname(), Some("ppp0"), "{:?}", r.expr);
+    }
+    assert!(
+        in_chain(&rs, "forward").any(|r| r.iifname().is_none()
+            && r.payload("icmpv6", "type", "packet-too-big")
+            && r.verdict() == Some("accept")),
+        "Packet Too Big is forwarded from anywhere"
+    );
+}
+
 /// The owner's two forwards (IPv4 DNAT to the NAS, IPv6 pinhole to it), hairpin on as the file
 /// defaults it.
 fn nas_forwards_config() -> FirewallConfig {
@@ -229,9 +256,11 @@ fn test_dnat_is_accepted_only_to_forward_targets() {
         .filter(|r| r.iif("ppp0") && r.verdict() == Some("accept"))
         .collect();
     for r in &wan {
+        let echo = r.payload("icmp", "type", "echo-request")
+            || r.payload("icmpv6", "type", "echo-request");
         assert!(
-            r.any_payload_field("daddr") && r.dport(6881),
-            "the WAN is let through only to an explicit target: {:?}",
+            echo || (r.any_payload_field("daddr") && r.dport(6881)),
+            "the WAN is let through only to an explicit target (or a ping, D-26): {:?}",
             r.expr
         );
     }

@@ -40,6 +40,8 @@ pub struct RulesetBuilder<'a> {
     /// Current addresses of the devices port forwards name (`dev:`); a device missing here has
     /// none to forward to.
     device_addrs: Option<&'a HashMap<DeviceIdentifier, ForwardAddrs>>,
+    /// The lockdown ruleset: nothing from the WAN is forwarded, echo requests included.
+    lockdown: bool,
 }
 
 impl<'a> RulesetBuilder<'a> {
@@ -51,6 +53,7 @@ impl<'a> RulesetBuilder<'a> {
             primary_lan: None,
             dynamic_ports: &[],
             device_addrs: None,
+            lockdown: false,
         }
     }
 
@@ -881,74 +884,95 @@ impl<'a> RulesetBuilder<'a> {
         }
     }
 
+    /// Forwarded ICMP: error messages (PMTUD needs Packet Too Big, RFC 4890 §4.3.1) from anywhere;
+    /// an echo request only from the WAN (D-26). Between internal zones an echo follows the zone
+    /// matrix, so an isolated zone cannot ping the others; echo replies are `established`. The
+    /// lockdown forwards no echo request from the WAN either.
     #[allow(clippy::ptr_arg)]
-    fn build_forward_icmp(batch: &mut Batch<'static>, table: &Cow<'static, str>) {
-        // Forward: Essential ICMPv4 (Destination Unreachable, Time Exceeded, Echo Request/Reply)
-        for icmp_type in [
-            "destination-unreachable",
-            "time-exceeded",
-            "echo-request",
-            "echo-reply",
-        ] {
+    fn build_forward_icmp(&self, batch: &mut Batch<'static>, table: &Cow<'static, str>) {
+        let v4 = || {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
+                    PayloadField {
+                        protocol: "ip".into(),
+                        field: "protocol".into(),
+                    },
+                ))),
+                right: Expression::String("icmp".into()),
+                op: Operator::EQ,
+            })
+        };
+        let v6 = || {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Meta(Meta {
+                    key: MetaKey::L4proto,
+                })),
+                right: Expression::String("ipv6-icmp".into()),
+                op: Operator::EQ,
+            })
+        };
+        let type_is = |protocol: &'static str, name: &'static str| {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
+                    PayloadField {
+                        protocol: protocol.into(),
+                        field: "type".into(),
+                    },
+                ))),
+                right: Expression::String(name.into()),
+                op: Operator::EQ,
+            })
+        };
+
+        for name in ["destination-unreachable", "time-exceeded"] {
             batch.add(Self::make_rule(
                 table,
                 "forward",
-                vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "ip".into(),
-                                field: "protocol".into(),
-                            },
-                        ))),
-                        right: Expression::String("icmp".into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "icmp".into(),
-                                field: "type".into(),
-                            },
-                        ))),
-                        right: Expression::String(icmp_type.into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Accept(None),
-                ],
+                vec![v4(), type_is("icmp", name), Statement::Accept(None)],
             ));
         }
-
-        // Forward: Essential ICMPv6 (RFC 4890 - PMTUD Packet Too Big, Destination Unreachable, Time Exceeded, Param Problem, Echo)
-        for icmpv6_type in [
+        for name in [
             "destination-unreachable",
             "packet-too-big",
             "time-exceeded",
             "parameter-problem",
-            "echo-request",
-            "echo-reply",
         ] {
             batch.add(Self::make_rule(
                 table,
                 "forward",
+                vec![v6(), type_is("icmpv6", name), Statement::Accept(None)],
+            ));
+        }
+
+        if self.lockdown {
+            return;
+        }
+        let mut wan_ifaces: Vec<String> = Vec::new();
+        for zone in self.cfg.zones.iter().filter(|z| z.faces_wan()) {
+            for iface in self.resolve_zone_interfaces(&zone.name) {
+                if !wan_ifaces.contains(&iface) {
+                    wan_ifaces.push(iface);
+                }
+            }
+        }
+        for wan in &wan_ifaces {
+            batch.add(Self::make_rule(
+                table,
+                "forward",
                 vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Meta(Meta {
-                            key: MetaKey::L4proto,
-                        })),
-                        right: Expression::String("ipv6-icmp".into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "icmpv6".into(),
-                                field: "type".into(),
-                            },
-                        ))),
-                        right: Expression::String(icmpv6_type.into()),
-                        op: Operator::EQ,
-                    }),
+                    Self::iifname_is(wan),
+                    v4(),
+                    type_is("icmp", "echo-request"),
+                    Statement::Accept(None),
+                ],
+            ));
+            batch.add(Self::make_rule(
+                table,
+                "forward",
+                vec![
+                    Self::iifname_is(wan),
+                    v6(),
+                    type_is("icmpv6", "echo-request"),
                     Statement::Accept(None),
                 ],
             ));
@@ -1163,7 +1187,7 @@ impl<'a> RulesetBuilder<'a> {
         self.build_forward_vowifi_bypass(batch, table, internal_ifaces);
 
         // ICMP / ICMPv6
-        Self::build_forward_icmp(batch, table);
+        self.build_forward_icmp(batch, table);
 
         // Zone forwarding matrix
         self.build_forward_zone_matrix(batch, table);
@@ -1519,11 +1543,14 @@ impl<'a> RulesetBuilder<'a> {
             .cloned()
             .collect();
 
-        RulesetBuilder::new(&cfg)
-            .with_active_wan(self.active_wan)
-            .with_primary_lan(self.primary_lan)
-            .with_dynamic_ports(&dynamic_ports)
-            .build()
+        RulesetBuilder {
+            lockdown: true,
+            ..RulesetBuilder::new(&cfg)
+                .with_active_wan(self.active_wan)
+                .with_primary_lan(self.primary_lan)
+                .with_dynamic_ports(&dynamic_ports)
+        }
+        .build()
     }
 
     #[allow(clippy::ptr_arg)]
