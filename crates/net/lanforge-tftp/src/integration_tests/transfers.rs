@@ -2,7 +2,7 @@
 
 use crate::TftpService;
 use crate::config::TftpConfig;
-use lanforge_core::bus::EventBus;
+use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::state::State;
 use lanforge_core::context::{ConfigPatch, LanforgeContext};
 use lanforge_core::error::CoreError;
@@ -103,7 +103,8 @@ async fn recv(client: &UdpSocket) -> (Vec<u8>, SocketAddr) {
 
 /// The service served the config read at boot (the factory's copy), so a TFTP enabled or
 /// changed later through the API served the wrong root; and an in-place change (`Hot`) updated
-/// only the service's own copy, never the one the transfers read.
+/// only the service's own copy, never the one the transfers read. A lagged system bus ended
+/// the service.
 #[tokio::test]
 async fn transfers_follow_the_live_section() {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -128,6 +129,17 @@ async fn transfers_follow_the_live_section() {
     server
         .ctx
         .apply_config(ConfigPatch::default().with_tftp(live(dirs[2].path())));
+    sleep(Duration::from_millis(50)).await;
+    // Far beyond the system topic's capacity, without yielding: the service's receiver lags,
+    // which used to stop the server.
+    for _ in 0..1000 {
+        let _ = server
+            .ctx
+            .bus_ref()
+            .publish(LanforgeEvent::System(SystemEvent::ServiceReady {
+                id: ServiceId::Dns,
+            }));
+    }
     sleep(Duration::from_millis(50)).await;
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     client

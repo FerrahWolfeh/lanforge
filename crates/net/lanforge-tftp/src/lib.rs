@@ -26,6 +26,7 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::fs::{self, File};
 use tokio::io::AsyncReadExt;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Duration, timeout};
@@ -133,15 +134,13 @@ impl AsyncService for TftpService {
                                 break;
                             }
                         }
-                        event = bus_rx.recv() => {
-                            if let Ok(timed) = event {
-                                if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) {
-                                    return Ok(());
-                                }
-                            } else {
+                        event = bus_rx.recv() => match event {
+                            Ok(timed) if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) => {
                                 return Ok(());
                             }
-                        }
+                            Ok(_) | Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return Ok(()),
+                        },
                     }
                 }
             }
@@ -260,18 +259,19 @@ impl AsyncService for TftpService {
                             }
                         }
                     }
-                    event = bus_rx.recv() => {
-                        if let Ok(timed) = event {
-                            if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) {
-                                info!("TFTP: shutdown signal received");
-                                let _ = shutdown_tx_clone.send(());
-                                break;
-                            }
-                        } else {
+                    event = bus_rx.recv() => match event {
+                        Ok(timed) if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) => {
+                            info!("TFTP: shutdown signal received");
                             let _ = shutdown_tx_clone.send(());
-                            break; // Bus closed
+                            break;
                         }
-                    }
+                        // A burst of other system events is no reason to stop serving.
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => {
+                            let _ = shutdown_tx_clone.send(());
+                            break;
+                        }
+                    },
                 }
             }
 
