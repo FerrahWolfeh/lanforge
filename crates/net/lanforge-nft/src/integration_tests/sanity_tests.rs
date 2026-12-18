@@ -317,6 +317,34 @@ fn test_dnat_only_for_the_routers_own_addresses() {
         open.is_empty(),
         "DNAT without a local-destination match: {open:#?}"
     );
+
+    // Hairpin: `type local` also takes the router's LAN address, so a LAN connection to the
+    // router itself on that port went to the target. Only the WAN rule may skip the iif check.
+    let not_on_iif = |r: &Rule| {
+        r.matching(|l, v| {
+            l.pointer("/fib/flags")
+                .and_then(Value::as_array)
+                .is_some_and(|f| {
+                    f.len() == 2 && f.contains(&json!("daddr")) && f.contains(&json!("iif"))
+                })
+                && v == "local"
+        }) && r
+            .expr
+            .iter()
+            .any(|s| s.pointer("/match/op") == Some(&json!("!=")))
+    };
+    let (wan, lan): (Vec<&&Rule>, Vec<&&Rule>) = dnats.iter().partition(|r| r.iif("ppp0"));
+    assert!(!wan.is_empty() && !lan.is_empty(), "WAN and hairpin DNATs");
+    for r in lan {
+        assert!(
+            not_on_iif(r),
+            "hairpin DNAT takes the router's LAN address: {:?}",
+            r.expr
+        );
+    }
+    for r in wan {
+        assert!(!not_on_iif(r), "{:?}", r.expr);
+    }
 }
 
 fn default_with_internal(ifaces: &[&str]) -> FirewallConfig {

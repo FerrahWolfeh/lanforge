@@ -1267,7 +1267,7 @@ impl<'a> RulesetBuilder<'a> {
 
             for iface in &src_ifaces {
                 for &proto in protos {
-                    Self::add_dnat_rule(batch, table, iface, proto, pf, target);
+                    Self::add_dnat_rule(batch, table, iface, proto, pf, target, false);
                 }
             }
 
@@ -1275,7 +1275,7 @@ impl<'a> RulesetBuilder<'a> {
             if pf.enable_hairpin {
                 for int_iface in internal_ifaces {
                     for &proto in protos {
-                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target);
+                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target, true);
                     }
                 }
             }
@@ -1612,8 +1612,10 @@ impl<'a> RulesetBuilder<'a> {
     /// One IPv4 port forward on `iface`: only traffic addressed to this router itself
     /// (`fib daddr type local`) is rewritten. Without it the WAN rule caught traffic routed to
     /// other addresses and the hairpin rule caught every LAN connection to that port of any
-    /// internet host.
-    #[allow(clippy::ptr_arg)]
+    /// internet host. A hairpin rule also skips the addresses of the interface the packet came in
+    /// on (`fib daddr . iif type != local`): `type local` alone took the router's own LAN address,
+    /// so a forward of port 22 or 8088 sent the LAN's connections to the router to the target.
+    #[allow(clippy::ptr_arg, clippy::too_many_arguments)]
     fn add_dnat_rule(
         batch: &mut Batch<'static>,
         table: &Cow<'static, str>,
@@ -1621,7 +1623,18 @@ impl<'a> RulesetBuilder<'a> {
         proto: &'static str,
         rule: &PortForwardRule,
         target: Ipv4Addr,
+        hairpin: bool,
     ) {
+        let not_on_iif = hairpin.then(|| {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Fib(Fib {
+                    result: FibResult::Type,
+                    flags: [FibFlag::Daddr, FibFlag::Iif].into_iter().collect(),
+                })),
+                right: Expression::String("local".into()),
+                op: Operator::NEQ,
+            })
+        });
         batch.add(NfListObject::Rule(Rule {
             family: NfFamily::INet,
             table: table.clone(),
@@ -1642,6 +1655,10 @@ impl<'a> RulesetBuilder<'a> {
                     right: Expression::String("local".into()),
                     op: Operator::EQ,
                 }),
+            ]
+            .into_iter()
+            .chain(not_on_iif)
+            .chain([
                 Statement::Match(Match {
                     left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
                         PayloadField {
@@ -1658,7 +1675,8 @@ impl<'a> RulesetBuilder<'a> {
                     port: Some(Expression::Number(u32::from(rule.internal_port))),
                     flags: None,
                 })),
-            ]
+            ])
+            .collect::<Vec<_>>()
             .into(),
             handle: None,
             index: None,
