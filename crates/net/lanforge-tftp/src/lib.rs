@@ -29,7 +29,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout_at};
 use tracing::{debug, error, info};
 
 #[derive(Error, Debug)]
@@ -199,6 +199,9 @@ impl AsyncService for TftpService {
                         tokio::select! {
                             res = transport.recv(&mut buf) => {
                                 match res {
+                                    Ok((_, src)) if requests.len() >= MAX_TRANSFERS => {
+                                        debug!("TFTP: {MAX_TRANSFERS} transfers running, dropping a request from {src}");
+                                    }
                                     Ok((size, src)) => {
                                         let data = SmallVec::<[u8; 512]>::from_slice(&buf[..size]);
                                         let trans_clone = transport.clone();
@@ -306,18 +309,19 @@ async fn handle_packet(
         return Ok(());
     }
 
-    let opcode = u16::from_be_bytes([data[0], data[1]]);
-    match opcode {
-        1 => {
-            // RRQ
-            handle_rrq(transport, src, &data[2..], cfg).await
-        }
-        _ => {
-            // We only support RRQ for now
-            send_error(transport, src, 4, "Illegal TFTP operation (RRQ only)").await
-        }
+    match u16::from_be_bytes([data[0], data[1]]) {
+        OP_RRQ => handle_rrq(transport, src, &data[2..], cfg).await,
+        // Never answered (RFC 1350 §7): two hosts answering errors would ping-pong forever.
+        OP_ERROR => Ok(()),
+        _ => send_error(transport, src, 4, "Illegal TFTP operation (RRQ only)").await,
     }
 }
+
+const OP_RRQ: u16 = 1;
+const OP_ACK: u16 = 4;
+const OP_ERROR: u16 = 5;
+/// Transfers served at once per listening socket; further requests are dropped until one ends.
+const MAX_TRANSFERS: usize = 64;
 
 /// The block size of a transfer that negotiates none (RFC 1350).
 const DEFAULT_BLKSIZE: u16 = 512;
@@ -431,36 +435,64 @@ fn bind_session_transport(src: SocketAddr) -> Result<UdpTransport, TftpError> {
     UdpTransport::bind_single(bind_addr).map_err(|e| TftpError::Io(e.into()))
 }
 
-async fn send_block_with_retries(
+/// Sends `packet` until the peer acknowledges `block`, resending only on a timeout.
+async fn send_until_acked(
     session_transport: &UdpTransport,
-    packet_slice: &[u8],
+    packet: &[u8],
     target_addr: SocketAddr,
-    block_num: u16,
+    block: u16,
     cfg: &TftpConfig,
 ) -> Result<(), TftpError> {
-    let mut retries = 0;
+    let wait = Duration::from_secs(cfg.timeout.max(1));
+    for attempt in 0..=cfg.max_retries {
+        if attempt > 0 {
+            debug!("TFTP: Retrying block {block} to {target_addr}");
+        }
+        session_transport.send_to(packet, target_addr).await?;
+        if await_ack(session_transport, target_addr, block, wait).await? {
+            return Ok(());
+        }
+    }
+    Err(TftpError::Protocol(format!(
+        "Transfer timed out at block {block}"
+    )))
+}
+
+/// Waits up to `wait` for the peer's ACK of `block`: `false` on a timeout.
+///
+/// A duplicate ACK is never answered: resending on it doubles every later block (the
+/// Sorcerer's Apprentice, RFC 1123 §4.2.3.1). A packet from another port belongs to no
+/// transfer here and gets error 5 (RFC 1350 §4); an ERROR from the peer ends the transfer.
+async fn await_ack(
+    session_transport: &UdpTransport,
+    peer: SocketAddr,
+    block: u16,
+    wait: Duration,
+) -> Result<bool, TftpError> {
+    let deadline = Instant::now() + wait;
+    let mut buf = [0u8; 516];
     loop {
-        session_transport.send_to(packet_slice, target_addr).await?;
-
-        let mut ack_buf = [0u8; 4];
-        if let Ok(Ok((4, _))) = timeout(
-            Duration::from_secs(cfg.timeout),
-            session_transport.recv_from(&mut ack_buf),
-        )
-        .await
-        {
-            let ack_opcode = u16::from_be_bytes([ack_buf[0], ack_buf[1]]);
-            let ack_block = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
-            if ack_opcode == 4 && ack_block == block_num {
-                return Ok(());
+        let Ok(received) = timeout_at(deadline, session_transport.recv_from(&mut buf)).await else {
+            return Ok(false);
+        };
+        let (n, from) = received?;
+        if from != peer {
+            send_error(session_transport, from, 5, "Unknown transfer ID").await?;
+            continue;
+        }
+        if n < 4 {
+            continue;
+        }
+        match u16::from_be_bytes([buf[0], buf[1]]) {
+            OP_ACK if u16::from_be_bytes([buf[2], buf[3]]) == block => return Ok(true),
+            OP_ERROR => {
+                return Err(TftpError::Protocol(format!(
+                    "{peer} aborted the transfer (error {})",
+                    u16::from_be_bytes([buf[2], buf[3]])
+                )));
             }
+            _ => {}
         }
-
-        retries += 1;
-        if retries > cfg.max_retries {
-            return Err(TftpError::Protocol("Transfer timed out".into()));
-        }
-        debug!("TFTP: Retrying block {block_num} to {target_addr}");
     }
 }
 
@@ -481,8 +513,7 @@ async fn transfer_file(
         let n = file.read(&mut packet[4..4 + block_size]).await?;
         let packet_slice = &packet[..4 + n];
 
-        send_block_with_retries(session_transport, packet_slice, target_addr, block_num, cfg)
-            .await?;
+        send_until_acked(session_transport, packet_slice, target_addr, block_num, cfg).await?;
 
         if n < block_size {
             break;
@@ -554,29 +585,7 @@ async fn handle_oack_handshake(
         let _ = write!(&mut oack, "{file_len}\0");
     }
 
-    let mut oack_retries = 0;
-    loop {
-        session_transport.send_to(&oack, target_addr).await?;
-        let mut ack_buf = [0u8; 4];
-        if let Ok(Ok((4, _))) = timeout(
-            Duration::from_secs(cfg.timeout),
-            session_transport.recv_from(&mut ack_buf),
-        )
-        .await
-        {
-            let ack_opcode = u16::from_be_bytes([ack_buf[0], ack_buf[1]]);
-            let ack_block = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
-            if ack_opcode == 4 && ack_block == 0 {
-                return Ok(()); // Client acknowledged OACK with block 0!
-            }
-        } else {
-            oack_retries += 1;
-            if oack_retries > cfg.max_retries {
-                return Err(TftpError::Protocol("OACK transfer timed out".into()));
-            }
-            debug!("TFTP: Retrying OACK to {target_addr}");
-        }
-    }
+    send_until_acked(session_transport, &oack, target_addr, 0, cfg).await
 }
 
 async fn send_error(

@@ -210,3 +210,80 @@ async fn block_size_negotiation_follows_rfc_2348() {
 
     server.stop().await;
 }
+
+async fn silent(socket: &UdpSocket, wait: Duration) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 2048];
+    timeout(wait, socket.recv_from(&mut buf))
+        .await
+        .ok()
+        .map(|r| buf[..r.unwrap().0].to_vec())
+}
+
+/// A transfer resends a block only on a timeout, and only to its own peer:
+/// - a duplicate ACK made it resend at once, doubling every later block (the Sorcerer's
+///   Apprentice, RFC 1123 §4.2.3.1);
+/// - any port's ACK counted, with no error 5 to the stranger (RFC 1350 §4);
+/// - the client's ERROR was ignored and the block resent until the retries ran out;
+/// - an ERROR sent to the server port was answered with another.
+#[tokio::test]
+async fn a_transfer_answers_only_its_peer_and_its_timeouts() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("big.bin"), vec![7u8; 3000]).unwrap();
+    let server = Server::start(TftpConfig::default(), live(root.path())).await;
+    let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    client
+        .send_to(&rrq("big.bin", &[]), server.addr)
+        .await
+        .unwrap();
+    let (data, session) = recv(&client).await;
+    assert_eq!(data[..4], [0, 3, 0, 1]);
+
+    let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    stranger.send_to(&[0, 4, 0, 1], session).await.unwrap();
+    let (error, _) = recv(&stranger).await;
+    assert_eq!(error[..4], [0, 5, 0, 5], "unknown transfer ID");
+
+    client.send_to(&[0, 4, 0, 1], session).await.unwrap();
+    let (data, _) = recv(&client).await;
+    assert_eq!(
+        data[..4],
+        [0, 3, 0, 2],
+        "the peer's ACK moves the transfer on"
+    );
+    client.send_to(&[0, 4, 0, 1], session).await.unwrap();
+    assert_eq!(
+        silent(&client, Duration::from_millis(300)).await,
+        None,
+        "a duplicate ACK is not answered"
+    );
+    let (data, _) = recv(&client).await;
+    assert_eq!(data[..4], [0, 3, 0, 2], "the timeout resends");
+
+    client
+        .send_to(b"\x00\x05\x00\x00stop\x00", session)
+        .await
+        .unwrap();
+    assert_eq!(
+        silent(&client, Duration::from_millis(1500)).await,
+        None,
+        "the client's ERROR ends the transfer"
+    );
+
+    client
+        .send_to(b"\x00\x02x\x00octet\x00", server.addr)
+        .await
+        .unwrap();
+    let (error, _) = recv(&client).await;
+    assert_eq!(error[..4], [0, 5, 0, 4], "a write request is refused");
+    client
+        .send_to(b"\x00\x05\x00\x00bye\x00", server.addr)
+        .await
+        .unwrap();
+    assert_eq!(
+        silent(&client, Duration::from_millis(300)).await,
+        None,
+        "an ERROR is never answered"
+    );
+
+    server.stop().await;
+}
