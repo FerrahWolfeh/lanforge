@@ -394,6 +394,16 @@ fn test_sanity_zone_interface_patterns_are_left_out_when_unsafe() {
     assert!(!broken.contains(""), "empty name reached the ruleset");
     assert!(broken.contains("lan0"));
 
+    // A masquerading zone goes through the same checks.
+    let mut cfg = FirewallConfig::default();
+    let mut uplink2 = zone("uplink2", "wwan0");
+    uplink2.interfaces.push("*".into());
+    uplink2.masquerade = true;
+    cfg.zones.push(uplink2);
+    let masq = names(&cfg, Some("ppp0"));
+    assert!(masq.contains("wwan0"), "{masq:?}");
+    assert!(!masq.contains("*"), "bare `*` reached the masquerade");
+
     let mut cfg = FirewallConfig::default();
     zone_mut(&mut cfg, "trusted")
         .interfaces

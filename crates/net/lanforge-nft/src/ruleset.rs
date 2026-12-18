@@ -1353,8 +1353,10 @@ impl<'a> RulesetBuilder<'a> {
 
         // Zones with explicit masquerade enabled
         for zone in &self.cfg.zones {
-            if zone.masquerade && zone.name != "external" && zone.name != "wan" {
-                for iface in &zone.interfaces {
+            if zone.masquerade && !zone.is_external() {
+                // Through the same checks as every other zone interface: a bare `*` refused the
+                // whole ruleset.
+                for iface in self.resolve_zone_interfaces(&zone.name) {
                     batch.add(Self::make_rule(
                         table,
                         "postrouting",
@@ -1370,7 +1372,7 @@ impl<'a> RulesetBuilder<'a> {
                                 left: Expression::Named(NamedExpression::Meta(Meta {
                                     key: MetaKey::Oifname,
                                 })),
-                                right: Expression::String(iface.clone().into()),
+                                right: Expression::String(iface.into()),
                                 op: Operator::EQ,
                             }),
                             Statement::Masquerade(None),
