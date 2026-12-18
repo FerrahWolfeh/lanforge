@@ -454,8 +454,10 @@ async fn handle_ipv6cp_code(
             info!(local_ll = %v6.local_v6_ll, "BRAS acknowledged our IPv6CP Configure-Request");
         }
         0x03 if id == v6.req_id => {
+            // The address put on the link is the one agreed on (RFC 5072 §4.1).
             if let Some(alt_ll) = parse_peer_v6_ifid(data, len) {
                 v6.local_ifid.copy_from_slice(&alt_ll.octets()[8..16]);
+                v6.local_v6_ll = alt_ll;
             }
             v6.rebuild_req();
             session.send_ppp_frame(&v6.req_pkt).await?;

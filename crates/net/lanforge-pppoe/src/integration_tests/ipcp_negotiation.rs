@@ -25,6 +25,8 @@ struct Bras {
     v4_delay: Duration,
     /// Delay before answering an `IPv6CP` Configure-Request.
     v6_delay: Duration,
+    /// Configure-Nak the client's first Interface-Identifier with this one (RFC 5072 §4.1).
+    v6_nak_ifid: Option<[u8; 8]>,
 }
 
 /// The concentrator's own Configure-Request: IPCP with its address, `IPv6CP` with its IFID.
@@ -68,11 +70,18 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
                 (b.v4_delay, ack)
             }
             IPCP => (b.v4_delay, ipcp_nak(id)),
-            IPV6CP => {
-                let mut ack = f.clone();
-                ack[2] = 0x02;
-                (b.v6_delay, ack)
-            }
+            IPV6CP => match b.v6_nak_ifid {
+                Some(ifid) if f.get(8..16) != Some(&ifid[..]) => {
+                    let mut nak = vec![0x80, 0x57, 0x03, id, 0x00, 0x0e, 0x01, 0x0a];
+                    nak.extend(ifid);
+                    (b.v6_delay, nak)
+                }
+                _ => {
+                    let mut ack = f.clone();
+                    ack[2] = 0x02;
+                    (b.v6_delay, ack)
+                }
+            },
             _ => continue,
         };
         let h = h.clone();
@@ -104,6 +113,7 @@ async fn ipcp_completes_with_a_bras_slower_than_the_retransmit_interval() {
     let done = negotiate(Bras {
         v4_delay: Duration::from_secs(2),
         v6_delay: Duration::from_secs(2),
+        ..Bras::default()
     })
     .await
     .expect("a slow BNG must still complete IPCP");
@@ -119,9 +129,27 @@ async fn ipv6cp_keeps_its_grace_when_ipv4_finishes_late() {
     let done = negotiate(Bras {
         v4_delay: Duration::from_secs(5),
         v6_delay: Duration::from_millis(10_500),
+        ..Bras::default()
     })
     .await
     .expect("negotiated");
     assert_eq!(done.local_ip, Some(ASSIGNED), "IPv4 done after Nak + Ack");
     assert_eq!(done.local_v6_ll, Some(eui64_link_local()));
+}
+
+/// RFC 5072 §4.1: the concentrator Naks our Interface-Identifier with the one to use. The next
+/// request carried it, but the link-local put on the PPP link stayed the EUI-64 one, which the
+/// peer never agreed to: its unicast ND to our negotiated address went nowhere.
+#[tokio::test(start_paused = true)]
+async fn ipv6cp_link_local_follows_a_nakd_interface_identifier() {
+    let done = negotiate(Bras {
+        v6_nak_ifid: Some([0x02, 0x11, 0x22, 0xff, 0xfe, 0x33, 0x44, 0x55]),
+        ..Bras::default()
+    })
+    .await
+    .expect("negotiated");
+    assert_eq!(
+        done.local_v6_ll,
+        Some("fe80::211:22ff:fe33:4455".parse().unwrap())
+    );
 }
