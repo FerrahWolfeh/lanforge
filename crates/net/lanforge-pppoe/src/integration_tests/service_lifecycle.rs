@@ -1715,3 +1715,57 @@ async fn a_router_without_wan_carrier_waits_for_the_link_without_polling() {
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = timeout(Duration::from_secs(2), handle).await;
 }
+
+/// A configuration change while the service waits for the carrier (or the terminal) re-dials with
+/// the new settings at once. It ended the wait as a failed attempt: `Reconnecting`, a failure
+/// counted and the full backoff slept, so a password fixed while the WAN was dark dialled only
+/// after that delay once the link came back.
+#[tokio::test(start_paused = true)]
+async fn a_config_change_while_waiting_for_the_carrier_is_no_failure() {
+    let (ctx, bus) = create_test_context();
+    let mut sub = bus.subscribe_pppoe();
+    set_wan_carrier(&ctx, false, 1);
+    let cfg = PppoeConfig {
+        enabled: true,
+        wan_iface: "eth1".into(),
+        username: "old_user".into(),
+        reconnect_delay_secs: 30,
+        ..Default::default()
+    };
+    let host = UnpluggedHost::default();
+    let (seen, _cmd_tx, handle) =
+        start_on_host(&ctx, cfg.clone(), MockBrasConfig::default(), host.clone());
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        ctx.pppoe_status().map(|s| s.state),
+        Some(PppoeSessionState::WaitingForCarrier)
+    );
+
+    ctx.update_pppoe_config(PppoeConfig {
+        username: "new_user".into(),
+        ..cfg
+    });
+    sleep(Duration::from_millis(100)).await;
+    host.plugged.store(true, Ordering::Relaxed);
+    set_wan_carrier(&ctx, true, 2);
+
+    let reconnecting = timeout(Duration::from_secs(5), async {
+        loop {
+            match sub.recv().await.map(|e| e.event.clone()) {
+                Ok(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_))) => return false,
+                Ok(LanforgeEvent::Pppoe(PppoeEvent::Reconnecting { .. })) => return true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the session comes up within 5 s of the carrier");
+    assert!(
+        !reconnecting,
+        "the config change counted as a failed attempt"
+    );
+    assert_eq!(seen.lock().unwrap().chap_names, ["new_user"]);
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = timeout(Duration::from_secs(2), handle).await;
+}

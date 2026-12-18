@@ -645,7 +645,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         return Err(PppoeError::NegotiationFailed("Shutdown received".into()));
                     };
                     if !delta.new.enabled {
-                        return Err(PppoeError::NegotiationFailed("Configuration disabled".into()));
+                        return Err(PppoeError::ConfigDisabled);
                     }
                     match delta.impact {
                         ChangeImpact::None => {}
@@ -655,7 +655,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         ChangeImpact::Reconnect | ChangeImpact::Rebind => {
                             info!(wan_iface = %self.cfg.wan_iface, "Carrier wait interrupted by configuration update");
                             self.cfg = (*delta.new).clone();
-                            return Err(PppoeError::NegotiationFailed("Configuration changed".into()));
+                            return Err(PppoeError::ConfigChanged);
                         }
                     }
                 }
@@ -827,7 +827,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         return Err(PppoeError::NegotiationFailed("Shutdown received".into()));
                     };
                     if !delta.new.enabled {
-                        return Err(PppoeError::NegotiationFailed("Configuration disabled".into()));
+                        return Err(PppoeError::ConfigDisabled);
                     }
                     match delta.impact {
                         ChangeImpact::None => {}
@@ -837,7 +837,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         ChangeImpact::Reconnect | ChangeImpact::Rebind => {
                             info!(wan_iface = %self.cfg.wan_iface, "Terminal wait interrupted by configuration update");
                             self.cfg = (*delta.new).clone();
-                            return Err(PppoeError::NegotiationFailed("Configuration changed".into()));
+                            return Err(PppoeError::ConfigChanged);
                         }
                     }
                 }
@@ -1369,6 +1369,17 @@ impl<H: PppoeHost> AsyncService for PppoeService<H> {
                         },
                         None,
                     )
+                }
+                // Interrupted before dialling: no attempt was made, so nothing is paced.
+                Err(PppoeError::ConfigChanged) => {
+                    info!("PPPoE settings changed before dialling, connecting with them now");
+                    self.backoff.reset();
+                    continue 'main_loop;
+                }
+                Err(PppoeError::ConfigDisabled) => {
+                    info!("PPPoE service disabled in config, transitioning to Inactive");
+                    h.dormant(DormantReason::disabled("pppoe.enabled"));
+                    break 'main_loop;
                 }
                 Err(e) => {
                     if !ctx.is_running() {

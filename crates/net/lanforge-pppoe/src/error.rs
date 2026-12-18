@@ -62,6 +62,14 @@ pub enum PppoeError {
     #[error("PPPoE session terminated by the access concentrator (PADT)")]
     PadtReceived,
 
+    /// A configuration change interrupted a wait before dialling: re-dial with it now, no failure.
+    #[error("Configuration changed")]
+    ConfigChanged,
+
+    /// `PPPoE` was disabled while waiting to dial.
+    #[error("Configuration disabled")]
+    ConfigDisabled,
+
     #[error("No carrier on {0}")]
     CarrierDown(String),
 
