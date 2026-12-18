@@ -159,7 +159,7 @@ async fn errors_on_a_busy_socket_and_rate_limited_drops_do_not_degrade() {
         errors(&metrics, 20);
         for _ in 0..100 {
             metrics.record_rx(64);
-            metrics.record_drop();
+            metrics.record_rate_limited();
         }
         advance(WINDOW).await;
         settle().await;
