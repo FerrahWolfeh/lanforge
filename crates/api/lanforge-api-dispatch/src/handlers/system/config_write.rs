@@ -190,6 +190,14 @@ impl ClientContext {
         };
         let mut wanted = live.clone();
         change(&mut wanted);
+        // The daemon reads files as root and the TFTP server hands them to the whole LAN
+        // unauthenticated: a root aimed at /etc/lanforge or /var/lib/lanforge would serve the
+        // secrets and the user database. Only whoever edits the file (root already) moves it.
+        if wanted.options.tftp.root_dir != live.options.tftp.root_dir {
+            return Err(ChangeError::Rejected(
+                "tftp.root_dir is set in lanforge.toml only".into(),
+            ));
+        }
         let mut file = ConfigFile::default();
         file.set_dhcp_settings(&wanted);
         let (dhcp, issues) = file.dhcp_settings();

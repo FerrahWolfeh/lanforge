@@ -14,7 +14,7 @@
 	let {
 		loading = false,
 		enabled = $bindable(false),
-		rootDir = $bindable("/var/lib/lanforge/tftp"),
+		rootDir = "/var/lib/lanforge/tftp",
 		listenAddr = $bindable("0.0.0.0:69"),
 		blockSize = $bindable(512),
 		timeoutSecs = $bindable(5),
@@ -88,16 +88,17 @@
 								</Tooltip.Trigger>
 								<Tooltip.Content>
 									<p class="text-xs max-w-xs">
-										Directory where PXE files, kernels, and bootloaders reside. Path traversal outside this root is strictly forbidden by the daemon.
+										Directory where PXE files, kernels, and bootloaders reside. Path traversal outside this root is strictly forbidden by the daemon. Set it as <code>root_dir</code> under <code>[tftp]</code> in lanforge.toml: every file in it is served to the LAN without a login.
 									</p>
 								</Tooltip.Content>
 							</Tooltip.Root>
 						</Tooltip.Provider>
 					</div>
 					<Input
-						bind:value={rootDir}
+						value={rootDir}
+						readonly
 						placeholder="/var/lib/lanforge/tftp"
-						class="font-mono text-xs"
+						class="font-mono text-xs text-muted-foreground"
 					/>
 				</div>
 

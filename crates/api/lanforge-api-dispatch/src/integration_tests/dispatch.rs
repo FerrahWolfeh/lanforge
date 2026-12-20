@@ -723,6 +723,14 @@ async fn traffic_dhcp_and_ra_updates_are_written_to_the_config_file() {
     assert!(text.contains("# mine"));
     assert_eq!(client_ctx.ctx.get_dhcp_options(), options);
     assert_eq!(client_ctx.ctx.get_dhcp_v4_pools(), vec![pool]);
+    // The TFTP root moves only in the file: served unauthenticated with root's reads, one
+    // aimed at the state directory would hand the LAN the user database.
+    let mut leak = options.clone();
+    leak.tftp.root_dir = "/var/lib/lanforge".into();
+    let res = client_ctx.handle_update_dhcp_options(leak).await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    assert_eq!(client_ctx.ctx.get_dhcp_options(), options);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text, "nothing written");
 
     // RA: infinity and the R flag reach the file, the LAN interface does not.
     let (client_ctx, _dir, path) = file_client(MINE).await;
