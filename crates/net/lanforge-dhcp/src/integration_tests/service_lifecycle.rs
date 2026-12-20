@@ -296,6 +296,52 @@ async fn test_dhcpv4_synthetic_full_lifecycle() -> Result<(), Box<dyn Error>> {
     h.stop().await
 }
 
+/// A hostname creates a device only along with a lease. INFORM is answered for any chaddr
+/// (RFC 2131 §3.4) and an OFFER leases nothing, so naming unknown MACs through them let one
+/// host fill the device table (and redb) with forged named devices, kept 7 days each.
+#[tokio::test(start_paused = true)]
+async fn test_dhcpv4_name_without_lease_creates_no_device() -> Result<(), Box<dyn Error>> {
+    let cfg = create_test_v4_config();
+    let h = V4Harness::start(V4Harness::context(&cfg), cfg.clone()).await?;
+    let ctx = h.ctx.clone();
+
+    // A known device that sends an INFORM is named by it.
+    let known = MacAddr([0x02, 0, 0, 0, 0, 0x01]);
+    let ip = h.acquire(known).await?.yiaddr();
+    h.exchange(
+        Dhcpv4PacketBuilder::inform(known, ip)
+            .with_hostname("desk")
+            .build(),
+    )
+    .await?;
+    settle().await;
+    assert_eq!(
+        ctx.get_device(&known)
+            .map(|d| d.display_hostname().to_string()),
+        Some("desk".to_string())
+    );
+
+    let forged = MacAddr([0x02, 0, 0, 0, 0, 0x02]);
+    let inform = Dhcpv4PacketBuilder::inform(forged, Ipv4Addr::new(192, 168, 1, 77));
+    let ack = h.exchange(inform.with_hostname("ghost").build()).await?;
+    assert_eq!(
+        msg_type_v4(&ack),
+        Some(&DhcpOptionV4::MessageType(MessageTypeV4::Ack))
+    );
+    let offered = MacAddr([0x02, 0, 0, 0, 0, 0x03]);
+    h.exchange(
+        Dhcpv4PacketBuilder::discover(offered)
+            .with_hostname("ghost2")
+            .build(),
+    )
+    .await?;
+    settle().await;
+    assert!(ctx.get_device(&forged).is_none(), "INFORM minted a device");
+    assert!(ctx.get_device(&offered).is_none(), "OFFER minted a device");
+
+    h.stop().await
+}
+
 /// The lease the daemon records must be the lease the client was given. With a pool lease longer
 /// than the global one, the state expired the lease early and the address could be handed to
 /// another device while the first still used it.
