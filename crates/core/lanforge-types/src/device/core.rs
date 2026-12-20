@@ -766,6 +766,21 @@ impl Device {
         }
     }
 
+    /// Whether the device is known only from what the LAN showed (neighbor entries, announced
+    /// names): dynamic, no DHCP lease, no admin settings. Any host can forge such sightings by
+    /// the hundred thousand a second, so the state keeps at most [`Self::MAX_OBSERVED`].
+    #[must_use]
+    pub fn is_only_observed(&self) -> bool {
+        self.origin == Origin::Dynamic
+            && !self.has_admin_settings()
+            && !matches!(self.v4, IPv4State::Dynamic(_))
+            && !self.v6.iter().any(|s| matches!(s, IPv6State::Dynamic(_)))
+            && self.v6_prefixes.is_empty()
+    }
+
+    /// The most [`Self::is_only_observed`] devices kept; past it the one unseen longest goes.
+    pub const MAX_OBSERVED: usize = 512;
+
     pub fn record_v4_activity(&mut self, ip: Ipv4Addr) -> bool {
         let now = SystemTime::now();
         let mut changed = false;

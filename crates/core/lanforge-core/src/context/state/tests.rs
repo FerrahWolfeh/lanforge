@@ -1334,6 +1334,65 @@ fn prune_retention_windows_and_restart_clock() {
     assert!(ctx.get_device(&mac).is_none());
 }
 
+/// Neighbor entries are forgeable by the hundred thousand a second (one LAN host, random
+/// MACs): each new one made a device kept for a day or more, so the table grew without bound.
+/// Past `MAX_OBSERVED` observed-only devices, a new one replaces the one unobserved longest;
+/// a leased device is never counted nor removed.
+#[test]
+fn observed_only_devices_are_capped_and_the_oldest_goes() {
+    let ctx = setup();
+    let t0 = SystemTime::now();
+    let mac_n = |n: usize| {
+        let [.., hi, lo] = n.to_be_bytes();
+        MacAddr([0x02, 0, 0, 0, hi, lo])
+    };
+    let leased = MacAddr([0x02, 0, 0, 1, 0, 0]);
+    let expires = t0 + Duration::from_hours(1);
+    let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+        mac: leased,
+        ip: Ipv4Addr::new(192, 168, 1, 10),
+        expires,
+    });
+    let mut stored = ctx.get_device(&leased).unwrap();
+    stored.last_observed = SystemTime::UNIX_EPOCH;
+    ctx.insert_device(leased, stored);
+    for n in 0..Device::MAX_OBSERVED {
+        let mut dev = Device::new(mac_n(n));
+        dev.v4 = IPv4State::Discovery(Ipv4Addr::new(192, 168, 2, 1), t0);
+        let at = if n == 7 {
+            t0 - Duration::from_hours(1)
+        } else {
+            t0
+        };
+        ctx.insert_device(mac_n(n), seen_at(dev, at));
+    }
+    assert!(ctx.get_device(&mac_n(7)).is_some());
+
+    let forged = mac_n(Device::MAX_OBSERVED);
+    let events = ctx.apply_with_events(DeviceUpdate::ArpSeen {
+        mac: forged,
+        ip: Ipv4Addr::new(192, 168, 3, 3),
+        is_active: true,
+    });
+    let purged: Vec<MacAddr> = events
+        .iter()
+        .filter_map(|e| match e {
+            LanforgeEvent::Device(DeviceEvent::Purged { mac }) => Some(*mac),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(purged, vec![mac_n(7)], "the one unobserved longest goes");
+    assert!(ctx.get_device(&forged).is_some());
+    assert!(ctx.get_device(&mac_n(7)).is_none());
+    assert!(ctx.get_device(&leased).is_some(), "a leased device stays");
+    let observed = ctx
+        .read()
+        .devices()
+        .filter(|d| d.is_only_observed())
+        .count();
+    assert_eq!(observed, Device::MAX_OBSERVED);
+}
+
 /// "Last seen" outlives the addresses: when the neighbour entry fails the device goes
 /// offline (liveness at the epoch) but keeps the time it was last observed.
 #[test]
