@@ -154,6 +154,7 @@ pub struct InterfaceTrafficStats {
 pub struct CakeTinStats {
     pub tin_index: u8,
     pub name: String,
+    /// Bits per second.
     pub threshold_rate: u64,
     pub sent_bytes: u64,
     pub sent_packets: u64,
@@ -174,6 +175,7 @@ pub struct CakeTinStats {
 pub struct CakeQdiscStats {
     pub dev: String,
     pub kind: String,
+    /// Shaped rate, bits per second (0: unlimited).
     pub bandwidth: u64,
     pub bytes: u64,
     pub packets: u64,
@@ -183,6 +185,7 @@ pub struct CakeQdiscStats {
     pub qlen: u32,
     pub memory_used: u64,
     pub memory_limit: u64,
+    /// Bits per second.
     pub capacity_estimate: u64,
     pub tins: Vec<CakeTinStats>,
 }
