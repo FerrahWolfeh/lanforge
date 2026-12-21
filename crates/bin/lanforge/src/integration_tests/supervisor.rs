@@ -77,6 +77,8 @@ struct Counted {
     stops: Option<Arc<Mutex<Vec<ServiceId>>>>,
     /// How long `cleanup` takes.
     cleanup: Duration,
+    /// How long `serve` takes to wind down once stopped; recorded in `stops` when done.
+    wind_down: Duration,
 }
 
 impl Counted {
@@ -92,6 +94,7 @@ impl Counted {
             deaf: false,
             stops: None,
             cleanup: Duration::ZERO,
+            wind_down: Duration::ZERO,
         }
     }
 
@@ -135,8 +138,14 @@ impl AsyncService for Counted {
             return pending().await;
         }
         h.run_until_stopped(pending::<Result<(), CoreError>>())
-            .await
-            .map(|_| ())
+            .await?;
+        if !self.wind_down.is_zero() {
+            sleep(self.wind_down).await;
+            if let Some(stops) = &self.stops {
+                stops.lock().unwrap().push(self.id);
+            }
+        }
+        Ok(())
     }
 
     async fn cleanup(&mut self, _ctx: &LanforgeContext) -> Result<(), CoreError> {
@@ -528,6 +537,7 @@ async fn dormancy_propagates_transitively() {
 
 /// Shutdown stops dependents before their dependencies, each within its own shutdown timeout:
 /// an even share of the graph's (here 30 ms each) moved on while http was still cleaning up.
+/// The service winds down in `serve` first (it was dropped as soon as shutdown was signalled).
 #[tokio::test(start_paused = true)]
 async fn shutdown_runs_in_reverse_dependency_order() {
     static HTTP_DEPS: &[Edge] = &[Edge::requires(ServiceId::Db, LossPolicy::Continue)];
@@ -537,7 +547,8 @@ async fn shutdown_runs_in_reverse_dependency_order() {
     db.stops = Some(Arc::clone(&stops));
     let mut http = Counted::new(ServiceId::Http, HTTP_DEPS);
     http.stops = Some(Arc::clone(&stops));
-    http.cleanup = Duration::from_millis(40); // within its 50 ms shutdown timeout
+    http.wind_down = Duration::from_millis(10);
+    http.cleanup = Duration::from_millis(30); // both within its 50 ms shutdown timeout
     let mut registry = ServiceRegistry::new();
     db.register(&mut registry, &ctx);
     http.register(&mut registry, &ctx);
@@ -553,8 +564,13 @@ async fn shutdown_runs_in_reverse_dependency_order() {
 
     assert_eq!(
         *stops.lock().unwrap(),
-        vec![ServiceId::Http, ServiceId::Http, ServiceId::Db],
-        "http stops and finishes its clean-up before db stops"
+        vec![
+            ServiceId::Http,
+            ServiceId::Http,
+            ServiceId::Http,
+            ServiceId::Db
+        ],
+        "http winds down, stops and finishes its clean-up before db stops"
     );
 }
 

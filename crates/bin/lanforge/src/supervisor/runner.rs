@@ -219,15 +219,19 @@ where
             let mut reported: (ServiceState, Option<StateDetail>) = (ServiceState::Online, None);
             let mut stop_cause: Option<StopCause> = None;
             let mut stop_deadline: Option<Instant> = None;
+            let mut shutdown_sent = false;
             let serve_res = loop {
                 tokio::select! {
                     biased;
 
-                    // Shutdown signal
-                    _ = self.shutdown_rx.changed() => {
-                        if *self.shutdown_rx.borrow() {
+                    // Shutdown signal: the service winds down in `serve` (saving what it holds)
+                    // within its shutdown timeout, as on an admin stop; dropping `serve` at once
+                    // skipped that.
+                    res = self.shutdown_rx.changed(), if !shutdown_sent => {
+                        if res.is_err() || *self.shutdown_rx.borrow() {
+                            shutdown_sent = true;
+                            stop_deadline.get_or_insert_with(|| Instant::now() + self.spec.shutdown_timeout);
                             let _ = cmd_tx.send(ServiceCommand::Shutdown).await;
-                            break None;
                         }
                     }
 
