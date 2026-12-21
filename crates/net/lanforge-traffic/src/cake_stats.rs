@@ -63,7 +63,10 @@ pub fn cake_stats(msg: &TcMessage) -> Option<CakeQdiscStats> {
                     };
                     for nla in nested(&nla_value(blob)) {
                         match nla.kind() {
-                            TCA_CAKE_BASE_RATE64 => stats.bandwidth = uint(nla.value()),
+                            // The kernel counts rates in bytes per second; the stats carry bits per second.
+                            TCA_CAKE_BASE_RATE64 => {
+                                stats.bandwidth = uint(nla.value()).saturating_mul(8);
+                            }
                             TCA_CAKE_DIFFSERV_MODE => {
                                 diffserv = u32::try_from(uint(nla.value())).unwrap_or(diffserv);
                             }
@@ -106,7 +109,9 @@ pub fn cake_stats(msg: &TcMessage) -> Option<CakeQdiscStats> {
 fn app_stats(app: &[u8], stats: &mut CakeQdiscStats) {
     for nla in nested(app) {
         match nla.kind() {
-            TCA_CAKE_STATS_CAPACITY_ESTIMATE64 => stats.capacity_estimate = uint(nla.value()),
+            TCA_CAKE_STATS_CAPACITY_ESTIMATE64 => {
+                stats.capacity_estimate = uint(nla.value()).saturating_mul(8);
+            }
             TCA_CAKE_STATS_MEMORY_LIMIT => stats.memory_limit = uint(nla.value()),
             TCA_CAKE_STATS_MEMORY_USED => stats.memory_used = uint(nla.value()),
             TCA_CAKE_STATS_TIN_STATS => {
@@ -132,7 +137,7 @@ fn tin_stats(tin: &NlaBuffer<&[u8]>) -> CakeTinStats {
             TCA_CAKE_TIN_STATS_ACKS_DROPPED_PACKETS => stats.ack_drops = value,
             TCA_CAKE_TIN_STATS_ECN_MARKED_PACKETS => stats.ecn_mark = value,
             TCA_CAKE_TIN_STATS_BACKLOG_BYTES => stats.backlog_bytes = value,
-            TCA_CAKE_TIN_STATS_THRESHOLD_RATE64 => stats.threshold_rate = value,
+            TCA_CAKE_TIN_STATS_THRESHOLD_RATE64 => stats.threshold_rate = value.saturating_mul(8),
             TCA_CAKE_TIN_STATS_PEAK_DELAY_US => stats.peak_delay_us = small,
             TCA_CAKE_TIN_STATS_AVG_DELAY_US => stats.avg_delay_us = small,
             TCA_CAKE_TIN_STATS_BASE_DELAY_US => stats.base_delay_us = small,
@@ -220,7 +225,7 @@ mod tests {
         let expected = CakeQdiscStats {
             dev: String::new(),
             kind: "cake".to_string(),
-            bandwidth: 125,
+            bandwidth: 1000, // 1kbit: the kernel's 125 bytes/s
             bytes: 1442,
             packets: 1,
             drops: 4385,
@@ -229,12 +234,12 @@ mod tests {
             qlen: 14,
             memory_used: 34_560,
             memory_limit: 32_768,
-            capacity_estimate: 125,
+            capacity_estimate: 1000,
             tins: vec![
-                tin(0, "Bulk", 7),
-                busy(tin(1, "Best Effort", 125), 4000, 3992),
-                tin(2, "Video", 62),
-                busy(tin(3, "Voice", 31), 400, 393),
+                tin(0, "Bulk", 56),
+                busy(tin(1, "Best Effort", 1000), 4000, 3992),
+                tin(2, "Video", 496),
+                busy(tin(3, "Voice", 248), 400, 393),
             ],
         };
         assert_eq!(decode(), expected);

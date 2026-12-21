@@ -243,12 +243,24 @@ export type CacheMeta = { total: number, limit: number, offset: number, };
 /**
  * Real-time statistics of a CAKE queuing discipline.
  */
-export type CakeQdiscStats = { dev: string, kind: string, bandwidth: number, bytes: number, packets: number, drops: number, overlimits: number, backlog: number, qlen: number, memory_used: number, memory_limit: number, capacity_estimate: number, tins: Array<CakeTinStats>, };
+export type CakeQdiscStats = { dev: string, kind: string, 
+/**
+ * Shaped rate, bits per second (0: unlimited).
+ */
+bandwidth: number, bytes: number, packets: number, drops: number, overlimits: number, backlog: number, qlen: number, memory_used: number, memory_limit: number, 
+/**
+ * Bits per second.
+ */
+capacity_estimate: number, tins: Array<CakeTinStats>, };
 
 /**
  * Statistics for a single `DiffServ` priority queue / tin in CAKE.
  */
-export type CakeTinStats = { tin_index: number, name: string, threshold_rate: number, sent_bytes: number, sent_packets: number, backlog_bytes: number, peak_delay_us: number, avg_delay_us: number, base_delay_us: number, drops: number, ecn_mark: number, ack_drops: number, sparse_flows: number, bulk_flows: number, unresponsive_flows: number, };
+export type CakeTinStats = { tin_index: number, name: string, 
+/**
+ * Bits per second.
+ */
+threshold_rate: number, sent_bytes: number, sent_packets: number, backlog_bytes: number, peak_delay_us: number, avg_delay_us: number, base_delay_us: number, drops: number, ecn_mark: number, ack_drops: number, sparse_flows: number, bulk_flows: number, unresponsive_flows: number, };
 
 /**
  * Flat enum representing all sub-systems, protocols, and database backends.
