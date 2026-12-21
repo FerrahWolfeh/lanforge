@@ -698,6 +698,63 @@ async fn test_pppoe_reacts_to_padt_from_the_concentrator() {
     let _ = timeout(Duration::from_secs(2), handle).await;
 }
 
+/// RFC 1661 §4.3: a Configure-Request on an opened link renegotiates it (This-Layer-Down, then
+/// negotiation from that layer up). The request was only logged: the concentrator, back in
+/// Req-Sent, stopped forwarding until the keepalive gave up and a new session (and a new
+/// delegated prefix) was dialled. From LCP, authentication and the NCPs run again; from IPCP, the
+/// NCPs only; both on the same session, which announces its new address.
+#[tokio::test(start_paused = true)]
+async fn a_peer_renegotiating_the_link_is_answered_on_the_same_session() {
+    let (ctx, bus) = create_test_context();
+    let mut pppoe_sub = bus.subscribe_pppoe();
+    let cfg = PppoeConfig {
+        enabled: true,
+        wan_iface: "eth1".into(),
+        username: "client1".into(),
+        ..Default::default()
+    };
+    let after_lcp = Ipv4Addr::new(100, 64, 0, 20);
+    let after_ipcp = Ipv4Addr::new(100, 64, 0, 30);
+    let (seen, _cmd_tx, handle) = start_with_bras(
+        &ctx,
+        cfg,
+        MockBrasConfig {
+            renegotiations: vec![
+                (Duration::from_secs(1), true, after_lcp),
+                (Duration::from_secs(1), false, after_ipcp),
+            ],
+            ..Default::default()
+        },
+    );
+
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(Ipv4Addr::new(100, 64, 0, 2)));
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(after_lcp), "renegotiated from LCP");
+    let up = wait_for_session_up(&mut pppoe_sub).await;
+    assert_eq!(up.ipv4, Some(after_ipcp), "renegotiated from IPCP");
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            (seen.padis, seen.padts),
+            (1, 0),
+            "one session, never torn down"
+        );
+        assert_eq!(
+            seen.chap_names.len(),
+            2,
+            "LCP renegotiation authenticates again"
+        );
+    }
+    let status = ctx.pppoe_status().expect("status");
+    assert_eq!(status.state, PppoeSessionState::Connected);
+    assert_eq!(status.local_ip, Some(after_ipcp));
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = timeout(Duration::from_secs(2), handle).await;
+}
+
 /// Daemon readiness (`READY=1` to systemd) waits for every service to settle. WAN readiness is the
 /// physical path to the modem/terminal, not the ISP session: a concentrator that does not answer
 /// must not keep `PPPoE` unsettled, or `TimeoutStartSec` kills the daemon and the LAN (DHCP, DNS,
@@ -790,6 +847,15 @@ async fn test_pppoe_follows_the_isp_ipv6_resolvers_from_ra() {
     let session = wait_for_session_up(&mut pppoe_sub).await;
     let ipcp_dns = session.dns.clone();
     assert_eq!(ipcp_dns.len(), 2);
+
+    // The listener solicits an RA at once: after a takeover nothing else does, and the ISP's
+    // periodic RA can be minutes away.
+    let (rs, to) = timeout(Duration::from_secs(1), ra_handle.recv_reply())
+        .await
+        .expect("a Router Solicitation")
+        .expect("open");
+    assert_eq!((rs[0], rs[1]), (133, 0), "{rs:?}");
+    assert_eq!(*to.ip(), "ff02::2".parse::<Ipv6Addr>().unwrap());
 
     let router: SocketAddrV6 = "[fe80::1]:0".parse().unwrap();
     let isp_v6: Ipv6Addr = "2001:db8::53".parse().unwrap();
@@ -896,6 +962,16 @@ async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     assert!(quiet.is_err(), "session dropped: {quiet:?}");
     assert_eq!(seen.lock().unwrap().chap_names, ["client1"]);
 
+    // The switch is about stopping: a bounce still ends its session with a PADT, or the
+    // concentrator keeps it and the next discovery runs into it.
+    cmd_tx
+        .send(ServiceCommand::Restart)
+        .await
+        .expect("service alive");
+    session_up_within(&mut pppoe_sub, Duration::from_secs(15)).await;
+    let bounce_padts = seen.lock().unwrap().padts;
+    assert!(bounce_padts > 0, "the bounce sent no PADT");
+
     cmd_tx
         .send(ServiceCommand::Stop)
         .await
@@ -907,8 +983,8 @@ async fn test_pppoe_runtime_settings_apply_without_reconnect() {
     assert!(res.is_ok());
     assert_eq!(
         seen.lock().unwrap().padts,
-        0,
-        "PADT sent although switched off"
+        bounce_padts,
+        "PADT sent on stop although switched off"
     );
 }
 
@@ -1388,6 +1464,7 @@ fn kept_record(cfg: &PppoeConfig, session_id: u16) -> SessionRecord {
         },
         &LcpNegotiated {
             mru: 1492,
+            peer_mru: 1492,
             local_magic: 0x1111_2222,
             peer_magic: 0x8765_4321,
             auth_method: AuthMethod::ChapMd5,
@@ -1711,6 +1788,60 @@ async fn a_router_without_wan_carrier_waits_for_the_link_without_polling() {
     host.plugged.store(true, Ordering::Relaxed);
     set_wan_carrier(&ctx, true, 2);
     session_up_within(&mut sub, Duration::from_secs(5)).await;
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = timeout(Duration::from_secs(2), handle).await;
+}
+
+/// A configuration change while the service waits for the carrier (or the terminal) re-dials with
+/// the new settings at once. It ended the wait as a failed attempt: `Reconnecting`, a failure
+/// counted and the full backoff slept, so a password fixed while the WAN was dark dialled only
+/// after that delay once the link came back.
+#[tokio::test(start_paused = true)]
+async fn a_config_change_while_waiting_for_the_carrier_is_no_failure() {
+    let (ctx, bus) = create_test_context();
+    let mut sub = bus.subscribe_pppoe();
+    set_wan_carrier(&ctx, false, 1);
+    let cfg = PppoeConfig {
+        enabled: true,
+        wan_iface: "eth1".into(),
+        username: "old_user".into(),
+        reconnect_delay_secs: 30,
+        ..Default::default()
+    };
+    let host = UnpluggedHost::default();
+    let (seen, _cmd_tx, handle) =
+        start_on_host(&ctx, cfg.clone(), MockBrasConfig::default(), host.clone());
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        ctx.pppoe_status().map(|s| s.state),
+        Some(PppoeSessionState::WaitingForCarrier)
+    );
+
+    ctx.update_pppoe_config(PppoeConfig {
+        username: "new_user".into(),
+        ..cfg
+    });
+    sleep(Duration::from_millis(100)).await;
+    host.plugged.store(true, Ordering::Relaxed);
+    set_wan_carrier(&ctx, true, 2);
+
+    let reconnecting = timeout(Duration::from_secs(5), async {
+        loop {
+            match sub.recv().await.map(|e| e.event.clone()) {
+                Ok(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(_))) => return false,
+                Ok(LanforgeEvent::Pppoe(PppoeEvent::Reconnecting { .. })) => return true,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the session comes up within 5 s of the carrier");
+    assert!(
+        !reconnecting,
+        "the config change counted as a failed attempt"
+    );
+    assert_eq!(seen.lock().unwrap().chap_names, ["new_user"]);
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = timeout(Duration::from_secs(2), handle).await;

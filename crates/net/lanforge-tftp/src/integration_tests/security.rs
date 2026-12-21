@@ -1,9 +1,10 @@
 use crate::TftpService;
 use crate::config::TftpConfig;
 use lanforge_core::bus::EventBus;
-use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
+use lanforge_core::context::{ConfigPatch, LanforgeContext};
 use lanforge_core::service::{AsyncService, ServiceHandle};
+use lanforge_types::network::dhcp::TftpOptions;
 use lanforge_types::system::ServiceId;
 use std::fs;
 use std::net::SocketAddr;
@@ -44,6 +45,15 @@ async fn test_tftp_path_traversal_prevention() {
         max_retries: 2,
     };
 
+    // The live section is what the service serves.
+    ctx.apply_config(ConfigPatch::default().with_tftp(TftpOptions {
+        enabled: true,
+        listen_addr: "127.0.0.1:0".into(),
+        root_dir: cfg.root_dir.to_string_lossy().into_owned(),
+        block_size: cfg.block_size,
+        timeout: cfg.timeout,
+        max_retries: cfg.max_retries,
+    }));
     let mut service = TftpService::new(ctx.clone(), cfg);
     let probe = service.clone();
     let ctx_service = ctx.clone();

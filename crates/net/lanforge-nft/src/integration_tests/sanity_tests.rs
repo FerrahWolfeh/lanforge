@@ -152,6 +152,33 @@ fn test_sanity_no_interface_less_accept_reaches_wan() {
     );
 }
 
+/// D-26: a forwarded echo request is accepted ahead of the zone matrix only from the WAN, so an
+/// isolated zone (a guest network allowed only to the internet) cannot ping the other zones.
+/// Error messages stay open in every direction (PMTUD).
+#[test]
+fn test_forwarded_echo_request_only_from_the_wan() {
+    let mut cfg = FirewallConfig::default();
+    cfg.zones.push(zone("guest", "vlan20"));
+    let rs = rules(&build(&cfg));
+    let echo: Vec<&Rule> = in_chain(&rs, "forward")
+        .filter(|r| {
+            r.verdict() == Some("accept")
+                && (r.payload("icmp", "type", "echo-request")
+                    || r.payload("icmpv6", "type", "echo-request"))
+        })
+        .collect();
+    assert_eq!(echo.len(), 2, "v4 + v6 echo from ppp0: {echo:?}");
+    for r in &echo {
+        assert_eq!(r.iifname(), Some("ppp0"), "{:?}", r.expr);
+    }
+    assert!(
+        in_chain(&rs, "forward").any(|r| r.iifname().is_none()
+            && r.payload("icmpv6", "type", "packet-too-big")
+            && r.verdict() == Some("accept")),
+        "Packet Too Big is forwarded from anywhere"
+    );
+}
+
 /// The owner's two forwards (IPv4 DNAT to the NAS, IPv6 pinhole to it), hairpin on as the file
 /// defaults it.
 fn nas_forwards_config() -> FirewallConfig {
@@ -229,9 +256,11 @@ fn test_dnat_is_accepted_only_to_forward_targets() {
         .filter(|r| r.iif("ppp0") && r.verdict() == Some("accept"))
         .collect();
     for r in &wan {
+        let echo = r.payload("icmp", "type", "echo-request")
+            || r.payload("icmpv6", "type", "echo-request");
         assert!(
-            r.any_payload_field("daddr") && r.dport(6881),
-            "the WAN is let through only to an explicit target: {:?}",
+            echo || (r.any_payload_field("daddr") && r.dport(6881)),
+            "the WAN is let through only to an explicit target (or a ping, D-26): {:?}",
             r.expr
         );
     }
@@ -288,6 +317,34 @@ fn test_dnat_only_for_the_routers_own_addresses() {
         open.is_empty(),
         "DNAT without a local-destination match: {open:#?}"
     );
+
+    // Hairpin: `type local` also takes the router's LAN address, so a LAN connection to the
+    // router itself on that port went to the target. Only the WAN rule may skip the iif check.
+    let not_on_iif = |r: &Rule| {
+        r.matching(|l, v| {
+            l.pointer("/fib/flags")
+                .and_then(Value::as_array)
+                .is_some_and(|f| {
+                    f.len() == 2 && f.contains(&json!("daddr")) && f.contains(&json!("iif"))
+                })
+                && v == "local"
+        }) && r
+            .expr
+            .iter()
+            .any(|s| s.pointer("/match/op") == Some(&json!("!=")))
+    };
+    let (wan, lan): (Vec<&&Rule>, Vec<&&Rule>) = dnats.iter().partition(|r| r.iif("ppp0"));
+    assert!(!wan.is_empty() && !lan.is_empty(), "WAN and hairpin DNATs");
+    for r in lan {
+        assert!(
+            not_on_iif(r),
+            "hairpin DNAT takes the router's LAN address: {:?}",
+            r.expr
+        );
+    }
+    for r in wan {
+        assert!(!not_on_iif(r), "{:?}", r.expr);
+    }
 }
 
 fn default_with_internal(ifaces: &[&str]) -> FirewallConfig {
@@ -336,6 +393,16 @@ fn test_sanity_zone_interface_patterns_are_left_out_when_unsafe() {
     assert!(!broken.contains("*"), "bare `*` reached the ruleset");
     assert!(!broken.contains(""), "empty name reached the ruleset");
     assert!(broken.contains("lan0"));
+
+    // A masquerading zone goes through the same checks.
+    let mut cfg = FirewallConfig::default();
+    let mut uplink2 = zone("uplink2", "wwan0");
+    uplink2.interfaces.push("*".into());
+    uplink2.masquerade = true;
+    cfg.zones.push(uplink2);
+    let masq = names(&cfg, Some("ppp0"));
+    assert!(masq.contains("wwan0"), "{masq:?}");
+    assert!(!masq.contains("*"), "bare `*` reached the masquerade");
 
     let mut cfg = FirewallConfig::default();
     zone_mut(&mut cfg, "trusted")
@@ -518,7 +585,24 @@ fn test_sanity_port_forward_and_hairpin_follow_the_config() {
     cfg.port_forwards
         .push(forward_rule("192.168.1.100", 8080, 80, true));
 
-    let rs = rules(&build(&cfg));
+    // A long description: nft refuses a comment past 128 bytes, and with it the whole batch.
+    let long = "Plex café server ".repeat(20);
+    cfg.port_forwards[0].comment = Some(long.clone());
+    let built = build(&cfg);
+    let comments: Vec<String> = objects(&built)
+        .iter()
+        .filter_map(|o| o.pointer("/add/rule/comment")?.as_str().map(String::from))
+        .filter(|c| c.starts_with("Plex"))
+        .collect();
+    assert!(
+        !comments.is_empty(),
+        "the forward's rules carry its comment"
+    );
+    for c in &comments {
+        assert!(c.len() <= 128 && long.starts_with(c.as_str()), "{c:?}");
+    }
+
+    let rs = rules(&built);
     let ifaces: BTreeSet<String> = dnat_of(&rs).into_iter().map(|d| d.0).collect();
     for iface in ["ppp0", "eth0", "lan0", "vlan20"] {
         assert!(ifaces.contains(iface), "{iface}: {ifaces:?}");
@@ -602,6 +686,20 @@ fn test_sanity_firewall_modes_compile_what_they_promise() {
         rules(&minimal)
             .iter()
             .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade"))
+    );
+
+    // Full: `flow add` only offloads an established connection, so it must come before the
+    // established accept, which ends evaluation.
+    let full = rules(&build(&FirewallConfig {
+        flow_offload: true,
+        ..FirewallConfig::default()
+    }));
+    let forward: Vec<&Rule> = in_chain(&full, "forward").collect();
+    let flow_add = forward.iter().position(|r| r.stmt("flow").is_some());
+    let first_accept = forward.iter().position(|r| r.verdict() == Some("accept"));
+    assert!(
+        flow_add.is_some() && flow_add < first_accept,
+        "flow add at {flow_add:?}, first accept at {first_accept:?}"
     );
 
     let disabled = build(&FirewallConfig {
@@ -720,6 +818,29 @@ fn test_sanity_uplink_zone_with_another_name_faces_the_wan() {
             .any(|r| r.contains("\"ppp0\"") && r.contains("\"dnat\"") && r.contains("\"accept\"")),
         "no DNAT acceptance on the uplink"
     );
+
+    // The legacy name of the WAN zone, `wan`: only `external` was looked up for the masquerade,
+    // so LAN IPv4 had no internet in either mode.
+    for mode in [FirewallMode::Full, FirewallMode::Minimal] {
+        let mut cfg = FirewallConfig {
+            mode,
+            ..FirewallConfig::default()
+        };
+        zone_mut(&mut cfg, "external").name = "wan".into();
+        for fwd in &mut cfg.forwardings {
+            for end in [&mut fwd.from, &mut fwd.to] {
+                if end == "external" {
+                    *end = "wan".into();
+                }
+            }
+        }
+        assert!(
+            super::common::rules(&build(&cfg))
+                .iter()
+                .any(|r| r.meta("oifname", "ppp0") && r.verdict() == Some("masquerade")),
+            "{mode:?}: a `wan` zone masquerades"
+        );
+    }
 }
 
 /// The `rpfilter` chain's rules, as JSON expressions.
@@ -842,4 +963,34 @@ fn test_mss_clamp_never_raises_a_smaller_mss() {
             "{mode:?}: expected v4+v6 clamps in forward and output"
         );
     }
+}
+
+/// The forward clamp must see every SYN: the inbound SYN of a port forward or pinhole and the
+/// SYN-ACK (`ct state established`) end evaluation at their accept, so the clamp comes before
+/// any accept in `forward`.
+#[test]
+fn test_mss_clamp_precedes_every_forward_accept() {
+    let mut cfg = nas_forwards_config();
+    cfg.mode = FirewallMode::Full;
+    let rs = rules(&build(&cfg));
+    let forward: Vec<&Rule> = in_chain(&rs, "forward").collect();
+    let is_clamp = |r: &Rule| r.stmt("mangle").is_some();
+    let clamps: Vec<usize> = (0..forward.len())
+        .filter(|&i| is_clamp(forward[i]))
+        .collect();
+    assert_eq!(clamps.len(), 2, "v4 + v6 clamps in forward");
+    let first_accept = forward
+        .iter()
+        .position(|r| r.verdict() == Some("accept"))
+        .expect("forward accepts something");
+    assert!(
+        forward
+            .iter()
+            .any(|r| r.payload("tcp", "dport", 6881) && r.verdict() == Some("accept")),
+        "the forwards are accepted in forward"
+    );
+    assert!(
+        clamps.iter().all(|&i| i < first_accept),
+        "clamps at {clamps:?}, first accept at {first_accept}"
+    );
 }

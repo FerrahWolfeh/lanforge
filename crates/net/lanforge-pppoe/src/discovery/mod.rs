@@ -4,7 +4,8 @@ use crate::error::PppoeError;
 use crate::ipcp::PacketBuf;
 use frame::{
     CODE_PADI, CODE_PADO, CODE_PADR, CODE_PADS, CODE_PADT, PppoeDiscoveryFrame, TAG_AC_COOKIE,
-    TAG_AC_NAME, TAG_HOST_UNIQ, TAG_SERVICE_NAME, Tag,
+    TAG_AC_NAME, TAG_AC_SYSTEM_ERROR, TAG_GENERIC_ERROR, TAG_HOST_UNIQ, TAG_SERVICE_NAME,
+    TAG_SERVICE_NAME_ERROR, Tag,
 };
 use lanforge_transport::PppoeTransport;
 use lanforge_types::identifiers::MacAddr;
@@ -278,6 +279,18 @@ async fn exchange_padr(
                     .iter()
                     .any(|t| t.tag_type == TAG_HOST_UNIQ && t.value == host_uniq);
                 if matches_uniq {
+                    // RFC 2516 §5.4: a PADS with session ID 0 (with a Service-Name-Error,
+                    // AC-System-Error or Generic-Error tag) refuses the request. Taken as a
+                    // session it only failed 15 s later as an LCP timeout.
+                    if let Some(error) = refusal(&frame) {
+                        warn!(
+                            error,
+                            "Access concentrator refused the PPPoE session (PADS)"
+                        );
+                        return Err(PppoeError::NegotiationFailed(format!(
+                            "PADS refused: {error}"
+                        )));
+                    }
                     session_id = Some(frame.session_id);
                     debug!(session_id = frame.session_id, "Received PPPoE PADS frame");
                     break;
@@ -291,6 +304,29 @@ async fn exchange_padr(
     }
 
     session_id.ok_or(PppoeError::DiscoveryTimeout)
+}
+
+/// Why a PADS refuses the session: its error tag's text (or name), or a bare session ID 0.
+fn refusal(pads: &PppoeDiscoveryFrame<'_>) -> Option<String> {
+    let error = pads.tags.iter().find_map(|t| {
+        let name = match t.tag_type {
+            TAG_SERVICE_NAME_ERROR => "Service-Name-Error",
+            TAG_AC_SYSTEM_ERROR => "AC-System-Error",
+            TAG_GENERIC_ERROR => "Generic-Error",
+            _ => return None,
+        };
+        let text = String::from_utf8_lossy(t.value);
+        Some(if text.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}: {text}")
+        })
+    });
+    match error {
+        Some(e) => Some(e),
+        None if pads.session_id == 0 => Some("session ID 0".to_string()),
+        None => None,
+    }
 }
 
 pub async fn send_padt(
@@ -327,4 +363,58 @@ pub async fn send_padt(
         "Transmitted PPPoE PADT termination frames to BRAS"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AC: MacAddr = MacAddr([2, 0, 0, 0xac, 0, 1]);
+
+    /// RFC 2516 §5.4: a PADS with session ID 0 and an error tag refuses the session. It was taken
+    /// as session 0: LCP then waited out its 15 s and the failure read "LCP timed out".
+    #[tokio::test(start_paused = true)]
+    async fn a_refusing_pads_ends_discovery() {
+        let (h, transport) = PppoeTransport::inert();
+        let bras = tokio::spawn(async move {
+            while let Some(bytes) = h.recv_discovery().await {
+                let Some(f) = PppoeDiscoveryFrame::parse(&bytes) else {
+                    continue;
+                };
+                let uniq = f.tags.iter().find(|t| t.tag_type == TAG_HOST_UNIQ).unwrap();
+                let (code, tags) = match f.code {
+                    CODE_PADI => (CODE_PADO, smallvec![*uniq]),
+                    CODE_PADR => (
+                        CODE_PADS,
+                        smallvec![
+                            *uniq,
+                            Tag {
+                                tag_type: TAG_SERVICE_NAME_ERROR,
+                                value: b"no such service",
+                            },
+                        ],
+                    ),
+                    _ => continue,
+                };
+                let reply = PppoeDiscoveryFrame {
+                    dst_mac: f.src_mac,
+                    src_mac: AC,
+                    code,
+                    session_id: 0,
+                    tags,
+                };
+                h.inject_discovery(reply.encode().to_vec()).await;
+            }
+        });
+        let discovery = PppoeDiscovery::new(2, MacAddr([2, 0, 0, 0, 0, 9]), 3, 3, None, None);
+        let res = discovery.run_with_transport(&transport).await;
+        bras.abort();
+        let Err(PppoeError::NegotiationFailed(reason)) = res else {
+            panic!(
+                "a refusing PADS must end discovery: {:?}",
+                res.map(|r| r.session_id)
+            );
+        };
+        assert!(reason.contains("no such service"), "{reason}");
+    }
 }

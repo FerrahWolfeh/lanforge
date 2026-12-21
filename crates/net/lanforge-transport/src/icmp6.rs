@@ -82,7 +82,7 @@ impl Icmp6Transport {
     /// A passive listener for the Router Advertisements another router sends on `iface` (an
     /// ISP's on the `PPPoE` link): only type 134 passes the kernel filter; the all-nodes group the
     /// RAs go to is joined by every IPv6 interface. Receives copies only: whoever configures
-    /// the link (the kernel, networkd) still gets its own.
+    /// the link (the kernel, networkd) still gets its own. It can send a Router Solicitation.
     ///
     /// # Errors
     /// The socket could not be opened on `iface`.
@@ -93,6 +93,8 @@ impl Icmp6Transport {
     fn open_ra_listener(iface: &str) -> io::Result<Self> {
         let sock = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
         sock.bind_device(Some(iface.as_bytes()))?;
+        // Its Router Solicitation must leave with hop limit 255 (RFC 4861 §6.1.1).
+        sock.set_multicast_hops_v6(255)?;
         set_icmp6_filter_only(&sock, ICMPV6_TYPE_RA)?;
         sock.set_nonblocking(true)?;
         let async_fd = sys::register_socket(sock)?;

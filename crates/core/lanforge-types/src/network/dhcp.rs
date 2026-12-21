@@ -145,6 +145,31 @@ impl Default for Dhcpv4Pool {
     }
 }
 
+impl Dhcpv4Pool {
+    /// The directed broadcast of the subnet `ip` is in, from the pool that serves it (its
+    /// mask applied to `range_start`), or from the first pool when `ip` is unknown. `None`
+    /// when no pool with a mask covers `ip`: a pool of another subnet must not be used.
+    #[must_use]
+    pub fn directed_broadcast(pools: &[Self], ip: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+        let subnet = |pool: &Self| {
+            pool.subnet_mask.map(|mask| {
+                (
+                    u32::from(pool.range_start) & u32::from(mask),
+                    u32::from(mask),
+                )
+            })
+        };
+        let (net, mask) = match ip {
+            Some(ip) => pools
+                .iter()
+                .filter_map(subnet)
+                .find(|(net, mask)| u32::from(ip) & mask == *net)?,
+            None => subnet(pools.first()?)?,
+        };
+        Some(Ipv4Addr::from(net | !mask))
+    }
+}
+
 /// Configuration for a single `DHCPv6` address pool.
 ///
 /// In IPv6 networks, `DHCPv6` can be operated in stateful mode to allocate addresses dynamically from
@@ -307,5 +332,31 @@ mod tests {
         assert_eq!(opts.subnet_mask, None);
         assert_eq!(opts.domain_name, None);
         assert_eq!(opts.boot_file, None);
+    }
+
+    /// `WoL` took the broadcast of the first pool whatever subnet the device was in, so a
+    /// device of the second pool was woken through another subnet's broadcast.
+    #[test]
+    fn directed_broadcast_follows_the_pool_of_the_address() {
+        let pool = |start: [u8; 4], mask: [u8; 4]| Dhcpv4Pool {
+            range_start: start.into(),
+            range_end: start.into(),
+            subnet_mask: Some(mask.into()),
+            ..Default::default()
+        };
+        let pools = [
+            pool([192, 168, 3, 100], [255, 255, 252, 0]),
+            pool([10, 9, 0, 10], [255, 255, 255, 0]),
+        ];
+        let bc =
+            |ip: Option<[u8; 4]>| Dhcpv4Pool::directed_broadcast(&pools, ip.map(Ipv4Addr::from));
+        assert_eq!(bc(Some([192, 168, 1, 7])), Some([192, 168, 3, 255].into()));
+        assert_eq!(bc(Some([10, 9, 0, 77])), Some([10, 9, 0, 255].into()));
+        assert_eq!(
+            bc(None),
+            Some([192, 168, 3, 255].into()),
+            "unknown: the first pool"
+        );
+        assert_eq!(bc(Some([172, 16, 0, 1])), None, "no pool covers it");
     }
 }

@@ -553,9 +553,10 @@ impl Dhcpv4Service {
 
         // RFC 2131 §4.3.1: an OFFER only reserves the address (in the pool); the lease exists
         // once we ACK.
-        if let Some(assigned_ip) = server.last_assignment_for()
-            && msg_type == MessageType::Ack
-        {
+        let leased = server
+            .last_assignment_for()
+            .filter(|_| msg_type == MessageType::Ack);
+        if let Some(assigned_ip) = leased {
             let lease_secs = u64::from(server.lease_time_for(assigned_ip));
             let expires = SystemTime::now() + Duration::from_secs(lease_secs);
 
@@ -573,8 +574,12 @@ impl Dhcpv4Service {
             }
         }
 
+        // A name creates a device only along with a lease, which the pool bounds: an OFFER or
+        // an INFORM (answered for any chaddr, RFC 2131 §3.4) from an unknown MAC would let one
+        // host mint named devices without limit.
         if let Some(hostname) = req_hostname
             && !hostname.is_empty()
+            && (leased.is_some() || self.ctx.with_state(|s| s.devices.contains_key(&mac)))
         {
             updates.push(DeviceUpdate::DhcpHostnameHint { mac, hostname });
         }

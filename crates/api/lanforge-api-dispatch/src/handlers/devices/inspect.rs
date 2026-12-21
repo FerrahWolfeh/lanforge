@@ -2,8 +2,9 @@ use crate::ClientContext;
 use lanforge_api::api::{Response, SimpleSuccess, WhoisResponse};
 use lanforge_core::bus::{LanforgeEvent, NetworkEvent};
 use lanforge_types::device::Origin;
+use lanforge_types::network::dhcp::Dhcpv4Pool;
 use lanforge_types::{identifiers::MacAddr, update::DeviceUpdate};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 impl ClientContext {
     /// Gathers detailed information and history for a device.
@@ -92,16 +93,9 @@ impl ClientContext {
             },
         );
 
-        let directed_broadcast = self.ctx.with_config(|cfg| {
-            cfg.dhcp_v4_pools.first().and_then(|pool| {
-                pool.subnet_mask.map(|mask| {
-                    let ip_u32 = u32::from(pool.range_start);
-                    let mask_u32 = u32::from(mask);
-                    let broadcast = ip_u32 | !mask_u32;
-                    Ipv4Addr::from(broadcast)
-                })
-            })
-        });
+        let directed_broadcast = self
+            .ctx
+            .with_config(|cfg| Dhcpv4Pool::directed_broadcast(&cfg.dhcp_v4_pools, ip_hint));
 
         if let Err(e) =
             lanforge_transport::send_wol_magic_packet(mac, &iface, directed_broadcast, ip_hint)

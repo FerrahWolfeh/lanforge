@@ -662,10 +662,12 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                     // Firewall events: dynamic port open/release requests or config changes
                     event_res = net_rx.recv() => {
                         match event_res {
+                            // A missed event may have been the prefix change: compare anyway.
                             Ok(ev) if matches!(ev.event, LanforgeEvent::Network(NetworkEvent::PrefixChanged(_))) => {
                                 self.reapply_if_targets_moved(&ctx).await;
                             }
-                            Ok(_) | Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Lagged(_)) => self.reapply_if_targets_moved(&ctx).await,
+                            Ok(_) => {}
                             Err(RecvError::Closed) => break,
                         }
                     }
@@ -684,7 +686,8 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             ) => {
                                 self.reapply_if_targets_moved(&ctx).await;
                             }
-                            Ok(_) | Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Lagged(_)) => self.reapply_if_targets_moved(&ctx).await,
+                            Ok(_) => {}
                             Err(RecvError::Closed) => break,
                         }
                     }

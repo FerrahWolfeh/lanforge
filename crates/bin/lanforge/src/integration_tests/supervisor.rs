@@ -6,7 +6,7 @@
 
 use std::future::pending;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -73,8 +73,12 @@ struct Counted {
     degraded: bool,
     /// Ignore `Stop` (never calls `run_until_stopped`), so only the supervisor's timeout ends it.
     deaf: bool,
-    /// Records the id from `on_shutdown`.
+    /// Records the id from `on_shutdown`, and again once `cleanup` ends.
     stops: Option<Arc<Mutex<Vec<ServiceId>>>>,
+    /// How long `cleanup` takes.
+    cleanup: Duration,
+    /// How long `serve` takes to wind down once stopped; recorded in `stops` when done.
+    wind_down: Duration,
 }
 
 impl Counted {
@@ -89,6 +93,8 @@ impl Counted {
             degraded: false,
             deaf: false,
             stops: None,
+            cleanup: Duration::ZERO,
+            wind_down: Duration::ZERO,
         }
     }
 
@@ -132,8 +138,24 @@ impl AsyncService for Counted {
             return pending().await;
         }
         h.run_until_stopped(pending::<Result<(), CoreError>>())
-            .await
-            .map(|_| ())
+            .await?;
+        if !self.wind_down.is_zero() {
+            sleep(self.wind_down).await;
+            if let Some(stops) = &self.stops {
+                stops.lock().unwrap().push(self.id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn cleanup(&mut self, _ctx: &LanforgeContext) -> Result<(), CoreError> {
+        if !self.cleanup.is_zero() {
+            sleep(self.cleanup).await;
+            if let Some(stops) = &self.stops {
+                stops.lock().unwrap().push(self.id);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -455,22 +477,29 @@ async fn after_waits_for_settled() {
 }
 
 /// Dormancy propagates through a chain of `Requires` edges: C -> B -> A(dormant), and none of
-/// them is ever started.
+/// them is ever started. When A wakes, so does the chain: B and C waited only for changes to
+/// their own condition, so a dependency enabled later (its own config section, an admin start)
+/// left them dormant until the daemon restarted.
 #[tokio::test(start_paused = true)]
 async fn dormancy_propagates_transitively() {
-    static NEVER: Condition = Condition {
-        sections: &[],
-        eval: |_| Activation::Dormant(DormantReason::disabled("test")),
+    static A_ENABLED: AtomicBool = AtomicBool::new(false);
+    static A_CONDITION: Condition = Condition {
+        sections: &[ConfigDomain::Tftp],
+        eval: |_| {
+            if A_ENABLED.load(Ordering::SeqCst) {
+                Activation::Active
+            } else {
+                Activation::Dormant(DormantReason::disabled("test"))
+            }
+        },
     };
     static B_DEPS: &[Edge] = &[Edge::requires(ServiceId::Db, LossPolicy::Continue)];
     static C_DEPS: &[Edge] = &[Edge::requires(ServiceId::Dns, LossPolicy::Continue)];
     let ctx = init_test_ctx();
     let mut a = Counted::new(ServiceId::Db, &[]);
-    a.condition = NEVER.clone();
-    let mut b = Counted::new(ServiceId::Dns, B_DEPS);
-    b.runs = Arc::clone(&a.runs);
-    let mut c = Counted::new(ServiceId::Http, C_DEPS);
-    c.runs = Arc::clone(&a.runs);
+    a.condition = A_CONDITION.clone();
+    let b = Counted::new(ServiceId::Dns, B_DEPS);
+    let c = Counted::new(ServiceId::Http, C_DEPS);
     let mut registry = ServiceRegistry::new();
     a.register(&mut registry, &ctx);
     b.register(&mut registry, &ctx);
@@ -491,12 +520,24 @@ async fn dormancy_propagates_transitively() {
         Some(StateDetail::DependencyDormant(ServiceId::Dns)),
     )
     .await;
-    assert_eq!(a.runs(), 0);
+    assert_eq!(a.runs() + b.runs() + c.runs(), 0);
+
+    // A's own section changes: only A's condition is re-evaluated.
+    A_ENABLED.store(true, Ordering::SeqCst);
+    let _ = ctx
+        .bus()
+        .publish(LanforgeEvent::System(SystemEvent::ConfigChanged {
+            sections: ConfigDomain::Tftp.into(),
+        }));
+    wait_status(&ctx, ServiceId::Http, ServiceState::Online, None).await;
+    assert_eq!((a.runs(), b.runs(), c.runs()), (1, 1, 1));
 
     shutdown(supervisor, &ctx).await;
 }
 
-/// Shutdown stops dependents before their dependencies.
+/// Shutdown stops dependents before their dependencies, each within its own shutdown timeout:
+/// an even share of the graph's (here 30 ms each) moved on while http was still cleaning up.
+/// The service winds down in `serve` first (it was dropped as soon as shutdown was signalled).
 #[tokio::test(start_paused = true)]
 async fn shutdown_runs_in_reverse_dependency_order() {
     static HTTP_DEPS: &[Edge] = &[Edge::requires(ServiceId::Db, LossPolicy::Continue)];
@@ -506,18 +547,30 @@ async fn shutdown_runs_in_reverse_dependency_order() {
     db.stops = Some(Arc::clone(&stops));
     let mut http = Counted::new(ServiceId::Http, HTTP_DEPS);
     http.stops = Some(Arc::clone(&stops));
+    http.wind_down = Duration::from_millis(10);
+    http.cleanup = Duration::from_millis(30); // both within its 50 ms shutdown timeout
     let mut registry = ServiceRegistry::new();
     db.register(&mut registry, &ctx);
     http.register(&mut registry, &ctx);
     let supervisor = registry.start(&ctx).expect("start supervisor");
     wait_status(&ctx, ServiceId::Http, ServiceState::Online, None).await;
 
-    shutdown(supervisor, &ctx).await;
+    timeout(
+        Duration::from_secs(2),
+        supervisor.shutdown(&ctx, Duration::from_millis(60)),
+    )
+    .await
+    .expect("shutdown must complete");
 
     assert_eq!(
         *stops.lock().unwrap(),
-        vec![ServiceId::Http, ServiceId::Db],
-        "reverse-topological shutdown must stop http before db"
+        vec![
+            ServiceId::Http,
+            ServiceId::Http,
+            ServiceId::Http,
+            ServiceId::Db
+        ],
+        "http winds down, stops and finishes its clean-up before db stops"
     );
 }
 

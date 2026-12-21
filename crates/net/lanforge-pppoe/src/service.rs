@@ -6,7 +6,8 @@ use crate::error::PppoeError;
 use crate::handoff::SessionRecord;
 use crate::host::{KeptLink, KernelHost, PppoeHost, resolve_parent_iface};
 use crate::ipcp::{IpcpNegotiated, negotiate_ipcp};
-use crate::keepalive::{PadtWatch, confirm_alive, run_keepalive};
+use crate::keepalive::{Layer, PadtWatch, Renegotiation, Watched, confirm_alive, run_keepalive};
+use crate::kernel::KernelSession;
 use crate::lcp::{LcpNegotiated, negotiate_lcp};
 use crate::session::PppoeSession;
 use crate::wan_dns::follow_wan_rdnss;
@@ -40,6 +41,21 @@ struct ActiveSessionMeta {
     ac_mac: MacAddr,
     session_id: u16,
     peer_ip: Option<Ipv4Addr>,
+}
+
+/// The link an established session runs on, and the record a restart takes it over from.
+struct EstablishedLink<'a> {
+    interface: &'a str,
+    /// The kernel PPP link (`None` with test stand-ins).
+    kernel: Option<&'a KernelSession>,
+    record: SessionRecord,
+}
+
+/// Whether a teardown tells the concentrator (PADT).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Padt {
+    Send,
+    Skip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,18 +362,26 @@ impl<H: PppoeHost> PppoeService<H> {
         self.host.ra_listener(interface)
     }
 
+    /// The end of the service (stop, shutdown): the PADT follows `send_padt_on_shutdown`.
     async fn teardown_active_session(&mut self, reason: String) {
-        self.teardown_session(reason, true).await;
+        let padt = if self.config_sub.current().send_padt_on_shutdown {
+            Padt::Send
+        } else {
+            Padt::Skip
+        };
+        self.teardown_session(reason, padt).await;
     }
 
     /// Idempotent: PADT once per negotiated session, `SessionDown` once per `SessionUp`.
-    /// `notify_peer` is false when the concentrator already ended the session.
+    /// `padt` is `Skip` when the concentrator already ended the session, or on a stop with
+    /// `send_padt_on_shutdown` off. Every other end (a bounce, a stale or failed session) tells
+    /// the concentrator, or it keeps a session the next discovery runs into.
     /// Runtime settings changed during the session (PADT on stop, reconnect pacing) rule its end;
     /// the identity fields are left alone, the session's link is still the one to deconfigure.
     ///
     /// A kept session outlives a daemon restart ([`LanforgeContext::is_restarting`]): no PADT, no
     /// `SessionDown`, the next instance takes it over. Every other end lets the keeper go.
-    async fn teardown_session(&mut self, reason: String, notify_peer: bool) {
+    async fn teardown_session(&mut self, reason: String, padt: Padt) {
         let latest = self.config_sub.current();
         self.apply_hot_config(&latest);
         let had_session = mem::take(&mut self.announced);
@@ -372,8 +396,7 @@ impl<H: PppoeHost> PppoeService<H> {
             return;
         }
         if let Some(ref meta) = session_meta
-            && notify_peer
-            && self.cfg.send_padt_on_shutdown
+            && padt == Padt::Send
             && let Some(ref transport) = self.transport
         {
             info!(
@@ -465,7 +488,7 @@ impl<H: PppoeHost> PppoeService<H> {
         )?;
 
         debug!(wan_iface = %self.cfg.wan_iface, "Negotiating LCP");
-        let lcp_res = negotiate_lcp(&session, self.cfg.mru, self.cfg.auth).await?;
+        let lcp_res = negotiate_lcp(&session, self.cfg.mru, self.cfg.auth, None).await?;
         debug!(
             wan_iface = %self.cfg.wan_iface,
             mru = lcp_res.mru,
@@ -473,25 +496,10 @@ impl<H: PppoeHost> PppoeService<H> {
             "LCP negotiation succeeded"
         );
 
-        debug!(wan_iface = %self.cfg.wan_iface, auth = ?lcp_res.auth_method, "Authenticating PPPoE session");
-        let creds = PppoeCredentials {
-            username: self.cfg.username.clone(),
-            password: self.cfg.password.clone(),
-            auth: lcp_res.auth_method,
-        };
-        if let Err(e) = authenticate(&session, &creds, &lcp_res).await {
-            let _ = self
-                .ctx
-                .bus()
-                .publish(LanforgeEvent::Pppoe(PppoeEvent::AuthFailed {
-                    reason: e.to_string(),
-                }));
-            return Err(e);
-        }
-        debug!(wan_iface = %self.cfg.wan_iface, "PPPoE authentication succeeded");
+        self.authenticate_session(&session, &lcp_res).await?;
 
         debug!(wan_iface = %self.cfg.wan_iface, "Negotiating IPCP and IPv6CP");
-        let ipcp_res = negotiate_ipcp(&session, mac).await?;
+        let ipcp_res = negotiate_ipcp(&session, mac, lcp_res.local_magic, None).await?;
         debug!(
             wan_iface = %self.cfg.wan_iface,
             ipv4 = ?ipcp_res.local_ip,
@@ -504,8 +512,110 @@ impl<H: PppoeHost> PppoeService<H> {
         Ok((session, lcp_res, ipcp_res))
     }
 
+    /// Authenticates with the method LCP agreed on; a failure is published as `AuthFailed`.
+    async fn authenticate_session(
+        &self,
+        session: &PppoeSession,
+        lcp: &LcpNegotiated,
+    ) -> Result<(), PppoeError> {
+        debug!(wan_iface = %self.cfg.wan_iface, auth = ?lcp.auth_method, "Authenticating PPPoE session");
+        let creds = PppoeCredentials {
+            username: self.cfg.username.clone(),
+            password: self.cfg.password.clone(),
+            auth: lcp.auth_method,
+        };
+        if let Err(e) = authenticate(session, &creds, lcp).await {
+            let _ = self
+                .ctx
+                .bus()
+                .publish(LanforgeEvent::Pppoe(PppoeEvent::AuthFailed {
+                    reason: e.to_string(),
+                }));
+            return Err(e);
+        }
+        debug!(wan_iface = %self.cfg.wan_iface, "PPPoE authentication succeeded");
+        Ok(())
+    }
+
+    /// Renegotiates the opened link in place after the peer's Configure-Request (RFC 1661 §4.3,
+    /// Opened + RCR: This-Layer-Down, then negotiation again). From LCP, authentication and the
+    /// NCPs follow (§3.2); from an NCP, only the NCPs. The session, its PPP unit and interface
+    /// stay: tearing them down would cost a new session and a new delegated prefix.
+    async fn renegotiate(
+        &self,
+        session: &PppoeSession,
+        renegotiation: &Renegotiation,
+        lcp: &LcpNegotiated,
+        wan_mac: MacAddr,
+    ) -> Result<(LcpNegotiated, IpcpNegotiated), PppoeError> {
+        info!(layer = ?renegotiation.layer, "Peer renegotiating the link; renegotiating in place on the same session");
+        self.publish_session_state(PppoeSessionState::Authenticating, None);
+        let request = Some(renegotiation.request.as_slice());
+        let (lcp, ncp_request) = match renegotiation.layer {
+            Layer::Lcp => {
+                let lcp = negotiate_lcp(session, self.cfg.mru, self.cfg.auth, request).await?;
+                self.authenticate_session(session, &lcp).await?;
+                (lcp, None)
+            }
+            Layer::Ncp => (lcp.clone(), request),
+        };
+        let ipcp = negotiate_ipcp(session, wan_mac, lcp.local_magic, ncp_request).await?;
+        info!(
+            mru = lcp.mru,
+            ipv4 = ?ipcp.local_ip,
+            peer = ?ipcp.peer_ip,
+            ipv6_link_local = ?ipcp.local_v6_ll,
+            "PPPoE link renegotiated in place"
+        );
+        Ok((lcp, ipcp))
+    }
+
     /// Publishes the session up since `connected_at` (earlier than now for a session taken over).
     fn announce_session(
+        &mut self,
+        interface_name: &str,
+        disc_res: &DiscoveryResult,
+        lcp_res: &LcpNegotiated,
+        ipcp_res: &IpcpNegotiated,
+        connected_at: Instant,
+    ) {
+        self.publish_connected(interface_name, disc_res, lcp_res, ipcp_res, connected_at);
+
+        let session_up = PppoeSessionUp {
+            interface: interface_name.to_string(),
+            ipv4: ipcp_res.local_ip,
+            ipv4_peer: ipcp_res.peer_ip,
+            dns: ipcp_res.dns.to_vec(),
+            ipv6_link_local: ipcp_res.local_v6_ll.is_some(),
+            mru: lcp_res.mru,
+            session_id: disc_res.session_id,
+            ac_mac: Some(disc_res.ac_mac),
+            ac_name: disc_res.ac_name.clone(),
+        };
+
+        let _ = self
+            .ctx
+            .bus()
+            .publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
+                session_up,
+            ))));
+        if let Some(h) = &self.handle {
+            h.ready();
+            return;
+        }
+        self.ctx
+            .set_service_state(Self::SERVICE_ID, ServiceState::Online);
+        self.ctx.set_service_detail(Self::SERVICE_ID, None);
+        let _ = self
+            .ctx
+            .bus()
+            .publish(LanforgeEvent::System(SystemEvent::ServiceReady {
+                id: Self::SERVICE_ID,
+            }));
+    }
+
+    /// The Connected status of the session (no event: [`Self::announce_session`] announces it).
+    fn publish_connected(
         &mut self,
         interface_name: &str,
         disc_res: &DiscoveryResult,
@@ -542,38 +652,6 @@ impl<H: PppoeHost> PppoeService<H> {
         self.ctx.set_pppoe_status(Some(pppoe_status));
         self.connected_at = Some(connected_at);
         self.announced = true;
-
-        let session_up = PppoeSessionUp {
-            interface: interface_name.to_string(),
-            ipv4: ipcp_res.local_ip,
-            ipv4_peer: ipcp_res.peer_ip,
-            dns: ipcp_res.dns.to_vec(),
-            ipv6_link_local: ipcp_res.local_v6_ll.is_some(),
-            mru: lcp_res.mru,
-            session_id: disc_res.session_id,
-            ac_mac: Some(disc_res.ac_mac),
-            ac_name: disc_res.ac_name.clone(),
-        };
-
-        let _ = self
-            .ctx
-            .bus()
-            .publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
-                session_up,
-            ))));
-        if let Some(h) = &self.handle {
-            h.ready();
-            return;
-        }
-        self.ctx
-            .set_service_state(Self::SERVICE_ID, ServiceState::Online);
-        self.ctx.set_service_detail(Self::SERVICE_ID, None);
-        let _ = self
-            .ctx
-            .bus()
-            .publish(LanforgeEvent::System(SystemEvent::ServiceReady {
-                id: Self::SERVICE_ID,
-            }));
     }
 
     pub fn publish_session_state(&self, state: PppoeSessionState, last_error: Option<String>) {
@@ -645,7 +723,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         return Err(PppoeError::NegotiationFailed("Shutdown received".into()));
                     };
                     if !delta.new.enabled {
-                        return Err(PppoeError::NegotiationFailed("Configuration disabled".into()));
+                        return Err(PppoeError::ConfigDisabled);
                     }
                     match delta.impact {
                         ChangeImpact::None => {}
@@ -655,7 +733,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         ChangeImpact::Reconnect | ChangeImpact::Rebind => {
                             info!(wan_iface = %self.cfg.wan_iface, "Carrier wait interrupted by configuration update");
                             self.cfg = (*delta.new).clone();
-                            return Err(PppoeError::NegotiationFailed("Configuration changed".into()));
+                            return Err(PppoeError::ConfigChanged);
                         }
                     }
                 }
@@ -827,7 +905,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         return Err(PppoeError::NegotiationFailed("Shutdown received".into()));
                     };
                     if !delta.new.enabled {
-                        return Err(PppoeError::NegotiationFailed("Configuration disabled".into()));
+                        return Err(PppoeError::ConfigDisabled);
                     }
                     match delta.impact {
                         ChangeImpact::None => {}
@@ -837,7 +915,7 @@ impl<H: PppoeHost> PppoeService<H> {
                         ChangeImpact::Reconnect | ChangeImpact::Rebind => {
                             info!(wan_iface = %self.cfg.wan_iface, "Terminal wait interrupted by configuration update");
                             self.cfg = (*delta.new).clone();
-                            return Err(PppoeError::NegotiationFailed("Configuration changed".into()));
+                            return Err(PppoeError::ConfigChanged);
                         }
                     }
                 }
@@ -1005,12 +1083,17 @@ impl<H: PppoeHost> PppoeService<H> {
             );
             self.kept = self.host.keep_session(kernel_session.as_ref(), &record);
 
+            let link = EstablishedLink {
+                interface: &interface_name,
+                kernel: kernel_session.as_ref(),
+                record,
+            };
             let res = self
                 .run_established(
                     &session,
                     &transport,
-                    &interface_name,
-                    (&disc_res, &lcp_res, &ipcp_res),
+                    link,
+                    (&disc_res, lcp_res, ipcp_res),
                     keepalive_prober,
                     Instant::now(),
                 )
@@ -1079,7 +1162,7 @@ impl<H: PppoeHost> PppoeService<H> {
                     why = %why,
                     "Not taking over the kept PPPoE session; terminating it"
                 );
-                self.teardown_session(format!("Kept session not taken over: {why}"), true)
+                self.teardown_session(format!("Kept session not taken over: {why}"), Padt::Send)
                     .await;
                 return None;
             }
@@ -1091,67 +1174,115 @@ impl<H: PppoeHost> PppoeService<H> {
             ac_mac = %disc.ac_mac,
             "Took over the PPPoE session kept across the restart (no PADT, no discovery)"
         );
+        let interface = record.interface.clone();
+        let since = instant_of(record.connected_at_unix_ms);
+        let established = EstablishedLink {
+            interface: &interface,
+            kernel: match &link {
+                KeptLink::Kernel(k) => Some(k),
+                KeptLink::Transport | KeptLink::Lost => None,
+            },
+            record,
+        };
         let res = self
             .run_established(
                 &session,
                 &transport,
-                &record.interface,
-                (&disc, &lcp, &ipcp),
+                established,
+                (&disc, lcp, ipcp),
                 None,
-                instant_of(record.connected_at_unix_ms),
+                since,
             )
             .await;
         drop(link);
         Some(self.end_session(res, &disc).await)
     }
 
-    /// Announces the established session and watches it until it ends.
+    /// Announces the established session and watches it until it ends; a peer that
+    /// renegotiates the link is renegotiated in place ([`Self::renegotiate`]).
     async fn run_established(
         &mut self,
         session: &PppoeSession,
         transport: &PppoeTransport,
-        interface_name: &str,
-        (disc_res, lcp_res, ipcp_res): (&DiscoveryResult, &LcpNegotiated, &IpcpNegotiated),
+        mut link: EstablishedLink<'_>,
+        (disc_res, mut lcp, mut ipcp): (&DiscoveryResult, LcpNegotiated, IpcpNegotiated),
         prober: Option<(&ArpProber, Ipv4Addr, Option<Ipv4Addr>, Duration)>,
         since: Instant,
     ) -> Result<Option<SystemInterrupt>, PppoeError> {
-        self.announce_session(interface_name, disc_res, lcp_res, ipcp_res, since);
+        let interface_name = link.interface;
+        self.announce_session(interface_name, disc_res, &lcp, &ipcp, since);
 
         info!(
             interface = %interface_name,
-            ipv4 = ?ipcp_res.local_ip,
-            peer = ?ipcp_res.peer_ip,
-            dns_count = ipcp_res.dns.len(),
+            ipv4 = ?ipcp.local_ip,
+            peer = ?ipcp.peer_ip,
+            dns_count = ipcp.dns.len(),
             "PPPoE session established, entering keepalive monitoring loop"
         );
 
         // The ISP's IPv6 resolvers (RA RDNSS) are followed for as long as the session lives.
         let wan_ra = self.wan_ra_listener(interface_name);
-        let keepalive = run_keepalive(
-            session,
-            &self.ctx,
-            lcp_res.local_magic,
-            lcp_res.peer_magic,
-            &mut self.config_sub,
-            prober,
-            PadtWatch {
-                transport,
-                ac_mac: disc_res.ac_mac,
-                session_id: disc_res.session_id,
-            },
-        );
-        tokio::pin!(keepalive);
+        let ctx = self.ctx.clone();
         let rdnss = async {
             if let Some(ra) = &wan_ra {
-                follow_wan_rdnss(&self.ctx, ra).await;
+                follow_wan_rdnss(&ctx, ra).await;
             }
         };
         tokio::pin!(rdnss);
         let mut following = true;
         loop {
-            tokio::select! {
-                res = &mut keepalive => break res,
-                () = &mut rdnss, if following => following = false,
+            let watched = {
+                let keepalive = run_keepalive(
+                    session,
+                    &self.ctx,
+                    lcp.local_magic,
+                    lcp.peer_magic,
+                    &mut self.config_sub,
+                    prober,
+                    PadtWatch {
+                        transport,
+                        ac_mac: disc_res.ac_mac,
+                        session_id: disc_res.session_id,
+                    },
+                );
+                tokio::pin!(keepalive);
+                loop {
+                    tokio::select! {
+                        res = &mut keepalive => break res,
+                        () = &mut rdnss, if following => following = false,
+                    }
+                }
+            }?;
+            let renegotiation = match watched {
+                Watched::Interrupted(why) => return Ok(Some(why)),
+                Watched::Renegotiate(renegotiation) => renegotiation,
+            };
+
+            let wan_mac = MacAddr(link.record.wan_mac);
+            let (new_lcp, new_ipcp) = self
+                .renegotiate(session, &renegotiation, &lcp, wan_mac)
+                .await?;
+            self.host
+                .reconfigure(
+                    interface_name,
+                    link.kernel,
+                    (&lcp, &ipcp),
+                    (&new_lcp, &new_ipcp),
+                )
+                .await?;
+            // A restart takes over the link as it is now.
+            link.record.renegotiated(&new_lcp, &new_ipcp);
+            if self.kept {
+                self.kept = self.host.keep_session(link.kernel, &link.record);
+            }
+            let changed =
+                new_ipcp != ipcp || new_lcp.mru != lcp.mru || new_lcp.link_mtu() != lcp.link_mtu();
+            (lcp, ipcp) = (new_lcp, new_ipcp);
+            if changed {
+                // Consumers of the session (firewall, DNS, WAN) follow the new addresses.
+                self.announce_session(interface_name, disc_res, &lcp, &ipcp, since);
+            } else {
+                self.publish_connected(interface_name, disc_res, &lcp, &ipcp, since);
             }
         }
     }
@@ -1182,7 +1313,8 @@ impl<H: PppoeHost> PppoeService<H> {
 
         self.last_uptime = self.connected_at.map(|t| t.elapsed());
         let peer_ended = matches!(flow_res, Err(PppoeError::PadtReceived));
-        self.teardown_session(reason, !peer_ended).await;
+        let padt = if peer_ended { Padt::Skip } else { Padt::Send };
+        self.teardown_session(reason, padt).await;
         // The next session runs on everything seen so far, identity fields included.
         self.cfg = (*self.config_sub.current()).clone();
 
@@ -1315,7 +1447,7 @@ impl<H: PppoeHost> AsyncService for PppoeService<H> {
                 Err(ServiceCommand::Restart) => {
                     // Bounced in place (PADT + new discovery); the task keeps running.
                     info!("PPPoE service received restart command, restarting session");
-                    self.teardown_active_session("Service restarted".into())
+                    self.teardown_session("Service restarted".into(), Padt::Send)
                         .await;
                     self.backoff.reset();
                     continue 'main_loop;
@@ -1369,6 +1501,17 @@ impl<H: PppoeHost> AsyncService for PppoeService<H> {
                         },
                         None,
                     )
+                }
+                // Interrupted before dialling: no attempt was made, so nothing is paced.
+                Err(PppoeError::ConfigChanged) => {
+                    info!("PPPoE settings changed before dialling, connecting with them now");
+                    self.backoff.reset();
+                    continue 'main_loop;
+                }
+                Err(PppoeError::ConfigDisabled) => {
+                    info!("PPPoE service disabled in config, transitioning to Inactive");
+                    h.dormant(DormantReason::disabled("pppoe.enabled"));
+                    break 'main_loop;
                 }
                 Err(e) => {
                     if !ctx.is_running() {

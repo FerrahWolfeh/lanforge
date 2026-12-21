@@ -244,6 +244,7 @@ mod tests {
             },
             &LcpNegotiated {
                 mru: 1492,
+                peer_mru: 1492,
                 local_magic: 1,
                 peer_magic: 2,
                 auth_method: AuthMethod::ChapMd5,

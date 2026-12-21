@@ -204,6 +204,15 @@ impl Dhcpv4PacketBuilder {
     }
 
     #[must_use]
+    pub fn inform(mac: MacAddr, client_ip: Ipv4Addr) -> Self {
+        Self {
+            msg_type: MessageTypeV4::Inform,
+            ciaddr: client_ip,
+            ..Self::discover(mac)
+        }
+    }
+
+    #[must_use]
     pub fn release(mac: MacAddr, client_ip: Ipv4Addr, server_id: Ipv4Addr) -> Self {
         Self {
             msg_type: MessageTypeV4::Release,

@@ -5,4 +5,5 @@
 mod mock_bras;
 
 mod auth_handshake;
+mod ipcp_negotiation;
 mod service_lifecycle;

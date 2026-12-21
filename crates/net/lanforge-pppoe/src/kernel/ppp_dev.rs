@@ -88,6 +88,14 @@ pub fn handoff_to_kernel(session_fd: OwnedFd, mru: u16) -> Result<KernelSession,
     })
 }
 
+/// Sets the MRU of the PPP unit behind `ppp_unit_fd` (`PPPIOCSMRU`).
+pub fn set_mru(ppp_unit_fd: &OwnedFd, mru: u16) -> Result<(), PppoeError> {
+    let mru_val = libc::c_int::from(mru);
+    // SAFETY: PPPIOCSMRU reads one `c_int` (`mru_val`) on an open /dev/ppp unit fd.
+    unsafe { pppiocsmru(ppp_unit_fd.as_raw_fd(), &raw const mru_val) }?;
+    Ok(())
+}
+
 /// The PPP unit number behind an open `/dev/ppp` unit descriptor (`PPPIOCGUNIT`).
 pub fn unit_of(ppp_unit_fd: &OwnedFd) -> Result<i32, PppoeError> {
     let mut unit_id: libc::c_int = -1;

@@ -1,5 +1,6 @@
 use super::{ifreq_named, sockaddr_v4};
 use crate::error::PppoeError;
+use futures::TryStreamExt;
 use lanforge_transport::sys;
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, socket};
 use rtnetlink::RouteMessageBuilder;
@@ -99,6 +100,21 @@ pub async fn assign_ipv4_address(
         && !e.to_string().contains("File exists")
     {
         warn!(error = %e, "Failed to assign IPv4 address via rtnetlink");
+    }
+}
+
+/// Removes `addr` from interface `ifindex` (matched as the local or the peer address).
+pub async fn delete_address(handle: &rtnetlink::Handle, ifindex: u32, addr: IpAddr) {
+    let mut found = handle
+        .address()
+        .get()
+        .set_link_index_filter(ifindex)
+        .set_address_filter(addr)
+        .execute();
+    while let Ok(Some(msg)) = found.try_next().await {
+        if let Err(e) = handle.address().del(msg).execute().await {
+            warn!(error = %e, %addr, "Failed to remove a replaced address");
+        }
     }
 }
 

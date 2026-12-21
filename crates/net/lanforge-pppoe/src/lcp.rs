@@ -26,6 +26,9 @@ pub const LCP_OPT_MRU: u8 = 1;
 pub const LCP_OPT_AUTH: u8 = 3;
 pub const LCP_OPT_MAGIC: u8 = 5;
 
+/// RFC 1661 §6.1: the MRU of a peer that sends no MRU option.
+const DEFAULT_MRU: u16 = 1500;
+
 /// RFC 1661 §4.6 Restart timer default.
 const RESTART_TIMER: Duration = Duration::from_secs(3);
 /// Five restart periods. A concentrator that has not completed LCP by then is usually still
@@ -116,9 +119,12 @@ impl<'a> LcpPacket<'a> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LcpNegotiated {
+    /// What this end receives (`PPPIOCSMRU`).
     pub mru: u16,
+    /// What the peer receives: its acknowledged MRU option, 1500 without one (RFC 1661 §6.1).
+    pub peer_mru: u16,
     pub local_magic: u32,
     pub peer_magic: u32,
     pub auth_method: AuthMethod,
@@ -128,29 +134,61 @@ pub struct LcpNegotiated {
     pub early_frames: Vec<Vec<u8>>,
 }
 
+/// Negotiates LCP. `peer_request` is a Configure-Request the peer already sent: an opened link
+/// it renegotiates (RFC 1661 §4.3, Opened + RCR: This-Layer-Down, then scr and the answer).
+impl LcpNegotiated {
+    /// The PPP interface's MTU: what this end sends may not exceed the peer's MRU, nor the MRU
+    /// this end asked for (pppd's `min(peer MRU, mtu)`).
+    #[must_use]
+    pub fn link_mtu(&self) -> u16 {
+        self.mru.min(self.peer_mru)
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn negotiate_lcp(
     session: &PppoeSession,
     desired_mru: u16,
     desired_auth: AuthMethod,
+    peer_request: Option<&[u8]>,
 ) -> Result<LcpNegotiated, PppoeError> {
-    let local_magic: u32 = random();
+    let mut local_magic: u32 = random();
     let mut req_id = 1u8;
+    // Options the peer Configure-Rejected are left out of every later request (RFC 1661 §5.4).
+    let mut send_mru = true;
+    let mut send_magic = true;
 
     let mut my_ack_received = false;
     let mut peer_ack_sent = false;
 
     let mut peer_magic = 0u32;
+    let mut peer_mru = DEFAULT_MRU;
     let mut negotiated_mru = desired_mru;
     let mut negotiated_auth = AuthMethod::None;
     let mut early_frames = Vec::new();
 
     let mut mru_bytes = desired_mru.to_be_bytes();
     let magic_bytes = local_magic.to_be_bytes();
+    let conf_req = |id, mru: &[u8; 2], send_mru: bool, send_magic: bool| {
+        build_conf_req(
+            id,
+            send_mru.then_some(mru),
+            send_magic.then_some(&magic_bytes),
+        )
+        .encode()
+    };
 
     session
-        .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
         .await?;
+    if let Some(packet) = peer_request
+        .and_then(LcpPacket::parse)
+        .filter(|p| p.code == LCP_CONF_REQ)
+        && let Some(acked) = handle_conf_req(packet, session, desired_auth).await?
+    {
+        (peer_magic, negotiated_auth, peer_mru) = acked;
+        peer_ack_sent = true;
+    }
 
     let deadline = Instant::now() + LCP_DEADLINE;
     let mut retransmit_at = Instant::now() + RESTART_TIMER;
@@ -165,6 +203,7 @@ pub async fn negotiate_lcp(
             );
             return Ok(LcpNegotiated {
                 mru: negotiated_mru,
+                peer_mru,
                 local_magic,
                 peer_magic,
                 auth_method: negotiated_auth,
@@ -179,7 +218,7 @@ pub async fn negotiate_lcp(
             // missing: re-sending ours would make an Opened peer renegotiate.
             if !my_ack_received {
                 session
-                    .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+                    .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
                     .await?;
             }
             retransmit_at = Instant::now() + RESTART_TIMER;
@@ -204,10 +243,25 @@ pub async fn negotiate_lcp(
             LCP_CONF_REJ => {
                 if packet.id == req_id {
                     for opt in packet.options {
-                        if opt.opt_type == LCP_OPT_AUTH {
-                            negotiated_auth = AuthMethod::None;
+                        match opt.opt_type {
+                            LCP_OPT_AUTH => negotiated_auth = AuthMethod::None,
+                            LCP_OPT_MRU => {
+                                send_mru = false;
+                                negotiated_mru = desired_mru;
+                            }
+                            // Without a negotiated magic, ours is zero (RFC 1661 §6.4).
+                            LCP_OPT_MAGIC => {
+                                send_magic = false;
+                                local_magic = 0;
+                            }
+                            _ => {}
                         }
                     }
+                    req_id = req_id.wrapping_add(1);
+                    session
+                        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
+                        .await?;
+                    retransmit_at = Instant::now() + RESTART_TIMER;
                 }
             }
             LCP_CONF_NAK => {
@@ -216,24 +270,21 @@ pub async fn negotiate_lcp(
                     mru_bytes = negotiated_mru.to_be_bytes();
                     req_id = req_id.wrapping_add(1);
                     session
-                        .send_ppp_frame(&build_conf_req(req_id, &mru_bytes, &magic_bytes).encode())
+                        .send_ppp_frame(&conf_req(req_id, &mru_bytes, send_mru, send_magic))
                         .await?;
                     retransmit_at = Instant::now() + RESTART_TIMER;
                 }
             }
-            LCP_CONF_REQ => {
-                if handle_conf_req(
-                    packet,
-                    session,
-                    desired_auth,
-                    &mut peer_magic,
-                    &mut negotiated_auth,
-                )
-                .await?
-                {
+            // Only the last request counts: one Nak'd or rejected after an earlier Ack takes
+            // the peer back to Req-Sent (RFC 1661 §4.1, Ack-Sent + RCR-), and what that Ack
+            // agreed to no longer holds.
+            LCP_CONF_REQ => match handle_conf_req(packet, session, desired_auth).await? {
+                Some(acked) => {
+                    (peer_magic, negotiated_auth, peer_mru) = acked;
                     peer_ack_sent = true;
                 }
-            }
+                None => peer_ack_sent = false,
+            },
             LCP_TERM_REQ => {
                 let ack = LcpPacket {
                     code: LCP_TERM_ACK,
@@ -259,20 +310,29 @@ fn is_auth_frame(bytes: &[u8]) -> bool {
     data.len() >= 2 && matches!(u16::from_be_bytes([data[0], data[1]]), PPP_CHAP | PPP_PAP)
 }
 
-fn build_conf_req<'a>(id: u8, mru_bytes: &'a [u8; 2], magic_bytes: &'a [u8; 4]) -> LcpPacket<'a> {
+/// Our Configure-Request; an option the peer rejected is left out (`None`).
+fn build_conf_req<'a>(
+    id: u8,
+    mru_bytes: Option<&'a [u8; 2]>,
+    magic_bytes: Option<&'a [u8; 4]>,
+) -> LcpPacket<'a> {
+    let mut options = SmallVec::new();
+    if let Some(data) = mru_bytes {
+        options.push(LcpOption {
+            opt_type: LCP_OPT_MRU,
+            data,
+        });
+    }
+    if let Some(data) = magic_bytes {
+        options.push(LcpOption {
+            opt_type: LCP_OPT_MAGIC,
+            data,
+        });
+    }
     LcpPacket {
         code: LCP_CONF_REQ,
         id,
-        options: smallvec![
-            LcpOption {
-                opt_type: LCP_OPT_MRU,
-                data: mru_bytes,
-            },
-            LcpOption {
-                opt_type: LCP_OPT_MAGIC,
-                data: magic_bytes,
-            },
-        ],
+        options,
     }
 }
 
@@ -284,13 +344,15 @@ fn handle_conf_nak(packet: &LcpPacket<'_>, negotiated_mru: &mut u16) {
     }
 }
 
+/// Answers the peer's Configure-Request; `Some((magic, auth, mru))` when it was acknowledged.
 async fn handle_conf_req(
     packet: LcpPacket<'_>,
     session: &PppoeSession,
     desired_auth: AuthMethod,
-    peer_magic: &mut u32,
-    negotiated_auth: &mut AuthMethod,
-) -> Result<bool, PppoeError> {
+) -> Result<Option<(u32, AuthMethod, u16)>, PppoeError> {
+    let mut peer_magic = 0;
+    let mut peer_mru = DEFAULT_MRU;
+    let mut negotiated_auth = AuthMethod::None;
     let mut nak_options: SmallVec<[LcpOption<'_>; 8]> = SmallVec::new();
     let mut rej_options: SmallVec<[LcpOption<'_>; 8]> = SmallVec::new();
     let mut ack_options: SmallVec<[LcpOption<'_>; 8]> = SmallVec::new();
@@ -299,7 +361,7 @@ async fn handle_conf_req(
         match opt.opt_type {
             LCP_OPT_MAGIC => {
                 if opt.data.len() == 4 {
-                    *peer_magic =
+                    peer_magic =
                         u32::from_be_bytes([opt.data[0], opt.data[1], opt.data[2], opt.data[3]]);
                     ack_options.push(*opt);
                 } else {
@@ -308,6 +370,7 @@ async fn handle_conf_req(
             }
             LCP_OPT_MRU => {
                 if opt.data.len() == 2 {
+                    peer_mru = u16::from_be_bytes([opt.data[0], opt.data[1]]);
                     ack_options.push(*opt);
                 } else {
                     rej_options.push(*opt);
@@ -316,14 +379,14 @@ async fn handle_conf_req(
             LCP_OPT_AUTH if opt.data.len() >= 2 => {
                 let proto = u16::from_be_bytes([opt.data[0], opt.data[1]]);
                 if proto == PPP_PAP && desired_auth == AuthMethod::Pap {
-                    *negotiated_auth = AuthMethod::Pap;
+                    negotiated_auth = AuthMethod::Pap;
                     ack_options.push(*opt);
                 } else if proto == PPP_CHAP
                     && opt.data.len() >= 3
                     && opt.data[2] == CHAP_ALG_MD5
                     && desired_auth == AuthMethod::ChapMd5
                 {
-                    *negotiated_auth = AuthMethod::ChapMd5;
+                    negotiated_auth = AuthMethod::ChapMd5;
                     ack_options.push(*opt);
                 } else if desired_auth == AuthMethod::ChapMd5 {
                     let chap_nak_data: &'static [u8] = &[0xc2, 0x23, 0x05];
@@ -354,7 +417,7 @@ async fn handle_conf_req(
             options: rej_options,
         };
         session.send_ppp_frame(&resp.encode()).await?;
-        Ok(false)
+        Ok(None)
     } else if !nak_options.is_empty() {
         let resp = LcpPacket {
             code: LCP_CONF_NAK,
@@ -362,7 +425,7 @@ async fn handle_conf_req(
             options: nak_options,
         };
         session.send_ppp_frame(&resp.encode()).await?;
-        Ok(false)
+        Ok(None)
     } else {
         let resp = LcpPacket {
             code: LCP_CONF_ACK,
@@ -370,7 +433,7 @@ async fn handle_conf_req(
             options: ack_options,
         };
         session.send_ppp_frame(&resp.encode()).await?;
-        Ok(true)
+        Ok(Some((peer_magic, negotiated_auth, peer_mru)))
     }
 }
 
@@ -382,7 +445,7 @@ mod tests {
     fn test_lcp_packet_encode_parse() {
         let mru = 1492u16.to_be_bytes();
         let magic = 0x1234_5678u32.to_be_bytes();
-        let pkt = build_conf_req(1, &mru, &magic);
+        let pkt = build_conf_req(1, Some(&mru), Some(&magic));
         let encoded = pkt.encode();
 
         let parsed = LcpPacket::parse(&encoded).expect("parse encoded LCP packet");

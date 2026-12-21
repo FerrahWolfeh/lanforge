@@ -6,6 +6,7 @@ use lanforge_transport::PppoeInertHandle;
 use lanforge_types::identifiers::MacAddr;
 use smallvec::{SmallVec, smallvec};
 use std::future;
+use std::mem;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,10 @@ pub struct MockBrasConfig {
     /// last PADT for `.0`, a PADR gets session ID `.0` back, LCP opens and no Challenge follows.
     /// The clock starts at spawn (the previous instance's PADT on shutdown).
     pub half_open: Option<(u16, Duration)>,
+    /// Renegotiations of the opened link, one after the other: each this long after the
+    /// session (or the previous renegotiation) is up, from LCP (`true`) or IPCP, handing out
+    /// the address given.
+    pub renegotiations: Vec<(Duration, bool, Ipv4Addr)>,
     /// What the concentrator saw: CHAP names and PADTs from the client.
     pub seen: Arc<Mutex<Seen>>,
 }
@@ -72,6 +77,7 @@ impl Default for MockBrasConfig {
             padt_after: None,
             pado_delay: None,
             half_open: None,
+            renegotiations: Vec::new(),
             seen: Arc::default(),
         }
     }
@@ -84,6 +90,14 @@ pub fn spawn_mock_bras(handle: PppoeInertHandle, cfg: MockBrasConfig) -> JoinHan
         let mut client_mac = MacAddr([0; 6]);
         let mut held_until = cfg.half_open.map(|(_, hold)| Instant::now() + hold);
         let mut serving_half_open = false;
+        let mut assigned_ip = cfg.local_ip;
+        let mut renegotiations = cfg.renegotiations.iter().copied();
+        let mut next_renegotiation: Option<(Duration, bool, Ipv4Addr)> = None;
+        let mut renegotiate_at: Option<Instant> = None;
+        // A renegotiation opens with the concentrator's own request: the client's next
+        // Configure-Request of that protocol is only acked (LCP, IPCP).
+        let mut own_request_sent = false;
+        let mut own_ipcp_request_sent = false;
         // Discovery phase
         loop {
             tokio::select! {
@@ -111,6 +125,33 @@ pub fn spawn_mock_bras(handle: PppoeInertHandle, cfg: MockBrasConfig) -> JoinHan
                         tags: smallvec![],
                     };
                     handle.inject_discovery(padt.encode().to_vec()).await;
+                }
+                () = async {
+                    match renegotiate_at {
+                        Some(at) => sleep_until(at).await,
+                        None => future::pending().await,
+                    }
+                } => {
+                    renegotiate_at = None;
+                    if let Some((_, lcp, ip)) = next_renegotiation.take() {
+                        assigned_ip = ip;
+                        if lcp {
+                            own_request_sent = true;
+                            handle.inject_session(vec![
+                                0xc0, 0x21, 0x01, 0x20, 0x00, 0x13,
+                                0x01, 0x04, 0x05, 0xd4, // MRU: 1492
+                                0x03, 0x05, 0xc2, 0x23, 0x05, // Auth: CHAP MD5
+                                0x05, 0x06, 0x87, 0x65, 0x43, 0x21, // Magic
+                            ]).await;
+                        } else {
+                            own_ipcp_request_sent = true;
+                            let peer = cfg.peer_ip.octets();
+                            handle.inject_session(vec![
+                                0x80, 0x21, 0x01, 0x21, 0x00, 0x0a,
+                                0x03, 0x06, peer[0], peer[1], peer[2], peer[3],
+                            ]).await;
+                        }
+                    }
                 }
                 disc_opt = handle.recv_discovery() => {
                     let Some(bytes) = disc_opt else { break; };
@@ -201,6 +242,9 @@ pub fn spawn_mock_bras(handle: PppoeInertHandle, cfg: MockBrasConfig) -> JoinHan
                                     let mut ack = bytes.clone();
                                     ack[2] = 2; // Conf-Ack
                                     handle.inject_session(ack).await;
+                                    if mem::take(&mut own_request_sent) {
+                                        continue;
+                                    }
 
                                     // Send BRAS Conf-Req proposing CHAP-MD5
                                     let bras_req = vec![
@@ -326,11 +370,11 @@ pub fn spawn_mock_bras(handle: PppoeInertHandle, cfg: MockBrasConfig) -> JoinHan
                             }
                         }
                         0x8021 if code == 1 => { // IPCP Conf-Req
-                            // Check if client requested 0.0.0.0
+                            // Nak any address but the one assigned (0.0.0.0 asks for it)
                                 let ip_opt = bytes.windows(6).find(|w| w[0] == 0x03 && w[1] == 0x06);
-                                if let Some(opt) = ip_opt && opt[2..6] == [0, 0, 0, 0] {
+                                if let Some(opt) = ip_opt && opt[2..6] != assigned_ip.octets() {
                                     // Nak with assigned IP and DNS
-                                    let ip_octets = cfg.local_ip.octets();
+                                    let ip_octets = assigned_ip.octets();
                                     let dns1_octets = cfg.dns.first().copied().unwrap_or(Ipv4Addr::new(1, 1, 1, 1)).octets();
                                     let dns2_octets = cfg.dns.get(1).copied().unwrap_or(Ipv4Addr::new(1, 0, 0, 1)).octets();
                                     let nak = vec![
@@ -350,6 +394,11 @@ pub fn spawn_mock_bras(handle: PppoeInertHandle, cfg: MockBrasConfig) -> JoinHan
                                     handle.inject_session(ack).await;
                                     terminate_at = cfg.terminate_after.map(|d| Instant::now() + d);
                                     padt_at = cfg.padt_after.map(|d| Instant::now() + d);
+                                    next_renegotiation = renegotiations.next();
+                                    renegotiate_at = next_renegotiation.map(|(after, ..)| Instant::now() + after);
+                                    if mem::take(&mut own_ipcp_request_sent) {
+                                        continue;
+                                    }
 
                                     // Send BRAS IPCP Conf-Req with peer IP
                                     let peer_octets = cfg.peer_ip.octets();

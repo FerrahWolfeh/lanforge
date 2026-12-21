@@ -154,16 +154,24 @@ async fn test_traffic_service_inert_full_lifecycle() {
         },
     ))));
 
-    // Wait for SqmApplied event rebound on ppp0
-    let sqm_applied_evt = timeout(Duration::from_millis(500), traffic_sub.recv())
-        .await
-        .expect("Timeout waiting for SqmApplied on ppp0")
-        .expect("Recv error");
-
-    assert!(matches!(
-        sqm_applied_evt.event,
-        LanforgeEvent::Traffic(ref e) if matches!(**e, TrafficEvent::SqmApplied { ref interface, .. } if interface == "ppp0")
-    ));
+    // SQM moves to ppp0: the queues it left on lan0 go first (they stayed behind: the old
+    // interface was overwritten before the clean-up looked at it).
+    let mut cleared = Vec::new();
+    let applied_on = loop {
+        let evt = timeout(Duration::from_millis(500), traffic_sub.recv())
+            .await
+            .expect("Timeout waiting for SqmApplied on ppp0")
+            .expect("Recv error");
+        if let LanforgeEvent::Traffic(ref e) = evt.event {
+            match &**e {
+                TrafficEvent::SqmCleared { interface } => cleared.push(interface.clone()),
+                TrafficEvent::SqmApplied { interface, .. } => break interface.clone(),
+                _ => {}
+            }
+        }
+    };
+    assert_eq!(applied_on, "ppp0");
+    assert_eq!(cleared, ["lan0"], "the old interface's queues are removed");
 
     let status_after_pppoe = ctx.traffic_status().unwrap();
     assert!(status_after_pppoe.sqm_active);
@@ -481,6 +489,88 @@ async fn test_traffic_applies_sqm_to_a_wan_already_up_at_start() {
     let status = ctx.traffic_status().expect("status published");
     assert!(status.sqm_active);
     assert_eq!(status.wan_interface.as_deref(), Some("ppp0"));
+
+    let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
+    let _ = serve_handle.await;
+    service.cleanup(&ctx).await.expect("Cleanup must succeed");
+}
+
+/// `sqm.interface` names the shaped link: the WAN and PPPoE events used to move SQM to the
+/// session's link anyway (and clear it there on the next drop).
+#[tokio::test]
+async fn test_traffic_keeps_sqm_on_the_configured_interface() {
+    let (ctx, bus) = create_test_context();
+    let mut traffic_sub = bus.subscribe_traffic();
+    let cfg = TrafficConfig {
+        tuning: NicTuningConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        sqm: SqmConfig {
+            enabled: true,
+            interface: "wan0".into(),
+            download_mbps: 300,
+            upload_mbps: 150,
+            ingress_device: "auto".into(),
+            ..Default::default()
+        },
+    };
+    ctx.update_traffic_config(cfg.clone());
+    let mut service = TrafficService::inert(cfg);
+    let mut service_clone = service.clone();
+    let ctx_clone = ctx.clone();
+    let h = ServiceHandle::new(ServiceId::Traffic, ctx_clone.clone());
+    let serve_handle = tokio::spawn(async move { service_clone.serve(&ctx_clone, &h).await });
+    wait_for_sqm_applied(&mut traffic_sub).await;
+    assert_eq!(
+        ctx.traffic_status().unwrap().wan_interface.as_deref(),
+        Some("wan0")
+    );
+
+    ctx.set_wan_snapshot(WanSnapshot {
+        state: WanState::Up,
+        ifname: Some("ppp0".into()),
+        generation: 2,
+        ..Default::default()
+    });
+    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionUp(Box::new(
+        PppoeSessionUp {
+            interface: "ppp0".into(),
+            ac_mac: None,
+            ac_name: None,
+            session_id: 1,
+            mru: 1492,
+            ipv4: None,
+            ipv4_peer: None,
+            dns: vec![],
+            ipv6_link_local: false,
+        },
+    ))));
+    let _ = bus.publish(LanforgeEvent::Pppoe(PppoeEvent::SessionDown {
+        reason: "test".into(),
+    }));
+    sleep(Duration::from_millis(100)).await;
+    while let Ok(evt) = traffic_sub.try_recv() {
+        if let LanforgeEvent::Traffic(ref e) = evt.event {
+            match &**e {
+                TrafficEvent::SqmApplied { interface, .. }
+                | TrafficEvent::SqmCleared { interface } => {
+                    assert_eq!(
+                        interface, "wan0",
+                        "SQM moved off the configured link: {e:?}"
+                    );
+                    assert!(
+                        matches!(**e, TrafficEvent::SqmApplied { .. }),
+                        "the configured link was cleared: {e:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let status = ctx.traffic_status().unwrap();
+    assert!(status.sqm_active);
+    assert_eq!(status.wan_interface.as_deref(), Some("wan0"));
 
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = serve_handle.await;

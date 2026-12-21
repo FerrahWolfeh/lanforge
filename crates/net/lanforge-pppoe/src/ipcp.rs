@@ -94,7 +94,7 @@ pub fn mac_to_eui64_link_local(mac: MacAddr) -> Ipv6Addr {
     Ipv6Addr::from(bytes)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpcpNegotiated {
     pub local_ip: Option<Ipv4Addr>,
     pub peer_ip: Option<Ipv4Addr>,
@@ -454,8 +454,10 @@ async fn handle_ipv6cp_code(
             info!(local_ll = %v6.local_v6_ll, "BRAS acknowledged our IPv6CP Configure-Request");
         }
         0x03 if id == v6.req_id => {
+            // The address put on the link is the one agreed on (RFC 5072 §4.1).
             if let Some(alt_ll) = parse_peer_v6_ifid(data, len) {
                 v6.local_ifid.copy_from_slice(&alt_ll.octets()[8..16]);
+                v6.local_v6_ll = alt_ll;
             }
             v6.rebuild_req();
             session.send_ppp_frame(&v6.req_pkt).await?;
@@ -471,12 +473,15 @@ async fn handle_ipv6cp_code(
     Ok(())
 }
 
+/// Answers an LCP Echo-Request. The reply carries our own Magic-Number (RFC 1661 §5.8): echoing
+/// the request's payload as is sent the peer its own magic back, which looks like a loop.
 async fn handle_lcp_echo(
     session: &PppoeSession,
     code: u8,
     id: u8,
     data: &[u8],
     len: usize,
+    local_magic: u32,
 ) -> Result<(), PppoeError> {
     if code == LCP_ECHO_REQ {
         let mut rep = [0u8; 128];
@@ -488,6 +493,9 @@ async fn handle_lcp_echo(
         let l = (4 + payload_len) as u16;
         rep[4..6].copy_from_slice(&l.to_be_bytes());
         rep[6..6 + payload_len].copy_from_slice(&data[6..6 + payload_len]);
+        if payload_len >= 4 {
+            rep[6..10].copy_from_slice(&local_magic.to_be_bytes());
+        }
         let _ = session.send_ppp_frame(&rep[..6 + payload_len]).await;
     }
     Ok(())
@@ -552,15 +560,22 @@ fn finalize_negotiation(v4: &IpcpV4State, v6: &IpcpV6State) -> Result<IpcpNegoti
 ///
 /// Both protocols run concurrently over the PPP session stream, preventing
 /// packets of one protocol from being discarded while waiting for the other.
+/// Negotiates IPCP and `IPv6CP`. `peer_request` is an NCP Configure-Request the peer already
+/// sent: an opened NCP it renegotiates (RFC 1661 §4.3).
 pub async fn negotiate_ipcp(
     session: &PppoeSession,
     local_mac: MacAddr,
+    local_magic: u32,
+    peer_request: Option<&[u8]>,
 ) -> Result<IpcpNegotiated, PppoeError> {
     let mut v4 = IpcpV4State::new();
     let mut v6 = IpcpV6State::new(local_mac);
 
     session.send_ppp_frame(&v4.req_pkt).await?;
     session.send_ppp_frame(&v6.req_pkt).await?;
+    if let Some(frame) = peer_request {
+        handle_ncp_frame(session, frame, &mut v4, &mut v6, local_magic).await?;
+    }
 
     let start = Instant::now();
     let total_timeout = Duration::from_secs(12);
@@ -569,24 +584,35 @@ pub async fn negotiate_ipcp(
 
     let mut buf = [0u8; 1500];
 
-    while start.elapsed() < total_timeout {
+    // IPv6CP is an NCP of its own (RFC 5072): once IPv4 is up it still gets its grace, counted
+    // from then, even past the overall deadline. Counted from the start, an IPv4 that finished
+    // after 4 s left IPv6CP no time at all, and it cannot finish later on the bound unit.
+    let v6_grace = Duration::from_secs(4);
+    let mut deadline = start + total_timeout;
+    let mut v4_done_at: Option<Instant> = None;
+
+    while Instant::now() < deadline {
         if v4.is_done() && v6.is_done() {
             break;
         }
 
-        if v4.is_done() && start.elapsed() > Duration::from_secs(4) {
-            debug!("IPv4 negotiated successfully, IPv6CP negotiation finished/skipped");
-            break;
+        if v4.is_done() {
+            let done_at = *v4_done_at.get_or_insert_with(Instant::now);
+            if done_at.elapsed() > v6_grace {
+                debug!("IPv4 negotiated successfully, IPv6CP negotiation finished/skipped");
+                break;
+            }
+            deadline = deadline.max(done_at + v6_grace);
         }
 
+        // A retransmission keeps its Identifier (RFC 1661 §4.6): a new one would turn the
+        // answer of a concentrator slower than this interval into a reply to a replaced request.
         if last_retransmit.elapsed() >= retransmit_interval {
             last_retransmit = Instant::now();
             if !v4.my_ack_received {
-                v4.rebuild_req();
                 let _ = session.send_ppp_frame(&v4.req_pkt).await;
             }
             if !v6.my_ack_received && !v6.rejected {
-                v6.rebuild_req();
                 let _ = session.send_ppp_frame(&v6.req_pkt).await;
             }
         }
@@ -595,40 +621,49 @@ pub async fn negotiate_ipcp(
         else {
             continue;
         };
-
-        let data = if n >= 2 && buf[0] == 0xff && buf[1] == 0x03 {
-            &buf[2..n]
-        } else {
-            &buf[..n]
-        };
-
-        if data.len() < 6 {
-            continue;
-        }
-
-        let proto = u16::from_be_bytes([data[0], data[1]]);
-        let code = data[2];
-        let id = data[3];
-        let len = u16::from_be_bytes([data[4], data[5]]) as usize;
-
-        if data.len() < 2 + len {
-            continue;
-        }
-
-        match proto {
-            PPP_IPCP => handle_ipcp_code(session, code, id, data, len, &mut v4).await?,
-            PPP_IPV6CP => handle_ipv6cp_code(session, code, id, data, len, &mut v6).await?,
-            PPP_LCP => handle_lcp_echo(session, code, id, data, len).await?,
-            _ => {
-                debug!(
-                    proto = format_args!("{proto:#06x}"),
-                    "Ignored packet during IPCP phase"
-                );
-            }
-        }
+        handle_ncp_frame(session, &buf[..n], &mut v4, &mut v6, local_magic).await?;
     }
 
     finalize_negotiation(&v4, &v6)
+}
+
+/// Answers one frame received while the NCPs negotiate.
+async fn handle_ncp_frame(
+    session: &PppoeSession,
+    frame: &[u8],
+    v4: &mut IpcpV4State,
+    v6: &mut IpcpV6State,
+    local_magic: u32,
+) -> Result<(), PppoeError> {
+    let data = match frame {
+        [0xff, 0x03, rest @ ..] => rest,
+        _ => frame,
+    };
+    if data.len() < 6 {
+        return Ok(());
+    }
+
+    let proto = u16::from_be_bytes([data[0], data[1]]);
+    let code = data[2];
+    let id = data[3];
+    let len = u16::from_be_bytes([data[4], data[5]]) as usize;
+
+    if data.len() < 2 + len {
+        return Ok(());
+    }
+
+    match proto {
+        PPP_IPCP => handle_ipcp_code(session, code, id, data, len, v4).await,
+        PPP_IPV6CP => handle_ipv6cp_code(session, code, id, data, len, v6).await,
+        PPP_LCP => handle_lcp_echo(session, code, id, data, len, local_magic).await,
+        _ => {
+            debug!(
+                proto = format_args!("{proto:#06x}"),
+                "Ignored packet during IPCP phase"
+            );
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

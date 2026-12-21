@@ -150,7 +150,8 @@
 			tftp: {
 				enabled: form.enabled,
 				listen_addr: form.listenAddr.trim() || "0.0.0.0:69",
-				root_dir: form.rootDir.trim() || "/var/lib/lanforge/tftp",
+				// Set in lanforge.toml only: the daemon refuses a change.
+				root_dir: base.tftp.root_dir,
 				block_size: Number(form.blockSize),
 				timeout: Number(form.timeoutSecs),
 				max_retries: Number(form.maxRetries),
@@ -306,7 +307,7 @@
 		<TftpServerCard
 			{loading}
 			bind:enabled={d.form.enabled}
-			bind:rootDir={d.form.rootDir}
+			rootDir={d.form.rootDir}
 			bind:listenAddr={d.form.listenAddr}
 			bind:blockSize={d.form.blockSize}
 			bind:timeoutSecs={d.form.timeoutSecs}

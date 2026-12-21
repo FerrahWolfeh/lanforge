@@ -10,7 +10,7 @@ use lanforge_core::bus::{LanforgeEvent, PppoeEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_transport::Icmp6Transport;
 use lanforge_types::system::PppoeStatusResponse;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
 use tracing::{debug, info, warn};
@@ -98,9 +98,17 @@ impl Rdnss {
 
 /// Follows the RAs on the session's link until the listener fails; the caller drops it with the
 /// session. The servers it added are gone with the session status itself.
+///
+/// It opens with a Router Solicitation (RFC 4861 §6.3.7): a session taken over after a restart
+/// otherwise knew no IPv6 resolver until the ISP's next periodic RA, minutes later, since nothing
+/// else solicits on a link that is already up.
 pub async fn follow_wan_rdnss(ctx: &LanforgeContext, ra: &Icmp6Transport) {
     let mut rdnss = Rdnss::default();
     let mut buf = [0u8; 1500];
+    let all_routers = SocketAddrV6::new(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 2), 0, 0, 0);
+    if let Err(e) = ra.send(&ROUTER_SOLICITATION, &all_routers) {
+        debug!(error = %e, "Router Solicitation on the WAN link not sent; waiting for the next RA");
+    }
     loop {
         let changed = tokio::select! {
             res = ra.recv(&mut buf) => match res {
@@ -118,6 +126,10 @@ pub async fn follow_wan_rdnss(ctx: &LanforgeContext, ra: &Icmp6Transport) {
         }
     }
 }
+
+/// `ICMPv6` Router Solicitation: type 133, code 0, checksum (the kernel's), reserved. A PPP link
+/// has no link-layer address to announce.
+const ROUTER_SOLICITATION: [u8; 8] = [133, 0, 0, 0, 0, 0, 0, 0];
 
 fn publish(ctx: &LanforgeContext, rdnss: &Rdnss) {
     let Some(current) = ctx.pppoe_status() else {

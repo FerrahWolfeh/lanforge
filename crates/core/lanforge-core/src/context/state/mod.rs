@@ -711,6 +711,9 @@ impl State {
                 mem::swap(slot, &mut dev);
                 spare = Some(dev);
             } else {
+                if dev.is_only_observed() {
+                    events.extend(self.make_room_for_observed());
+                }
                 self.devices.insert(mac, dev);
             }
         } else if was_worthy {
@@ -789,6 +792,31 @@ impl State {
     fn transient_is_stale(host: &TransientHost, now: SystemTime) -> bool {
         now.duration_since(host.last_seen)
             .is_ok_and(|age| age >= Self::TRANSIENT_MAX_AGE)
+    }
+
+    /// Before a new observed-only device is added: once [`Device::MAX_OBSERVED`] are kept,
+    /// removes the one unobserved longest (a device with linked addresses is never removed).
+    fn make_room_for_observed(&mut self) -> Option<LanforgeEvent> {
+        if self.devices.len() < Device::MAX_OBSERVED {
+            return None;
+        }
+        let mut count = 0;
+        let mut oldest: Option<(MacAddr, SystemTime)> = None;
+        for (mac, dev) in &self.devices {
+            if dev.is_only_observed() && !self.has_linked_addresses(*mac) {
+                count += 1;
+                if oldest.is_none_or(|(_, at)| dev.last_observed < at) {
+                    oldest = Some((*mac, dev.last_observed));
+                }
+            }
+        }
+        if count < Device::MAX_OBSERVED {
+            return None;
+        }
+        let (mac, _) = oldest?;
+        let victim = self.devices.remove(&mac)?;
+        self.unindex_device(&victim);
+        Some(LanforgeEvent::Device(DeviceEvent::Purged { mac }))
     }
 
     /// How long `dev` may stay unseen before it is pruned; a device with linked addresses is

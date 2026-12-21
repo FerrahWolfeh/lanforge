@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 #[cfg(feature = "tftp")]
-use std::path::PathBuf;
 use tracing::{info, warn};
 
 #[cfg(feature = "dhcp")]
@@ -294,14 +293,7 @@ impl From<&ConfigFile> for TomlConfig {
 /// Sets the TFTP service's start-up config from `[tftp]` (the same values the DHCP options carry).
 #[cfg(feature = "tftp")]
 pub fn apply_tftp_options(cfg: &mut TftpConfig, tftp: &TftpOptions) {
-    cfg.enabled = tftp.enabled;
-    if let Ok(l) = tftp.listen_addr.parse() {
-        cfg.listen = l;
-    }
-    cfg.root_dir = PathBuf::from(&tftp.root_dir);
-    cfg.block_size = tftp.block_size;
-    cfg.timeout = tftp.timeout;
-    cfg.max_retries = tftp.max_retries;
+    cfg.apply_options(tftp);
 }
 
 use lanforge_api::config_file::{SecretsFile, set_aside_messages};

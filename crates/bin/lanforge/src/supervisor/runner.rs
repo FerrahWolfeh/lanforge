@@ -75,8 +75,9 @@ enum StopCause {
 /// Result of waiting for the dependencies of a node.
 enum DepsOutcome {
     Ready,
-    /// A required dependency is dormant: this node is dormant too.
-    Dormant,
+    /// A required dependency is dormant: this node is dormant too, until the dependency's
+    /// status (watched here, seen up to the dormant one) changes.
+    Dormant(watch::Receiver<NodeStatus>),
     Interrupted(Wake),
 }
 
@@ -165,10 +166,18 @@ where
             // 2. Dependency resolution
             match self.wait_for_dependencies().await {
                 DepsOutcome::Ready => {}
-                DepsOutcome::Dormant => match self.wait_while_idle(true).await {
-                    Wake::Retry => continue,
-                    Wake::Shutdown => break,
-                },
+                DepsOutcome::Dormant(mut dependency) => {
+                    // The dependency waking (its own config section, an admin start) is no
+                    // change to this node's condition: watched, or this node slept on.
+                    let wake = tokio::select! {
+                        wake = self.wait_while_idle(true) => wake,
+                        Ok(()) = dependency.changed() => Wake::Retry,
+                    };
+                    match wake {
+                        Wake::Retry => continue,
+                        Wake::Shutdown => break,
+                    }
+                }
                 DepsOutcome::Interrupted(Wake::Retry) => continue,
                 DepsOutcome::Interrupted(Wake::Shutdown) => break,
             }
@@ -210,15 +219,19 @@ where
             let mut reported: (ServiceState, Option<StateDetail>) = (ServiceState::Online, None);
             let mut stop_cause: Option<StopCause> = None;
             let mut stop_deadline: Option<Instant> = None;
+            let mut shutdown_sent = false;
             let serve_res = loop {
                 tokio::select! {
                     biased;
 
-                    // Shutdown signal
-                    _ = self.shutdown_rx.changed() => {
-                        if *self.shutdown_rx.borrow() {
+                    // Shutdown signal: the service winds down in `serve` (saving what it holds)
+                    // within its shutdown timeout, as on an admin stop; dropping `serve` at once
+                    // skipped that.
+                    res = self.shutdown_rx.changed(), if !shutdown_sent => {
+                        if res.is_err() || *self.shutdown_rx.borrow() {
+                            shutdown_sent = true;
+                            stop_deadline.get_or_insert_with(|| Instant::now() + self.spec.shutdown_timeout);
                             let _ = cmd_tx.send(ServiceCommand::Shutdown).await;
-                            break None;
                         }
                     }
 
@@ -431,7 +444,7 @@ where
                                 ServiceState::Inactive,
                                 Some(StateDetail::DependencyDormant(target)),
                             );
-                            return DepsOutcome::Dormant;
+                            return DepsOutcome::Dormant(rx);
                         } else {
                             false
                         }

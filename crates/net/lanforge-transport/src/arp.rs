@@ -2,13 +2,15 @@ use crate::inert::{InertHandle, InertPort};
 use crate::metrics::{TransportMetrics, TransportStats};
 use crate::sys;
 use lanforge_types::network::snapshot::TransportSnapshot;
+use parking_lot::Mutex;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::unix::AsyncFd;
-use tokio::time::{self, sleep};
+use tokio::sync::oneshot;
+use tokio::time;
 
 const ETH_P_ARP: u16 = 0x0806;
 const ARP_HTYPE_ETHERNET: u16 = 1;
@@ -32,6 +34,8 @@ enum ArpBackend {
     Inert(InertPort<()>),
 }
 
+type Waiter = (Ipv4Addr, oneshot::Sender<[u8; 6]>);
+
 /// Asynchronous Layer 2 ARP prober for underlay hardware verification.
 ///
 /// Sends RFC 5227 ARP probe requests and listens for unicast replies without
@@ -40,6 +44,10 @@ enum ArpBackend {
 pub struct ArpProber {
     local_mac: [u8; 6],
     backend: Arc<ArpBackend>,
+    /// Probes in flight on this socket (clones included). Whichever probe reads a frame hands
+    /// the reply to the probe waiting for its sender; reading meant consuming it, and a probe
+    /// that read another's reply dropped it.
+    waiters: Arc<Mutex<Vec<Waiter>>>,
     metrics: Arc<TransportMetrics>,
 }
 
@@ -65,6 +73,7 @@ impl ArpProber {
                 ifindex,
             }),
             metrics: Arc::new(TransportMetrics::new()),
+            waiters: Arc::default(),
         })
     }
 
@@ -77,6 +86,7 @@ impl ArpProber {
             local_mac,
             backend: Arc::new(ArpBackend::Inert(port)),
             metrics: Arc::new(TransportMetrics::new()),
+            waiters: Arc::default(),
         };
         (handle, prober)
     }
@@ -107,76 +117,73 @@ impl ArpProber {
         timeout: Duration,
     ) -> io::Result<Option<ArpReply>> {
         let frame = build_arp_probe(self.local_mac, target, sender);
+        // Waiting before the request leaves: a reply read at once by another probe finds it.
+        let (tx, mut answer) = oneshot::channel();
+        self.waiters.lock().push((target, tx));
         self.metrics.record_tx(frame.len());
         let start = Instant::now();
+        let deadline = time::Instant::now() + timeout;
+        let answered = |mac| {
+            Ok(Some(ArpReply {
+                mac,
+                rtt: start.elapsed(),
+            }))
+        };
 
         match self.backend.as_ref() {
             ArpBackend::Kernel { fd, ifindex } => {
-                // Send probe frame (broadcast)
                 sys::send_packet(fd.get_ref().as_fd(), &frame, *ifindex, ETH_P_ARP, [0xff; 6])?;
-
-                // Await reply with timeout
                 let mut buf = [0u8; 256];
-                let deadline = Instant::now() + timeout;
-
                 loop {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Ok(None);
-                    }
-                    let remaining = deadline - now;
-
-                    let mut guard = match time::timeout(remaining, fd.readable()).await {
-                        Ok(Ok(g)) => g,
-                        _ => return Ok(None),
-                    };
-
-                    match sys::read(fd.get_ref().as_fd(), &mut buf) {
-                        Ok(0) => {}
-                        // Readiness stays set until EAGAIN: frames queued behind this one are
-                        // read now, not after another arrival.
-                        Ok(len) => {
-                            if let Some(mac) = parse_arp_reply(&buf[..len], target) {
-                                self.metrics.record_rx(len);
-                                return Ok(Some(ArpReply {
-                                    mac,
-                                    rtt: start.elapsed(),
-                                }));
+                    tokio::select! {
+                        biased;
+                        Ok(mac) = &mut answer => return answered(mac),
+                        () = time::sleep_until(deadline) => return Ok(None),
+                        ready = fd.readable() => {
+                            let mut guard = ready?;
+                            match sys::read(fd.get_ref().as_fd(), &mut buf) {
+                                // Readiness stays set until EAGAIN: frames queued behind this
+                                // one are read now, not after another arrival.
+                                Ok(len) => self.hand_out(&buf[..len]),
+                                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                    guard.clear_ready();
+                                }
+                                Err(err) => return Err(err),
                             }
                         }
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => guard.clear_ready(),
-                        Err(err) => return Err(err),
                     }
                 }
             }
             #[cfg(any(test, feature = "inert"))]
             ArpBackend::Inert(port) => {
                 let _ = port.out_tx.send((frame.to_vec(), ())).await;
-
-                let mut rx = port.in_rx.lock().await;
-                let deadline = sleep(timeout);
-                tokio::pin!(deadline);
-
                 loop {
                     tokio::select! {
-                        () = &mut deadline => {
-                            return Ok(None);
-                        }
-                        pkt = rx.recv() => {
-                            if let Some((bytes, ())) = pkt {
-                                if let Some(mac) = parse_arp_reply(&bytes, target) {
-                                    self.metrics.record_rx(bytes.len());
-                                    return Ok(Some(ArpReply {
-                                        mac,
-                                        rtt: start.elapsed(),
-                                    }));
-                                }
-                            } else {
-                                return Ok(None);
-                            }
-                        }
+                        biased;
+                        Ok(mac) = &mut answer => return answered(mac),
+                        () = time::sleep_until(deadline) => return Ok(None),
+                        pkt = async { port.in_rx.lock().await.recv().await } => match pkt {
+                            Some((bytes, ())) => self.hand_out(&bytes),
+                            None => return Ok(None),
+                        },
                     }
                 }
+            }
+        }
+    }
+
+    /// Hands an ARP reply to every probe waiting for its sender; forgets probes that gave up.
+    fn hand_out(&self, frame: &[u8]) {
+        let mut waiters = self.waiters.lock();
+        let mut i = 0;
+        while i < waiters.len() {
+            if waiters[i].1.is_closed() {
+                waiters.swap_remove(i);
+            } else if let Some(mac) = parse_arp_reply(frame, waiters[i].0) {
+                self.metrics.record_rx(frame.len());
+                let _ = waiters.swap_remove(i).1.send(mac);
+            } else {
+                i += 1;
             }
         }
     }
@@ -306,6 +313,7 @@ mod tests {
     /// Regression: a successful read cleared the readiness, so frames queued behind it waited for
     /// another arrival. Any other ARP traffic arriving with the terminal's reply hid the reply until
     /// the timeout, and the `PPPoE` terminal probe reported a healthy ONT as unreachable.
+    /// Concurrent probes must not take each other's replies either.
     /// Rootless run: `unshare -rn sh -c 'ip link set lo up && <test binary> --ignored queued'`.
     #[tokio::test]
     #[ignore = "needs CAP_NET_RAW (run inside `unshare -rn`)"]
@@ -344,5 +352,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.map(|r| r.mac), Some([0x02, 0, 0, 0, 0, 2]));
+
+        // Concurrent probes on one socket (discovery shares a prober per interface): the probe
+        // reading first consumed the other's reply and dropped it, so a device that answered
+        // was reported gone.
+        let other = Ipv4Addr::new(192, 0, 2, 7);
+        let inject = async {
+            time::sleep(Duration::from_millis(50)).await;
+            for ip in [other, target] {
+                sys::send_packet(injector.as_fd(), &reply_from(ip), lo, ETH_P_ARP, [0xff; 6])
+                    .unwrap();
+            }
+        };
+        let theirs = prober.clone();
+        let (first, second, ()) = tokio::join!(
+            prober.probe(target, None, Duration::from_millis(500)),
+            theirs.probe(other, None, Duration::from_millis(500)),
+            inject,
+        );
+        assert!(first.unwrap().is_some(), "{target} answered");
+        assert!(second.unwrap().is_some(), "{other} answered");
     }
 }

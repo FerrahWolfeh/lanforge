@@ -358,7 +358,7 @@ impl UdpTransport {
             if let Some(ref limiter) = *self.inner.limiter.read()
                 && !limiter.check(&src.ip())
             {
-                self.inner.metrics.record_drop();
+                self.inner.metrics.record_rate_limited();
                 continue; // Drop packet early without returning to caller
             }
 
@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn should_apply_rate_limiter_and_record_drop_metrics_in_inert_mode() {
+    async fn should_apply_rate_limiter_and_count_rate_limited_packets_in_inert_mode() {
         let (handle, transport) = UdpTransport::inert();
         let client_addr: SocketAddr = "192.168.1.10:12345".parse().unwrap();
 
@@ -579,7 +579,9 @@ mod tests {
         assert_eq!(&buf[..len], b"pkt 3 from other");
         assert_eq!(src, other_client);
 
-        assert_eq!(transport.metrics().dropped_packets(), 1);
+        // Counted as rate-limited (a flooding client), not as a dropped packet.
+        let snap = transport.metrics().snapshot();
+        assert_eq!((snap.rate_limited, snap.dropped), (1, 0));
         assert_eq!(transport.metrics().rx_packets(), 2);
     }
 

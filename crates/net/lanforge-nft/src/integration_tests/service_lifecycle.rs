@@ -16,7 +16,9 @@ use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::state::State;
 use lanforge_core::error::CoreError;
 use lanforge_core::service::{AsyncService, ServiceCommand, ServiceHandle};
+use lanforge_types::events::device::DeviceEvent;
 use lanforge_types::events::firewall::{FirewallAppliedSummary, FirewallEvent};
+use lanforge_types::events::network::NetworkEvent;
 use lanforge_types::events::pppoe::{PppoeEvent, PppoeSessionUp};
 use lanforge_types::network::firewall::{
     DynamicPortRequest, FirewallConfig, FirewallMode, FirewallPolicy, FirewallStopAction,
@@ -709,6 +711,24 @@ async fn test_dev_port_forward_follows_the_device_and_the_lan_prefix() {
         "nothing left open on the withdrawn prefix"
     );
 
+    // A burst overruns the service's receivers right behind the next renumbering (no await in
+    // between): the prefix change is lost as `Lagged`, and the pinhole must follow anyway.
+    set_lan_gua(&ctx, "2804:bdc:5133:ab00::1");
+    for _ in 0..600 {
+        let _ = bus.publish(LanforgeEvent::Network(NetworkEvent::RaTriggerRequested));
+        let _ = bus.publish(LanforgeEvent::Device(DeviceEvent::NeighborBatchSummary {
+            total: 0,
+            new: 0,
+            duration_ms: 0,
+        }));
+    }
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    let payload = service.last_applied_payload().expect("applied");
+    assert!(
+        payload.contains("2804:bdc:5133:ab00::501"),
+        "the pinhole follows a renumbering lost in a lag"
+    );
+
     let _ = bus.publish(LanforgeEvent::System(SystemEvent::Shutdown));
     let _ = timeout(Duration::from_millis(500), serve).await;
 }
@@ -743,6 +763,24 @@ async fn kernel_applier_installs_and_removes_the_table() {
         kernel_has_table("lanforge"),
         "the ruleset must be in the kernel"
     );
+
+    // Full -> minimal in place: minimal hooks `forward` at another priority and has no `input`.
+    let minimal = FirewallConfig {
+        mode: FirewallMode::Minimal,
+        flow_offload: false,
+        ..Default::default()
+    };
+    crate::KernelNft
+        .apply(&crate::ruleset::RulesetBuilder::new(&minimal).build())
+        .expect("the kernel takes minimal over full");
+    let has_chain = |chain: &str| {
+        Command::new("nft")
+            .args(["list", "chain", "inet", "lanforge", chain])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    assert!(has_chain("forward"));
+    assert!(!has_chain("input"), "full mode's input chain stays hooked");
 
     service.cleanup(&ctx).await.expect("cleanup");
     assert!(

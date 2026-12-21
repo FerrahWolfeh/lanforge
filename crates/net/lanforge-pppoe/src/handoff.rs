@@ -106,6 +106,19 @@ impl SessionRecord {
         }
     }
 
+    /// The record of the same link after the peer renegotiated it in place.
+    pub fn renegotiated(&mut self, lcp: &LcpNegotiated, ipcp: &IpcpNegotiated) {
+        self.mru = lcp.mru;
+        self.local_magic = lcp.local_magic;
+        self.peer_magic = lcp.peer_magic;
+        self.auth_method = lcp.auth_method;
+        self.local_ip = ipcp.local_ip;
+        self.peer_ip = ipcp.peer_ip;
+        self.dns = ipcp.dns.to_vec();
+        self.local_v6_ll = ipcp.local_v6_ll;
+        self.peer_v6_ll = ipcp.peer_v6_ll;
+    }
+
     /// The record as bytes: a version byte, then the postcard encoding.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -151,6 +164,8 @@ impl SessionRecord {
     pub const fn lcp(&self) -> LcpNegotiated {
         LcpNegotiated {
             mru: self.mru,
+            // Not kept: a taken-over link keeps the MTU it was brought up with.
+            peer_mru: self.mru,
             local_magic: self.local_magic,
             peer_magic: self.peer_magic,
             auth_method: self.auth_method,
@@ -194,6 +209,7 @@ mod tests {
         };
         let lcp = LcpNegotiated {
             mru: 1492,
+            peer_mru: 1492,
             local_magic: 0xdead_beef,
             peer_magic: 0x8765_4321,
             auth_method: AuthMethod::ChapMd5,

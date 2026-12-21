@@ -26,9 +26,10 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::fs::{self, File};
 use tokio::io::AsyncReadExt;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout_at};
 use tracing::{debug, error, info};
 
 #[derive(Error, Debug)]
@@ -104,6 +105,9 @@ impl AsyncService for TftpService {
     #[allow(clippy::too_many_lines)]
     async fn serve(&mut self, ctx: &LanforgeContext, h: &ServiceHandle) -> Result<(), CoreError> {
         let mut tftp_sub = ctx.config_subscription::<TftpOptions>();
+        // The live `[tftp]` section rules: the factory's copy is the one read at boot, and an
+        // instance started later (enabled through the API, restarted after a failure) served it.
+        self.cfg.apply_options(&ctx.get_dhcp_options().tftp);
 
         loop {
             if !self.cfg.enabled {
@@ -126,30 +130,17 @@ impl AsyncService for TftpService {
                             if let Some(delta) = delta_opt
                                 && delta.new.enabled
                             {
-                                self.cfg.enabled = true;
-                                if !delta.new.listen_addr.is_empty()
-                                    && let Ok(listen) = delta.new.listen_addr.parse()
-                                {
-                                    self.cfg.listen = listen;
-                                }
-                                if !delta.new.root_dir.is_empty() {
-                                    self.cfg.root_dir = delta.new.root_dir.clone().into();
-                                }
-                                self.cfg.block_size = delta.new.block_size;
-                                self.cfg.timeout = delta.new.timeout;
-                                self.cfg.max_retries = delta.new.max_retries;
+                                self.cfg.apply_options(&delta.new);
                                 break;
                             }
                         }
-                        event = bus_rx.recv() => {
-                            if let Ok(timed) = event {
-                                if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) {
-                                    return Ok(());
-                                }
-                            } else {
+                        event = bus_rx.recv() => match event {
+                            Ok(timed) if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) => {
                                 return Ok(());
                             }
-                        }
+                            Ok(_) | Err(RecvError::Lagged(_)) => {}
+                            Err(RecvError::Closed) => return Ok(()),
+                        },
                     }
                 }
             }
@@ -193,7 +184,8 @@ impl AsyncService for TftpService {
             let shutdown_tx_clone = shutdown_tx.clone();
             let mut bus_rx = ctx.bus_ref().subscribe_system();
 
-            let cfg_shared = Arc::new(self.cfg.clone());
+            // Shared with the readers: an in-place change reaches the next request.
+            let cfg_shared = Arc::new(RwLock::new(self.cfg.clone()));
             let mut reader_handles = Vec::new();
             for transport in transports {
                 let cfg = Arc::clone(&cfg_shared);
@@ -207,10 +199,13 @@ impl AsyncService for TftpService {
                         tokio::select! {
                             res = transport.recv(&mut buf) => {
                                 match res {
+                                    Ok((_, src)) if requests.len() >= MAX_TRANSFERS => {
+                                        debug!("TFTP: {MAX_TRANSFERS} transfers running, dropping a request from {src}");
+                                    }
                                     Ok((size, src)) => {
                                         let data = SmallVec::<[u8; 512]>::from_slice(&buf[..size]);
                                         let trans_clone = transport.clone();
-                                        let cfg_clone = Arc::clone(&cfg);
+                                        let cfg_clone = cfg.read().clone();
                                         requests.spawn(async move {
                                              if let Err(e) = handle_packet(&trans_clone, src, &data, &cfg_clone).await {
                                                 debug!("TFTP error handling request from {src}: {e}");
@@ -252,26 +247,14 @@ impl AsyncService for TftpService {
                         if let Some(delta) = delta_opt {
                             match delta.impact {
                                 ChangeImpact::None => {}
-                                ChangeImpact::Hot => {
+                                ChangeImpact::Hot if delta.new.enabled => {
                                     info!("TFTP: options updated in place");
-                                    self.cfg.block_size = delta.new.block_size;
-                                    self.cfg.timeout = delta.new.timeout;
-                                    self.cfg.max_retries = delta.new.max_retries;
+                                    self.cfg.apply_options(&delta.new);
+                                    *cfg_shared.write() = self.cfg.clone();
                                 }
-                                ChangeImpact::Rebind | ChangeImpact::Reconnect => {
+                                ChangeImpact::Hot | ChangeImpact::Rebind | ChangeImpact::Reconnect => {
                                     info!("TFTP: rebind requested via config update");
-                                    self.cfg.enabled = delta.new.enabled;
-                                    if !delta.new.listen_addr.is_empty()
-                                        && let Ok(listen) = delta.new.listen_addr.parse()
-                                    {
-                                        self.cfg.listen = listen;
-                                    }
-                                    if !delta.new.root_dir.is_empty() {
-                                        self.cfg.root_dir = delta.new.root_dir.clone().into();
-                                    }
-                                    self.cfg.block_size = delta.new.block_size;
-                                    self.cfg.timeout = delta.new.timeout;
-                                    self.cfg.max_retries = delta.new.max_retries;
+                                    self.cfg.apply_options(&delta.new);
                                     let _ = shutdown_tx_clone.send(());
                                     should_rebind = true;
                                     break;
@@ -279,18 +262,19 @@ impl AsyncService for TftpService {
                             }
                         }
                     }
-                    event = bus_rx.recv() => {
-                        if let Ok(timed) = event {
-                            if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) {
-                                info!("TFTP: shutdown signal received");
-                                let _ = shutdown_tx_clone.send(());
-                                break;
-                            }
-                        } else {
+                    event = bus_rx.recv() => match event {
+                        Ok(timed) if matches!(timed.event, LanforgeEvent::System(SystemEvent::Shutdown)) => {
+                            info!("TFTP: shutdown signal received");
                             let _ = shutdown_tx_clone.send(());
-                            break; // Bus closed
+                            break;
                         }
-                    }
+                        // A burst of other system events is no reason to stop serving.
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => {
+                            let _ = shutdown_tx_clone.send(());
+                            break;
+                        }
+                    },
                 }
             }
 
@@ -325,18 +309,24 @@ async fn handle_packet(
         return Ok(());
     }
 
-    let opcode = u16::from_be_bytes([data[0], data[1]]);
-    match opcode {
-        1 => {
-            // RRQ
-            handle_rrq(transport, src, &data[2..], cfg).await
-        }
-        _ => {
-            // We only support RRQ for now
-            send_error(transport, src, 4, "Illegal TFTP operation (RRQ only)").await
-        }
+    match u16::from_be_bytes([data[0], data[1]]) {
+        OP_RRQ => handle_rrq(transport, src, &data[2..], cfg).await,
+        // Never answered (RFC 1350 §7): two hosts answering errors would ping-pong forever.
+        OP_ERROR => Ok(()),
+        _ => send_error(transport, src, 4, "Illegal TFTP operation (RRQ only)").await,
     }
 }
+
+const OP_RRQ: u16 = 1;
+const OP_ACK: u16 = 4;
+const OP_ERROR: u16 = 5;
+/// Transfers served at once per listening socket; further requests are dropped until one ends.
+const MAX_TRANSFERS: usize = 64;
+
+/// The block size of a transfer that negotiates none (RFC 1350).
+const DEFAULT_BLKSIZE: u16 = 512;
+/// The largest block offered: a DATA packet that still fits a 1500-byte Ethernet frame.
+const MAX_BLKSIZE: u16 = 1468;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RrqOptions {
@@ -361,9 +351,13 @@ pub fn parse_rrq_options<'a>(
             str::from_utf8(opt_val_bytes),
         ) {
             if name.eq_ignore_ascii_case("blksize") {
-                if let Ok(bs) = val.parse::<u16>() {
-                    let max_bs = cfg.block_size.clamp(512, 1468);
-                    blksize = Some(bs.clamp(512, max_bs));
+                // RFC 2348: 8 to 65464 octets; the reply may lower it, never raise it. An
+                // invalid value leaves the option out (the transfer keeps 512).
+                if let Ok(bs) = val.parse::<u16>()
+                    && (8..=65464).contains(&bs)
+                {
+                    let max_bs = cfg.block_size.clamp(DEFAULT_BLKSIZE, MAX_BLKSIZE);
+                    blksize = Some(bs.min(max_bs));
                 }
             } else if name.eq_ignore_ascii_case("tsize") {
                 tsize = true;
@@ -441,36 +435,64 @@ fn bind_session_transport(src: SocketAddr) -> Result<UdpTransport, TftpError> {
     UdpTransport::bind_single(bind_addr).map_err(|e| TftpError::Io(e.into()))
 }
 
-async fn send_block_with_retries(
+/// Sends `packet` until the peer acknowledges `block`, resending only on a timeout.
+async fn send_until_acked(
     session_transport: &UdpTransport,
-    packet_slice: &[u8],
+    packet: &[u8],
     target_addr: SocketAddr,
-    block_num: u16,
+    block: u16,
     cfg: &TftpConfig,
 ) -> Result<(), TftpError> {
-    let mut retries = 0;
+    let wait = Duration::from_secs(cfg.timeout.max(1));
+    for attempt in 0..=cfg.max_retries {
+        if attempt > 0 {
+            debug!("TFTP: Retrying block {block} to {target_addr}");
+        }
+        session_transport.send_to(packet, target_addr).await?;
+        if await_ack(session_transport, target_addr, block, wait).await? {
+            return Ok(());
+        }
+    }
+    Err(TftpError::Protocol(format!(
+        "Transfer timed out at block {block}"
+    )))
+}
+
+/// Waits up to `wait` for the peer's ACK of `block`: `false` on a timeout.
+///
+/// A duplicate ACK is never answered: resending on it doubles every later block (the
+/// Sorcerer's Apprentice, RFC 1123 §4.2.3.1). A packet from another port belongs to no
+/// transfer here and gets error 5 (RFC 1350 §4); an ERROR from the peer ends the transfer.
+async fn await_ack(
+    session_transport: &UdpTransport,
+    peer: SocketAddr,
+    block: u16,
+    wait: Duration,
+) -> Result<bool, TftpError> {
+    let deadline = Instant::now() + wait;
+    let mut buf = [0u8; 516];
     loop {
-        session_transport.send_to(packet_slice, target_addr).await?;
-
-        let mut ack_buf = [0u8; 4];
-        if let Ok(Ok((4, _))) = timeout(
-            Duration::from_secs(cfg.timeout),
-            session_transport.recv_from(&mut ack_buf),
-        )
-        .await
-        {
-            let ack_opcode = u16::from_be_bytes([ack_buf[0], ack_buf[1]]);
-            let ack_block = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
-            if ack_opcode == 4 && ack_block == block_num {
-                return Ok(());
+        let Ok(received) = timeout_at(deadline, session_transport.recv_from(&mut buf)).await else {
+            return Ok(false);
+        };
+        let (n, from) = received?;
+        if from != peer {
+            send_error(session_transport, from, 5, "Unknown transfer ID").await?;
+            continue;
+        }
+        if n < 4 {
+            continue;
+        }
+        match u16::from_be_bytes([buf[0], buf[1]]) {
+            OP_ACK if u16::from_be_bytes([buf[2], buf[3]]) == block => return Ok(true),
+            OP_ERROR => {
+                return Err(TftpError::Protocol(format!(
+                    "{peer} aborted the transfer (error {})",
+                    u16::from_be_bytes([buf[2], buf[3]])
+                )));
             }
+            _ => {}
         }
-
-        retries += 1;
-        if retries > cfg.max_retries {
-            return Err(TftpError::Protocol("Transfer timed out".into()));
-        }
-        debug!("TFTP: Retrying block {block_num} to {target_addr}");
     }
 }
 
@@ -491,8 +513,7 @@ async fn transfer_file(
         let n = file.read(&mut packet[4..4 + block_size]).await?;
         let packet_slice = &packet[..4 + n];
 
-        send_block_with_retries(session_transport, packet_slice, target_addr, block_num, cfg)
-            .await?;
+        send_until_acked(session_transport, packet_slice, target_addr, block_num, cfg).await?;
 
         if n < block_size {
             break;
@@ -526,7 +547,8 @@ async fn handle_rrq(
     info!("TFTP: Sending {filename} ({file_len} bytes) to {src}");
 
     let session_transport = bind_session_transport(src)?;
-    let block_size = opts.blksize.unwrap_or(cfg.block_size) as usize;
+    // `block_size` caps what a client may negotiate: one that asks for nothing gets 512.
+    let block_size = usize::from(opts.blksize.unwrap_or(DEFAULT_BLKSIZE));
 
     if opts.blksize.is_some() || opts.tsize {
         handle_oack_handshake(
@@ -563,29 +585,7 @@ async fn handle_oack_handshake(
         let _ = write!(&mut oack, "{file_len}\0");
     }
 
-    let mut oack_retries = 0;
-    loop {
-        session_transport.send_to(&oack, target_addr).await?;
-        let mut ack_buf = [0u8; 4];
-        if let Ok(Ok((4, _))) = timeout(
-            Duration::from_secs(cfg.timeout),
-            session_transport.recv_from(&mut ack_buf),
-        )
-        .await
-        {
-            let ack_opcode = u16::from_be_bytes([ack_buf[0], ack_buf[1]]);
-            let ack_block = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
-            if ack_opcode == 4 && ack_block == 0 {
-                return Ok(()); // Client acknowledged OACK with block 0!
-            }
-        } else {
-            oack_retries += 1;
-            if oack_retries > cfg.max_retries {
-                return Err(TftpError::Protocol("OACK transfer timed out".into()));
-            }
-            debug!("TFTP: Retrying OACK to {target_addr}");
-        }
-    }
+    send_until_acked(session_transport, &oack, target_addr, 0, cfg).await
 }
 
 async fn send_error(

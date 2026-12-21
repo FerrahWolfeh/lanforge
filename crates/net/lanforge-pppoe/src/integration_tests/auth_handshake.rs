@@ -35,6 +35,11 @@ struct Bras {
     /// Open LCP but never challenge: a session the concentrator is still tearing down, handed
     /// out again under the same session ID right after a PADT (owner logs, MX204 BNG).
     never_challenge: bool,
+    /// Configure-Reject the client's MRU option and ack only a request without it.
+    reject_mru: bool,
+    /// Once the client acks the opening request, propose PAP instead (the client Naks it), ack
+    /// the client's request, and only then send an acceptable request again.
+    withdraw_first: bool,
 }
 
 fn bras_conf_req(pap: bool) -> Vec<u8> {
@@ -48,7 +53,7 @@ fn bras_conf_req(pap: bool) -> Vec<u8> {
     }
     vec![
         0xc0, 0x21, 0x01, 0x01, 0x00, 0x13, // Conf-Req id 1, len 19
-        0x01, 0x04, 0x05, 0xd4, // MRU 1492
+        0x01, 0x04, 0x05, 0xc8, // MRU 1480
         0x03, 0x05, 0xc2, 0x23, 0x05, // Auth: CHAP-MD5
         0x05, 0x06, 0x87, 0x65, 0x43, 0x21, // Magic
     ]
@@ -76,6 +81,7 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
     let mut challenge_id = 1u8;
     let mut responses = 0u32;
     let mut pap_requests = 0u32;
+    let mut held_request: Option<Vec<u8>> = None;
 
     while let Some(f) = h.recv_session().await {
         if f.len() < 6 {
@@ -88,6 +94,32 @@ async fn run_bras(h: PppoeInertHandle, b: Bras) {
         sleep(b.latency).await;
         let (proto, code, id) = ([f[0], f[1]], f[2], f[3]);
         match (proto, code) {
+            (LCP, 0x01) if b.withdraw_first && !acked_client => held_request = Some(f),
+            (LCP, 0x02) if b.withdraw_first && id == 0x01 => {
+                h.inject_session(vec![
+                    0xc0, 0x21, 0x01, 0x02, 0x00, 0x08, 0x03, 0x04, 0xc0, 0x23, // PAP
+                ])
+                .await;
+            }
+            (LCP, 0x03) if b.withdraw_first && id == 0x02 => {
+                // The client's request is acked before the BRAS asks again: a client still
+                // counting its Ack of request 1 opens LCP while the BRAS is in Req-Sent.
+                if let Some(mut ack) = held_request.take() {
+                    ack[2] = 0x02;
+                    h.inject_session(ack).await;
+                    acked_client = true;
+                }
+                sleep(Duration::from_millis(100)).await;
+                let mut again = bras_conf_req(false);
+                again[3] = 0x03;
+                h.inject_session(again).await;
+            }
+            (LCP, 0x02) if b.withdraw_first && id == 0x03 => got_ack = true,
+            (LCP, 0x01) if b.reject_mru && f.get(6) == Some(&0x01) => {
+                let mut rej = vec![0xc0, 0x21, 0x04, id, 0x00, 0x08];
+                rej.extend_from_slice(&f[6..10]);
+                h.inject_session(rej).await;
+            }
             (LCP, 0x01) => {
                 let mut ack = f.clone();
                 ack[2] = 0x02;
@@ -158,8 +190,13 @@ async fn handshake(b: Bras) -> Result<(), PppoeError> {
         password: "secret".into(),
         auth,
     };
-    let lcp = negotiate_lcp(&session, 1492, auth).await?;
+    let lcp = negotiate_lcp(&session, 1492, auth, None).await?;
     assert_eq!(lcp.auth_method, auth);
+    // RFC 1661 §6.1: the BRAS receives at most its MRU option, so the link sends no more. The
+    // interface took this end's own MRU (1492) as its MTU, and 1481–1492-byte packets were lost.
+    if !b.pap_drop_first {
+        assert_eq!((lcp.mru, lcp.link_mtu()), (1492, 1480));
+    }
     let res = authenticate(&session, &creds, &lcp).await;
     bras.abort();
     res
@@ -256,4 +293,30 @@ async fn a_missing_chap_challenge_ends_the_phase_within_seconds() {
         waited <= Duration::from_secs(6),
         "waited {waited:?} for a Challenge"
     );
+}
+
+/// RFC 1661 §5.4: options the peer Configure-Rejects must be left out of the next request. Only
+/// a rejected Authentication-Protocol was honoured, so a BNG that rejects the MRU option got the
+/// same request until the LCP deadline, and the session never came up.
+#[tokio::test(start_paused = true)]
+async fn lcp_drops_an_option_the_bras_rejects() {
+    handshake(Bras {
+        reject_mru: true,
+        ..Bras::default()
+    })
+    .await
+    .expect("LCP must open without the rejected MRU");
+}
+
+/// RFC 1661 §4.1: a Configure-Request Nak'd after an earlier one was acked takes the peer back to
+/// Req-Sent. The client still counted its first Ack, opened LCP as soon as its own request was
+/// acked, and waited for a Challenge from a BRAS that was not Opened.
+#[tokio::test(start_paused = true)]
+async fn lcp_waits_for_a_new_request_after_naking_one() {
+    handshake(Bras {
+        withdraw_first: true,
+        ..Bras::default()
+    })
+    .await
+    .expect("LCP must open on the request the client acked last");
 }

@@ -8,7 +8,7 @@ use nftables::expr::{
     CT, Expression, Fib, FibFlag, FibResult, Meta, MetaKey, NamedExpression, Payload, PayloadField,
     Prefix, TcpOption,
 };
-use nftables::schema::{Chain, FlowTable, FlushObject, NfCmd, NfListObject, Nftables, Rule, Table};
+use nftables::schema::{Chain, FlowTable, NfListObject, Nftables, Rule, Table};
 use nftables::stmt::{
     Counter, Flow, Limit, Mangle, Match, NAT, NATFamily, Operator, SetOp, Statement,
 };
@@ -21,6 +21,17 @@ use tracing::warn;
 
 fn is_external_zone(name: &str) -> bool {
     name == "external" || name == "wan"
+}
+
+/// A rule comment as nft takes it: past 128 bytes `nft` refuses (or aborts on) the whole batch,
+/// so a long description would keep the old ruleset forever. Cut at a character boundary.
+fn rule_comment(comment: &str) -> Cow<'static, str> {
+    const MAX: usize = 128;
+    let mut end = comment.len().min(MAX);
+    while !comment.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(comment[..end].to_string())
 }
 
 const fn protocol_l4_names(proto: L4Protocol) -> &'static [&'static str] {
@@ -40,6 +51,8 @@ pub struct RulesetBuilder<'a> {
     /// Current addresses of the devices port forwards name (`dev:`); a device missing here has
     /// none to forward to.
     device_addrs: Option<&'a HashMap<DeviceIdentifier, ForwardAddrs>>,
+    /// The lockdown ruleset: nothing from the WAN is forwarded, echo requests included.
+    lockdown: bool,
 }
 
 impl<'a> RulesetBuilder<'a> {
@@ -51,6 +64,7 @@ impl<'a> RulesetBuilder<'a> {
             primary_lan: None,
             dynamic_ports: &[],
             device_addrs: None,
+            lockdown: false,
         }
     }
 
@@ -154,6 +168,21 @@ impl<'a> RulesetBuilder<'a> {
                     && !ifaces.iter().any(|i| i == lan)
                 {
                     ifaces.push(lan.to_string());
+                }
+            }
+        }
+        ifaces
+    }
+
+    /// The interfaces of the WAN zone, whichever of its names (`external`, or `wan` in older
+    /// files) it has: only `external` was looked up, so a `wan` zone got no masquerade.
+    #[must_use]
+    pub fn resolve_external_interfaces(&self) -> Vec<String> {
+        let mut ifaces = Vec::new();
+        for zone in self.cfg.zones.iter().filter(|z| z.is_external()) {
+            for iface in self.resolve_zone_interfaces(&zone.name) {
+                if !ifaces.contains(&iface) {
+                    ifaces.push(iface);
                 }
             }
         }
@@ -881,74 +910,95 @@ impl<'a> RulesetBuilder<'a> {
         }
     }
 
+    /// Forwarded ICMP: error messages (PMTUD needs Packet Too Big, RFC 4890 §4.3.1) from anywhere;
+    /// an echo request only from the WAN (D-26). Between internal zones an echo follows the zone
+    /// matrix, so an isolated zone cannot ping the others; echo replies are `established`. The
+    /// lockdown forwards no echo request from the WAN either.
     #[allow(clippy::ptr_arg)]
-    fn build_forward_icmp(batch: &mut Batch<'static>, table: &Cow<'static, str>) {
-        // Forward: Essential ICMPv4 (Destination Unreachable, Time Exceeded, Echo Request/Reply)
-        for icmp_type in [
-            "destination-unreachable",
-            "time-exceeded",
-            "echo-request",
-            "echo-reply",
-        ] {
+    fn build_forward_icmp(&self, batch: &mut Batch<'static>, table: &Cow<'static, str>) {
+        let v4 = || {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
+                    PayloadField {
+                        protocol: "ip".into(),
+                        field: "protocol".into(),
+                    },
+                ))),
+                right: Expression::String("icmp".into()),
+                op: Operator::EQ,
+            })
+        };
+        let v6 = || {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Meta(Meta {
+                    key: MetaKey::L4proto,
+                })),
+                right: Expression::String("ipv6-icmp".into()),
+                op: Operator::EQ,
+            })
+        };
+        let type_is = |protocol: &'static str, name: &'static str| {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
+                    PayloadField {
+                        protocol: protocol.into(),
+                        field: "type".into(),
+                    },
+                ))),
+                right: Expression::String(name.into()),
+                op: Operator::EQ,
+            })
+        };
+
+        for name in ["destination-unreachable", "time-exceeded"] {
             batch.add(Self::make_rule(
                 table,
                 "forward",
-                vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "ip".into(),
-                                field: "protocol".into(),
-                            },
-                        ))),
-                        right: Expression::String("icmp".into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "icmp".into(),
-                                field: "type".into(),
-                            },
-                        ))),
-                        right: Expression::String(icmp_type.into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Accept(None),
-                ],
+                vec![v4(), type_is("icmp", name), Statement::Accept(None)],
             ));
         }
-
-        // Forward: Essential ICMPv6 (RFC 4890 - PMTUD Packet Too Big, Destination Unreachable, Time Exceeded, Param Problem, Echo)
-        for icmpv6_type in [
+        for name in [
             "destination-unreachable",
             "packet-too-big",
             "time-exceeded",
             "parameter-problem",
-            "echo-request",
-            "echo-reply",
         ] {
             batch.add(Self::make_rule(
                 table,
                 "forward",
+                vec![v6(), type_is("icmpv6", name), Statement::Accept(None)],
+            ));
+        }
+
+        if self.lockdown {
+            return;
+        }
+        let mut wan_ifaces: Vec<String> = Vec::new();
+        for zone in self.cfg.zones.iter().filter(|z| z.faces_wan()) {
+            for iface in self.resolve_zone_interfaces(&zone.name) {
+                if !wan_ifaces.contains(&iface) {
+                    wan_ifaces.push(iface);
+                }
+            }
+        }
+        for wan in &wan_ifaces {
+            batch.add(Self::make_rule(
+                table,
+                "forward",
                 vec![
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Meta(Meta {
-                            key: MetaKey::L4proto,
-                        })),
-                        right: Expression::String("ipv6-icmp".into()),
-                        op: Operator::EQ,
-                    }),
-                    Statement::Match(Match {
-                        left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
-                            PayloadField {
-                                protocol: "icmpv6".into(),
-                                field: "type".into(),
-                            },
-                        ))),
-                        right: Expression::String(icmpv6_type.into()),
-                        op: Operator::EQ,
-                    }),
+                    Self::iifname_is(wan),
+                    v4(),
+                    type_is("icmp", "echo-request"),
+                    Statement::Accept(None),
+                ],
+            ));
+            batch.add(Self::make_rule(
+                table,
+                "forward",
+                vec![
+                    Self::iifname_is(wan),
+                    v6(),
+                    type_is("icmpv6", "echo-request"),
                     Statement::Accept(None),
                 ],
             ));
@@ -1087,6 +1137,37 @@ impl<'a> RulesetBuilder<'a> {
             policy: Some(forward_policy),
         }));
 
+        // MSS clamping comes first: every accept below ends evaluation, so a clamp after them
+        // missed the SYN of a port forward or pinhole and every SYN-ACK (`established`).
+        if has_mtu_fix {
+            Self::add_mss_clamping_rules(batch, table, "forward");
+        }
+
+        // Flowtable offload before the established accept, which would end evaluation first: the
+        // kernel only offloads a confirmed connection, so this never lets a new one bypass the
+        // rules below.
+        if has_flowtable {
+            for proto in ["tcp", "udp"] {
+                batch.add(Self::make_rule(
+                    table,
+                    "forward",
+                    vec![
+                        Statement::Match(Match {
+                            left: Expression::Named(NamedExpression::Meta(Meta {
+                                key: MetaKey::L4proto,
+                            })),
+                            right: Expression::String(proto.into()),
+                            op: Operator::EQ,
+                        }),
+                        Statement::Flow(Flow {
+                            op: SetOp::Add,
+                            flowtable: format!("@{flowtable_name}").into(),
+                        }),
+                    ],
+                ));
+            }
+        }
+
         // Rule: ct state established,related accept
         batch.add(Self::make_rule(
             table,
@@ -1129,38 +1210,10 @@ impl<'a> RulesetBuilder<'a> {
         // DNAT and explicit pinholes
         self.build_forward_dnat_and_pinholes(batch, table, internal_ifaces);
 
-        // Flowtable offload in forward chain
-        if has_flowtable {
-            for proto in ["tcp", "udp"] {
-                batch.add(Self::make_rule(
-                    table,
-                    "forward",
-                    vec![
-                        Statement::Match(Match {
-                            left: Expression::Named(NamedExpression::Meta(Meta {
-                                key: MetaKey::L4proto,
-                            })),
-                            right: Expression::String(proto.into()),
-                            op: Operator::EQ,
-                        }),
-                        Statement::Flow(Flow {
-                            op: SetOp::Add,
-                            flowtable: format!("@{flowtable_name}").into(),
-                        }),
-                    ],
-                ));
-            }
-        }
-
         self.build_forward_vowifi_bypass(batch, table, internal_ifaces);
 
         // ICMP / ICMPv6
-        Self::build_forward_icmp(batch, table);
-
-        // MSS clamping
-        if has_mtu_fix {
-            Self::add_mss_clamping_rules(batch, table, "forward");
-        }
+        self.build_forward_icmp(batch, table);
 
         // Zone forwarding matrix
         self.build_forward_zone_matrix(batch, table);
@@ -1229,7 +1282,7 @@ impl<'a> RulesetBuilder<'a> {
 
             for iface in &src_ifaces {
                 for &proto in protos {
-                    Self::add_dnat_rule(batch, table, iface, proto, pf, target);
+                    Self::add_dnat_rule(batch, table, iface, proto, pf, target, false);
                 }
             }
 
@@ -1237,7 +1290,7 @@ impl<'a> RulesetBuilder<'a> {
             if pf.enable_hairpin {
                 for int_iface in internal_ifaces {
                     for &proto in protos {
-                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target);
+                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target, true);
                     }
                 }
             }
@@ -1251,7 +1304,7 @@ impl<'a> RulesetBuilder<'a> {
         table: &Cow<'static, str>,
         internal_ifaces: &[String],
     ) {
-        let external_ifaces = self.resolve_zone_interfaces("external");
+        let external_ifaces = self.resolve_external_interfaces();
         let has_hairpin = self.cfg.port_forwards.iter().any(|p| p.enable_hairpin);
         let has_masquerade =
             !external_ifaces.is_empty() || self.cfg.zones.iter().any(|z| z.masquerade);
@@ -1300,8 +1353,10 @@ impl<'a> RulesetBuilder<'a> {
 
         // Zones with explicit masquerade enabled
         for zone in &self.cfg.zones {
-            if zone.masquerade && zone.name != "external" && zone.name != "wan" {
-                for iface in &zone.interfaces {
+            if zone.masquerade && !zone.is_external() {
+                // Through the same checks as every other zone interface: a bare `*` refused the
+                // whole ruleset.
+                for iface in self.resolve_zone_interfaces(&zone.name) {
                     batch.add(Self::make_rule(
                         table,
                         "postrouting",
@@ -1317,7 +1372,7 @@ impl<'a> RulesetBuilder<'a> {
                                 left: Expression::Named(NamedExpression::Meta(Meta {
                                     key: MetaKey::Oifname,
                                 })),
-                                right: Expression::String(iface.clone().into()),
+                                right: Expression::String(iface.into()),
                                 op: Operator::EQ,
                             }),
                             Statement::Masquerade(None),
@@ -1384,6 +1439,23 @@ impl<'a> RulesetBuilder<'a> {
         self.build_postrouting_nat(batch, table, internal_ifaces);
     }
 
+    /// `add table` + `delete table` + `add table`: the table is rebuilt from nothing in the same
+    /// transaction (a failure keeps the old one). A `flush table` only empties the chains: a base
+    /// chain the new ruleset declares with another priority (full and minimal mode) makes the
+    /// kernel refuse the whole batch, and a chain the new ruleset no longer has (`input` in
+    /// minimal mode) stays hooked with its old policy.
+    #[allow(clippy::ptr_arg)]
+    fn fresh_table(batch: &mut Batch<'static>, table: &Cow<'static, str>) {
+        let table = || Table {
+            family: NfFamily::INet,
+            name: table.clone(),
+            handle: None,
+        };
+        batch.add(NfListObject::Table(table()));
+        batch.delete(NfListObject::Table(table()));
+        batch.add(NfListObject::Table(table()));
+    }
+
     /// Compiles the complete declarative ruleset.
     #[must_use]
     pub fn build(&self) -> Nftables<'static> {
@@ -1394,17 +1466,8 @@ impl<'a> RulesetBuilder<'a> {
         };
         let mut batch = Batch::new();
 
-        // 1. Table: Add if not exists, then flush all previous chains/rules in table
-        batch.add(NfListObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        }));
-        batch.add_cmd(NfCmd::Flush(FlushObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        })));
+        // 1. Table: built from scratch in the same transaction
+        Self::fresh_table(&mut batch, &table);
 
         if !self.cfg.enabled || self.cfg.mode == FirewallMode::Disabled {
             return batch.to_nftables();
@@ -1508,11 +1571,14 @@ impl<'a> RulesetBuilder<'a> {
             .cloned()
             .collect();
 
-        RulesetBuilder::new(&cfg)
-            .with_active_wan(self.active_wan)
-            .with_primary_lan(self.primary_lan)
-            .with_dynamic_ports(&dynamic_ports)
-            .build()
+        RulesetBuilder {
+            lockdown: true,
+            ..RulesetBuilder::new(&cfg)
+                .with_active_wan(self.active_wan)
+                .with_primary_lan(self.primary_lan)
+                .with_dynamic_ports(&dynamic_ports)
+        }
+        .build()
     }
 
     #[allow(clippy::ptr_arg)]
@@ -1555,7 +1621,7 @@ impl<'a> RulesetBuilder<'a> {
                 .into(),
                 handle: None,
                 index: None,
-                comment: comment.map(|c| c.to_string().into()),
+                comment: comment.map(rule_comment),
             }));
         }
     }
@@ -1563,8 +1629,10 @@ impl<'a> RulesetBuilder<'a> {
     /// One IPv4 port forward on `iface`: only traffic addressed to this router itself
     /// (`fib daddr type local`) is rewritten. Without it the WAN rule caught traffic routed to
     /// other addresses and the hairpin rule caught every LAN connection to that port of any
-    /// internet host.
-    #[allow(clippy::ptr_arg)]
+    /// internet host. A hairpin rule also skips the addresses of the interface the packet came in
+    /// on (`fib daddr . iif type != local`): `type local` alone took the router's own LAN address,
+    /// so a forward of port 22 or 8088 sent the LAN's connections to the router to the target.
+    #[allow(clippy::ptr_arg, clippy::too_many_arguments)]
     fn add_dnat_rule(
         batch: &mut Batch<'static>,
         table: &Cow<'static, str>,
@@ -1572,7 +1640,18 @@ impl<'a> RulesetBuilder<'a> {
         proto: &'static str,
         rule: &PortForwardRule,
         target: Ipv4Addr,
+        hairpin: bool,
     ) {
+        let not_on_iif = hairpin.then(|| {
+            Statement::Match(Match {
+                left: Expression::Named(NamedExpression::Fib(Fib {
+                    result: FibResult::Type,
+                    flags: [FibFlag::Daddr, FibFlag::Iif].into_iter().collect(),
+                })),
+                right: Expression::String("local".into()),
+                op: Operator::NEQ,
+            })
+        });
         batch.add(NfListObject::Rule(Rule {
             family: NfFamily::INet,
             table: table.clone(),
@@ -1593,6 +1672,10 @@ impl<'a> RulesetBuilder<'a> {
                     right: Expression::String("local".into()),
                     op: Operator::EQ,
                 }),
+            ]
+            .into_iter()
+            .chain(not_on_iif)
+            .chain([
                 Statement::Match(Match {
                     left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(
                         PayloadField {
@@ -1609,11 +1692,12 @@ impl<'a> RulesetBuilder<'a> {
                     port: Some(Expression::Number(u32::from(rule.internal_port))),
                     flags: None,
                 })),
-            ]
+            ])
+            .collect::<Vec<_>>()
             .into(),
             handle: None,
             index: None,
-            comment: rule.comment.as_ref().map(|c| c.clone().into()),
+            comment: rule.comment.as_deref().map(rule_comment),
         }));
     }
 
@@ -1682,7 +1766,7 @@ impl<'a> RulesetBuilder<'a> {
 
     #[allow(clippy::ptr_arg)]
     fn build_minimal_postrouting(&self, batch: &mut Batch<'static>, table: &Cow<'static, str>) {
-        let external_ifaces = self.resolve_zone_interfaces("external");
+        let external_ifaces = self.resolve_external_interfaces();
         if external_ifaces.is_empty() {
             return;
         }
@@ -1733,16 +1817,7 @@ impl<'a> RulesetBuilder<'a> {
     ) -> Nftables<'static> {
         let mut batch = Batch::new();
 
-        batch.add(NfListObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        }));
-        batch.add_cmd(NfCmd::Flush(FlushObject::Table(Table {
-            family: NfFamily::INet,
-            name: table.clone(),
-            handle: None,
-        })));
+        Self::fresh_table(&mut batch, table);
 
         let flowtable_name = "f";
         let has_flowtable = self.cfg.flow_offload && !flow_devices.is_empty();

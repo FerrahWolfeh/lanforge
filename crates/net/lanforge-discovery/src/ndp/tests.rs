@@ -214,7 +214,7 @@ async fn neighbour_events_are_batched_and_flushed_in_order() {
 }
 
 /// Real time: staleness is judged against the wall clock, so a paused tokio clock never pings.
-/// The ping sweep belongs to the serving instance. It was a detached task: a stopped Discovery
+/// The ping sweep belongs to the serving instance (and survives `ping_interval_secs = 0`). It was a detached task: a stopped Discovery
 /// kept pinging (and holding its raw sockets), and every restart added one more sweep.
 #[tokio::test]
 async fn stop_ends_the_ping_sweep() {
@@ -237,7 +237,8 @@ async fn stop_ends_the_ping_sweep() {
     let cfg = MonitorConfig {
         enabled: true,
         ping_enabled: true,
-        ping_interval_secs: 1,
+        // 0 is taken as the 1 s minimum; it panicked the sweep.
+        ping_interval_secs: 0,
         batch_interval_ms: 50,
         ..Default::default()
     };
