@@ -126,7 +126,19 @@ async fn dns_requests_wait_through_a_restart() {
         "{:?}",
         answer.err()
     );
+
+    // A daemon shutdown has no next instance: a request fails at once instead of holding its
+    // sender (the DB worker's last flush) for the whole request timeout.
+    ctx.terminate();
     run.stop().await;
+    let handle = ctx.dns_handle().expect("DNS handle registered");
+    let answer = timeout(
+        Duration::from_secs(1),
+        handle.send_request(DnsRequest::Stats),
+    )
+    .await
+    .expect("a request after a daemon shutdown fails at once");
+    assert!(answer.is_err(), "{answer:?}");
 }
 
 /// `DnsHandle` requests were served one at a time: a diagnostic query stuck on a silent
