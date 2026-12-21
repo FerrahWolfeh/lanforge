@@ -672,7 +672,12 @@ impl AsyncService for DnsService {
             }
         }
         let _ = mpsc_stop_tx.send(());
-        if let Ok(rx) = mpsc_worker.await {
+        // Parked for the next instance only while the daemon runs: at a daemon shutdown none
+        // comes, and a parked queue held the DB worker's last request (lifetime stats) for the
+        // whole request timeout, past the DB's own shutdown timeout. Dropped, requests fail now.
+        if let Ok(rx) = mpsc_worker.await
+            && ctx.is_running()
+        {
             ctx.return_dns_requests(rx);
         }
         // The workers are gone: write the repeat counts still open, none is lost on a stop.
