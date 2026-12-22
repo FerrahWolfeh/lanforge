@@ -203,7 +203,7 @@ impl Daemon {
             #[cfg(feature = "dhcp")]
             async [ctx, cfg] => Dhcpv6Service::new(cfg.to_dhcpv6_config(), ctx),
             #[cfg(feature = "dhcp")]
-            async [rt_handle] => PdService::new(KernelHost::new(rt_handle)),
+            async [] => PdService::new(KernelHost),
 
             // 5. Application Services (DNS, API, TFTP)
             #[cfg(feature = "dns")]

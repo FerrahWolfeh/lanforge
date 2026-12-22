@@ -21,6 +21,7 @@ use rtnetlink::packet_route::route::{
     RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteType,
 };
 use rtnetlink::{Error, Handle, RouteMessageBuilder};
+use std::io;
 use std::net::{IpAddr, Ipv6Addr};
 use tokio::time::Instant;
 
@@ -98,23 +99,34 @@ impl Found {
 }
 
 /// The running kernel, over rtnetlink.
-#[derive(Debug, Clone)]
-pub struct KernelHost {
-    handle: Handle,
-}
+#[derive(Debug, Clone, Copy)]
+pub struct KernelHost;
 
 impl KernelHost {
-    #[must_use]
-    pub const fn new(handle: Handle) -> Self {
-        Self { handle }
-    }
-
     /// Makes the LAN interface `ifindex` carry `want` and nothing else of ours. Returns how many
     /// changes that took: 0 when the kernel was already right.
     ///
     /// A prefix that `want` replaces stays on the interface, deprecated, for up to 2 h: LAN hosts
     /// may still be talking to the router on it. With no `want` everything of ours goes.
-    pub async fn ensure(&self, ifindex: u32, want: Option<&LanPrefix>) -> Result<usize, Error> {
+    ///
+    /// Uses a netlink socket of its own: the kernel refuses a second dump on one that is still
+    /// answering the first, and the daemon's shared socket belongs to discovery.
+    pub async fn ensure(&self, ifindex: u32, want: Option<&LanPrefix>) -> io::Result<usize> {
+        let (connection, handle, _) = rtnetlink::new_connection()?;
+        let connection = tokio::spawn(connection);
+        let done = Ensure { handle }.run(ifindex, want).await;
+        connection.abort();
+        done.map_err(io::Error::other)
+    }
+}
+
+/// One run of [`KernelHost::ensure`].
+struct Ensure {
+    handle: Handle,
+}
+
+impl Ensure {
+    async fn run(&self, ifindex: u32, want: Option<&LanPrefix>) -> Result<usize, Error> {
         let mut changes = self.ensure_route(want.map(|w| w.delegated)).await?;
 
         let mut present = false;
@@ -266,9 +278,7 @@ mod tests {
         sh("ip -6 route add unreachable 2001:db8:100::/56 proto static metric 1024");
         let ifindex = sys::if_name_to_index("d0").unwrap();
 
-        let (conn, handle, _) = rtnetlink::new_connection().unwrap();
-        tokio::spawn(conn);
-        let host = KernelHost::new(handle);
+        let host = KernelHost;
         let want = |prefix: &str, prefix_len, valid| {
             let now = Instant::now();
             let lease = PdLease {
