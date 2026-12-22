@@ -158,7 +158,9 @@ impl Ensure {
             self.set_address(ifindex, w.gua).await?;
             changes += 1;
         }
-        for (found, msg) in stale {
+        // Oldest first (the kernel lists the newest first): while the addresses go one by one, no
+        // replaced prefix may look like the LAN's.
+        for (found, msg) in stale.into_iter().rev() {
             if want.is_none() {
                 self.handle.address().del(msg).execute().await?;
             } else if found.preferred > 0 {
@@ -249,8 +251,9 @@ fn own_unreachable(msg: &RouteMessage) -> Option<(Ipv6Addr, u8)> {
 mod tests {
     use super::*;
     use lanforge_transport::sys;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
+    use tokio::time::sleep;
 
     fn sh(cmd: &str) -> String {
         let out = Command::new("sh").args(["-c", cmd]).output().unwrap();
@@ -343,8 +346,25 @@ mod tests {
         assert_eq!(host.ensure(ifindex, Some(&ending)).await.unwrap(), 1);
         assert!(addrs().contains("2001:db8:200::ff:fe00:1/64"));
 
-        // No lease.
+        // No lease: the replaced address goes first.
+        let mut monitor = Command::new("ip")
+            .args(["-6", "-o", "monitor", "address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        sleep(Duration::from_millis(100)).await;
         assert_eq!(host.ensure(ifindex, None).await.unwrap(), 2);
+        sleep(Duration::from_millis(100)).await;
+        monitor.kill().unwrap();
+        let seen = String::from_utf8(monitor.wait_with_output().unwrap().stdout).unwrap();
+        let deleted = |prefix: &str| {
+            let is_it = |l: &str| l.starts_with("Deleted") && l.contains(prefix);
+            seen.lines().position(is_it).expect(&seen)
+        };
+        assert!(
+            deleted("2001:db8:100::") < deleted("2001:db8:200::"),
+            "{seen}"
+        );
         assert!(!addrs().contains("ff:fe00:1/64"), "{}", addrs());
         assert_eq!(host.ensure(ifindex, None).await.unwrap(), 0);
         assert_os_untouched();
