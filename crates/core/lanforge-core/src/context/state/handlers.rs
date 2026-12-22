@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
+use tokio::time::Instant;
 
 use crate::bus::{
     AdminChange, DeviceEvent, EventVec, LanforgeEvent, NetworkChange, NetworkEvent,
@@ -355,6 +356,7 @@ impl State {
         self.interfaces
             .interface_ips
             .insert(ifindex, merged.clone());
+        self.interfaces.learned_at.insert(ifindex, Instant::now());
         let mut events: EventVec = vec![LanforgeEvent::Network(NetworkEvent::InterfaceUpdated {
             ifindex,
         })]
