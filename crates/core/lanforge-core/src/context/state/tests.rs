@@ -1597,4 +1597,11 @@ async fn the_delegation_decides_the_lan_gua_not_the_kernel() {
     assert_eq!(prefix_changes(), [None]);
     kernel(Some("2001:db8:1::1"));
     assert_eq!(prefix_changes(), [prefix("2001:db8:1::")]);
+
+    // The client died without a word: its lease counts until the kernel drops the address.
+    lease(Some("2001:db8:2::1"));
+    assert_eq!(prefix_changes(), [prefix("2001:db8:2::")]);
+    advance(Duration::from_millis(7_199_900)).await;
+    kernel(None);
+    assert_eq!(prefix_changes(), [None]);
 }

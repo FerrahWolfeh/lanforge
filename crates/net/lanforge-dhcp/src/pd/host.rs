@@ -46,9 +46,12 @@ impl LanPrefix {
     /// The LAN interface takes subnet 0 and the EUI-64 of its MAC.
     #[must_use]
     pub fn new(lease: &PdLease, mac: &MacAddr, now: Instant) -> Self {
+        // Rounded up: the kernel refuses a valid lifetime of 0, and must not drop the address
+        // before the client says the lease ended.
         let left = |until: Option<Instant>| {
             until.map_or(u32::MAX, |at| {
-                u32::try_from(at.saturating_duration_since(now).as_secs()).unwrap_or(u32::MAX - 1)
+                let millis = at.saturating_duration_since(now).as_millis();
+                u32::try_from(millis.div_ceil(1000)).unwrap_or(u32::MAX - 1)
             })
         };
         Self {
@@ -287,8 +290,8 @@ mod tests {
                 prefix_len,
                 renew_at: None,
                 rebind_at: None,
-                preferred_until: Some(now + Duration::from_secs(valid / 2)),
-                valid_until: Some(now + Duration::from_secs(valid)),
+                preferred_until: Some(now + Duration::from_millis(valid / 2)),
+                valid_until: Some(now + Duration::from_millis(valid)),
             };
             LanPrefix::new(&lease, &MAC, now)
         };
@@ -302,7 +305,7 @@ mod tests {
         };
 
         // First lease.
-        let old = want("2001:db8:100::", 56, 20_000);
+        let old = want("2001:db8:100::", 56, 20_000_000);
         assert_eq!(host.ensure(ifindex, Some(&old)).await.unwrap(), 2);
         let ours = "2001:db8:100::ff:fe00:1/64";
         assert!(addrs().contains(ours), "{}", addrs());
@@ -317,12 +320,12 @@ mod tests {
         assert!(addrs().contains(ours));
 
         // Renewed: only the lifetimes change.
-        let renewed = want("2001:db8:100::", 56, 40_000);
+        let renewed = want("2001:db8:100::", 56, 40_000_000);
         assert_eq!(host.ensure(ifindex, Some(&renewed)).await.unwrap(), 1);
         assert!(addrs().contains("valid_lft 40000sec") || addrs().contains("valid_lft 39999sec"));
 
         // Renumbered, to a lone /64: the old address is deprecated, 2 h at most.
-        let new = want("2001:db8:200::", 64, 20_000);
+        let new = want("2001:db8:200::", 64, 20_000_000);
         host.ensure(ifindex, Some(&new)).await.unwrap();
         assert!(addrs().contains("2001:db8:200::ff:fe00:1/64"));
         let old_line = sh("ip -6 -o addr show dev d0 to 2001:db8:100::/64");
@@ -334,6 +337,11 @@ mod tests {
         assert!(!routes().contains("proto 76"), "{}", routes());
         assert_eq!(host.ensure(ifindex, Some(&new)).await.unwrap(), 0);
         assert_os_untouched();
+
+        // The last moments of a lease are still a lease.
+        let ending = want("2001:db8:200::", 64, 400);
+        assert_eq!(host.ensure(ifindex, Some(&ending)).await.unwrap(), 1);
+        assert!(addrs().contains("2001:db8:200::ff:fe00:1/64"));
 
         // No lease.
         assert_eq!(host.ensure(ifindex, None).await.unwrap(), 2);

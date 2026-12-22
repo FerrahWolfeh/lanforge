@@ -373,8 +373,9 @@ impl State {
             merged.mac = old.mac;
         }
         // A lease that ran out with its client gone (stopped, failing) decides nothing any more.
+        // The kernel reports the expiry once, and its clock may be slightly ahead.
         self.interfaces.delegated.retain(|_, (gua, at)| {
-            gua.valid == u32::MAX || at.elapsed().as_secs() < u64::from(gua.valid)
+            gua.valid == u32::MAX || at.elapsed().as_secs() + 2 < u64::from(gua.valid)
         });
         // With a lease of our own the address on the interface is only its effect: a network
         // manager that wipes it withdraws nothing, and the PD client puts it back.
