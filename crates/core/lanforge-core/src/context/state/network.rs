@@ -1,4 +1,4 @@
-use lanforge_types::update::InterfaceState;
+use lanforge_types::update::{DelegatedGua, InterfaceState};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -41,11 +41,13 @@ impl DhcpPoolStats {
 /// Managed network interface states.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkState {
-    /// Interface configurations indexed by ifindex, as last reported by the kernel. The GUA
-    /// lifetimes in it count from `learned_at`: read them through [`Self::interface_now`].
+    /// Interface configurations indexed by ifindex: what the kernel last reported, with the GUA
+    /// taken from `delegated` where there is one. The GUA lifetimes in it count from `learned_at`: read them through [`Self::interface_now`].
     pub interface_ips: HashMap<u32, InterfaceState>,
-    /// When each entry of `interface_ips` was reported.
+    /// When the GUA lifetimes of each entry of `interface_ips` were learned.
     pub learned_at: HashMap<u32, Instant>,
+    /// GUAs from lanforge's own prefix delegations, and when their lifetimes were learned.
+    pub delegated: HashMap<u32, (DelegatedGua, Instant)>,
     /// Fallback ULA prefix from Router Advertisement.
     pub ra_ula_fallback: Option<Ipv6Addr>,
     /// Fallback GUA prefix from Router Advertisement.
@@ -76,6 +78,7 @@ impl NetworkState {
     pub fn clear(&mut self) {
         self.interface_ips.clear();
         self.learned_at.clear();
+        self.delegated.clear();
         self.ra_ula_fallback = None;
         self.ra_gua_fallback = None;
     }
