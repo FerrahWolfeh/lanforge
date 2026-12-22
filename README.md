@@ -119,10 +119,11 @@ private UDS protocol that is not kept compatible across versions: **always upgra
   PPPoE needs the kernel `pppoe` module and `/dev/ppp`; SQM needs the `sch_cake` / `sch_fq_codel` qdiscs.
 - **Root, or the capabilities** `CAP_NET_ADMIN`, `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE`
   (the shipped systemd unit runs as root with a restricted capability set).
-- **Something else manages the interfaces.** Lanforge never assigns addresses to interfaces: the LAN's
-  IPv4 address, ULA and GUA (for example a prefix obtained through DHCPv6-PD) come from whatever manages
-  the system's interfaces (systemd-networkd, NetworkManager, ifupdown, dhcpcd, ...). Lanforge detects
-  them, advertises and leases from them, and follows them when the ISP renumbers the delegated prefix.
+- **Something else manages the interfaces.** The ports, the LAN's IPv4 address and its ULA come from
+  whatever manages the system's interfaces (NetworkManager, systemd-networkd, ifupdown, ...). Lanforge
+  detects them, advertises and leases from them. The LAN's IPv6 prefix comes from the ISP either through
+  the OS or through lanforge's own DHCPv6-PD client (`[ipv6_pd]`, off by default), and is followed when
+  it changes. Examples: [docs/NETWORK_MANAGERS.md](docs/NETWORK_MANAGERS.md).
 - **SELinux** (Fedora, RHEL): `deploy/install.sh` installs the required policy from `deploy/selinux/`.
 
 ### Conflicting services
@@ -135,6 +136,7 @@ Lanforge takes over ports and duties that other daemons usually hold. Stop or re
 | `dnsmasq`, `unbound`, `pihole-FTL`, ... | DNS (53) and/or DHCP (67) | Disable them on the LAN |
 | `dhcpd`, `kea`, networkd `DHCPServer=` | DHCPv4/v6 server (67, 547) | Disable the server part |
 | `radvd`, networkd `IPv6SendRA=` | Router Advertisements | Disable them |
+| `dhcpcd`, networkd `DHCP=ipv6` on the WAN | DHCPv6-PD client (546) | Disable it, or leave `[ipv6_pd]` off |
 | `pppd` / NetworkManager PPPoE | PPPoE session on the WAN | Let only one of them dial |
 | `firewalld` or other nftables rules | Rules still apply next to Lanforge's own table | Remove or align them |
 

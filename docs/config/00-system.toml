@@ -5,8 +5,8 @@
 iface = "end0"
 # Search domains announced by DHCPv4, DHCPv6 and RA; `lan` is always added.
 search_domains = ["lan", "homelab.local"]
-# The LAN's IPv6 addresses (ULA, GUA) are the interface's own (systemd-networkd, DHCPv6-PD):
-# lanforge detects them and never assigns addresses.
+# The LAN's IPv4 address and ULA are the interface's own (NetworkManager, systemd-networkd):
+# lanforge detects them. The GUA too, unless [ipv6_pd] is enabled.
 # TLS certificate and key shared by DNS-over-TLS/QUIC and HTTPS.
 # tls_cert = "/etc/lanforge/certs/lanforge.crt"
 # tls_key = "/etc/lanforge/certs/lanforge.key"
