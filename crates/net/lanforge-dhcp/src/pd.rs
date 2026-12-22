@@ -9,6 +9,7 @@
 //! confirms or replaces it, so a short outage changes nothing on the LAN.
 
 pub mod host;
+pub mod service;
 
 use dhcproto::v6::{
     DhcpOption, DhcpOptions, IAPD, IAPrefix, Message, MessageType, ORO, OptionCode, Status,
@@ -164,6 +165,11 @@ impl PdClient {
             lease,
             problem: None,
         }
+    }
+
+    /// The length to ask for from the next Solicit on.
+    pub const fn set_hint(&mut self, len: u8) {
+        self.hint = Some(len);
     }
 
     /// The delegation held, if any; expired ones are dropped by [`Self::poll`].
@@ -618,21 +624,21 @@ fn lease_from(ia: &IAPD, p: &IAPrefix, server: &[u8], now: Instant) -> PdLease {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dhcproto::v6::{StatusCode, UnknownOption};
 
     const DUID: [u8; 4] = [0, 3, 0, 1];
     const IAID: u32 = 7;
-    const OLD: &str = "2001:db8:100::";
-    const NEW: &str = "2001:db8:200::";
+    pub const OLD: &str = "2001:db8:100::";
+    pub const NEW: &str = "2001:db8:200::";
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
     }
 
     /// (prefix, length, preferred, valid)
-    type Delegated = (&'static str, u8, u32, u32);
+    pub type Delegated = (&'static str, u8, u32, u32);
 
     /// The client against a scripted server, on a clock moved by hand.
     struct Bench {
@@ -688,7 +694,8 @@ mod tests {
         }
     }
 
-    fn reply(
+    /// A server's answer to `to`, for the client and `IA_PD` it names.
+    pub fn reply(
         to: &Message,
         kind: MessageType,
         prefixes: &[Delegated],
@@ -710,11 +717,15 @@ mod tests {
                 msg: String::new(),
             })
         });
+        let Some(DhcpOption::IAPD(ia)) = to.opts().get(OptionCode::IAPD) else {
+            panic!("no IA_PD in {to:?}");
+        };
+        let client = to.opts().get(OptionCode::ClientId).unwrap().clone();
         let opts = msg.opts_mut();
-        opts.insert(DhcpOption::ClientId(DUID.to_vec()));
+        opts.insert(client);
         opts.insert(DhcpOption::ServerId(vec![9, 9]));
         opts.insert(DhcpOption::IAPD(IAPD {
-            id: IAID,
+            id: ia.id,
             t1: 0,
             t2: 0,
             opts: prefixes.chain(status).collect(),
@@ -723,7 +734,7 @@ mod tests {
     }
 
     /// The prefix a client message names in its `IA_PD`.
-    fn named(msg: &Message) -> Option<(Ipv6Addr, u8)> {
+    pub fn named(msg: &Message) -> Option<(Ipv6Addr, u8)> {
         let Some(DhcpOption::IAPD(ia)) = msg.opts().get(OptionCode::IAPD) else {
             panic!("no IA_PD in {msg:?}");
         };
