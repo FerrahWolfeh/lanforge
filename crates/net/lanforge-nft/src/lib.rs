@@ -11,6 +11,7 @@
 pub mod applier;
 pub mod ruleset;
 pub mod service;
+mod text;
 
 #[cfg(any(test, feature = "inert"))]
 pub use applier::RecordingNft;
