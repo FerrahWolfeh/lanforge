@@ -1563,10 +1563,12 @@ async fn the_delegation_decides_the_lan_gua_not_the_kernel() {
     let lease = |gua: Option<&str>| {
         let _ = ctx.apply(DeviceUpdate::DelegatedGuaChanged {
             ifindex: LAN,
-            gua: gua.map(|a| DelegatedGua {
-                address: a.parse().unwrap(),
-                preferred: 3600,
-                valid: 7200,
+            gua: gua.map(|a| {
+                Box::new(DelegatedGua {
+                    address: a.parse().unwrap(),
+                    preferred: 3600,
+                    valid: 7200,
+                })
             }),
         });
     };

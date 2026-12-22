@@ -175,7 +175,7 @@ impl State {
                 self.handle_interface_ips_changed(ifindex, &state)
             }
             DeviceUpdate::DelegatedGuaChanged { ifindex, gua } => {
-                self.handle_delegated_gua_changed(ifindex, gua)
+                self.handle_delegated_gua_changed(ifindex, gua.map(|gua| *gua))
             }
             DeviceUpdate::TransientHostResolved(update) => {
                 self.handle_transient_host_resolved(update.ip, update.hostname, update.origin)

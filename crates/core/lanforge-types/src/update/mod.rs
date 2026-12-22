@@ -225,6 +225,6 @@ pub enum DeviceUpdate {
     /// one, it decides the interface's GUA, not the kernel's address list.
     DelegatedGuaChanged {
         ifindex: u32,
-        gua: Option<DelegatedGua>,
+        gua: Option<Box<DelegatedGua>>,
     },
 }
