@@ -49,6 +49,7 @@ pub fn patch_sections(
             Section::Firewall => toml::to_string(&cfg.firewall),
             Section::Pppoe => toml::to_string(&cfg.pppoe),
             Section::Traffic => toml::to_string(&cfg.traffic),
+            Section::Ipv6Pd => toml::to_string(&cfg.ipv6_pd),
             Section::Hosts => {
                 #[derive(serde::Serialize)]
                 struct HostsWrapper<'a> {

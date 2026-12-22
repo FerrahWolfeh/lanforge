@@ -97,6 +97,14 @@ impl ClientContext {
                 patch = patch.with_pppoe(configured);
             }
         }
+        if applies(Section::Ipv6Pd) {
+            let (configured, pd_issues) = file.ipv6_pd.checked();
+            issues.extend(log_issues(pd_issues));
+            if ctx.get_ipv6_pd_config() != configured {
+                info!("Reload: [ipv6_pd] changed; applying");
+                patch = patch.with_ipv6_pd(configured);
+            }
+        }
         if applies(Section::Traffic) && ctx.get_traffic_config().as_ref() != Some(&file.traffic) {
             info!("Reload: [traffic] changed; applying");
             patch = patch.with_traffic(file.traffic.clone());

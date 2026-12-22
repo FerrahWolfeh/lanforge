@@ -211,6 +211,10 @@ impl Bootstrapper {
             Ok(links) => ctx.restore_linked_addresses(links),
             Err(e) => warn!("Could not read the saved linked addresses: {e}"),
         }
+        match db.load_delegation() {
+            Ok(record) => ctx.restore_delegation(record),
+            Err(e) => warn!("Could not read the saved prefix delegation: {e}"),
+        }
         // `[hosts]` is the static hosts' only source: the table follows it.
         if let Some(hosts) = cfg.static_hosts.as_ref() {
             let issues = log_issues(ctx.apply_static_hosts(hosts));
@@ -344,7 +348,8 @@ impl Bootstrapper {
             patch = patch
                 .with_dhcp_v4_pools(cfg.dhcp.v4_pools.clone())
                 .with_dhcp_v6_pools(cfg.dhcp.v6_pools.clone())
-                .with_dhcp_options(cfg.dhcp.options.clone());
+                .with_dhcp_options(cfg.dhcp.options.clone())
+                .with_ipv6_pd(cfg.ipv6_pd);
         }
         #[cfg(feature = "ra")]
         {

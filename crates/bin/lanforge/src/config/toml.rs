@@ -15,6 +15,8 @@ use lanforge_pppoe::config::PppoeConfig;
 use lanforge_tftp::config::TftpConfig;
 #[cfg(feature = "tftp")]
 use lanforge_types::network::dhcp::TftpOptions;
+#[cfg(feature = "dhcp")]
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 #[cfg(feature = "ra")]
 use lanforge_types::network::ra::RaServerConfig;
 #[cfg(feature = "uds")]
@@ -81,6 +83,8 @@ pub struct TomlConfig {
     pub firewall: lanforge_nft::FirewallConfig,
     #[cfg(feature = "traffic")]
     pub traffic: lanforge_traffic::TrafficConfig,
+    #[cfg(feature = "dhcp")]
+    pub ipv6_pd: Ipv6PdConfig,
     /// Problems found while loading the file (set-aside sections), shown to the admin.
     #[serde(skip)]
     pub config_issues: Vec<String>,
@@ -275,6 +279,11 @@ impl From<&ConfigFile> for TomlConfig {
             cfg.pppoe = fc.pppoe.checked().0;
         }
 
+        #[cfg(feature = "dhcp")]
+        {
+            cfg.ipv6_pd = fc.ipv6_pd.checked().0;
+        }
+
         // Entries the file gets wrong are left out (reported by `load_toml`).
         #[cfg(feature = "nft")]
         {
@@ -329,7 +338,10 @@ pub fn load_toml(path: &str) -> TomlConfig {
             #[cfg(feature = "nft")]
             cfg.config_issues.extend(file_cfg.firewall.to_config().1);
             #[cfg(feature = "dhcp")]
-            cfg.config_issues.extend(file_cfg.dhcp.to_config().1);
+            {
+                cfg.config_issues.extend(file_cfg.dhcp.to_config().1);
+                cfg.config_issues.extend(file_cfg.ipv6_pd.checked().1);
+            }
             #[cfg(feature = "ra")]
             cfg.config_issues.extend(file_cfg.ra.to_config().1);
             #[cfg(feature = "pppoe")]

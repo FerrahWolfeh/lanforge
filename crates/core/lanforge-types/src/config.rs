@@ -12,6 +12,7 @@ use crate::network::dns::AdblockUrlEntry;
 use crate::network::dns::adblock::{AdblockDbConfig, AdblockPolicy, RewriteRule};
 use crate::network::dns::upstream::{UpstreamMode, UpstreamTarget};
 use crate::network::firewall::FirewallConfig;
+use crate::network::ipv6_pd::Ipv6PdConfig;
 use crate::network::pppoe::PppoeConfig;
 use crate::network::ra::{DnsslConfig, RAPrefix, RaServerConfig, RdnssConfig};
 use crate::network::{DnsReverseResolver, ListenConfig, TrafficConfig};
@@ -46,6 +47,7 @@ pub enum ConfigDomain {
     Http,
     Auth,
     DnsAdblockPolicy,
+    Ipv6Pd,
 }
 
 impl ConfigDomain {
@@ -79,6 +81,7 @@ impl ConfigDomain {
             Self::Http => DomainSet::HTTP,
             Self::Auth => DomainSet::AUTH,
             Self::DnsAdblockPolicy => DomainSet::DNS_ADBLOCK_POLICY,
+            Self::Ipv6Pd => DomainSet::IPV6_PD,
         }
     }
 
@@ -112,6 +115,7 @@ impl ConfigDomain {
             Self::Http => "http",
             Self::Auth => "auth",
             Self::DnsAdblockPolicy => "dns_adblock_policy",
+            Self::Ipv6Pd => "ipv6_pd",
         }
     }
 }
@@ -150,6 +154,7 @@ bitflags! {
         const AUTH               = 1 << 24;
         const SITE_DOMAINS       = 1 << 25;
         const DNS_ADBLOCK_POLICY = 1 << 26;
+        const IPV6_PD            = 1 << 27;
     }
 }
 
@@ -162,7 +167,7 @@ impl From<ConfigDomain> for DomainSet {
 impl DomainSet {
     /// Iterates over all active [`ConfigDomain`] elements in this set.
     pub fn domains(self) -> impl Iterator<Item = ConfigDomain> {
-        const ALL: [(ConfigDomain, DomainSet); 26] = [
+        const ALL: [(ConfigDomain, DomainSet); 27] = [
             (ConfigDomain::Pppoe, DomainSet::PPPOE),
             (ConfigDomain::Firewall, DomainSet::FIREWALL),
             (ConfigDomain::Traffic, DomainSet::TRAFFIC),
@@ -192,6 +197,7 @@ impl DomainSet {
                 ConfigDomain::DnsAdblockPolicy,
                 DomainSet::DNS_ADBLOCK_POLICY,
             ),
+            (ConfigDomain::Ipv6Pd, DomainSet::IPV6_PD),
         ];
         ALL.into_iter().filter_map(move |(domain, flag)| {
             if self.contains(flag) {
@@ -328,6 +334,18 @@ impl ConfigSection for PppoeConfig {
             || old.mru != new.mru
         {
             ChangeImpact::Reconnect
+        } else {
+            ChangeImpact::Hot
+        }
+    }
+}
+
+impl ConfigSection for Ipv6PdConfig {
+    const DOMAIN: ConfigDomain = ConfigDomain::Ipv6Pd;
+
+    fn classify(old: &Self, new: &Self) -> ChangeImpact {
+        if old == new {
+            ChangeImpact::None
         } else {
             ChangeImpact::Hot
         }

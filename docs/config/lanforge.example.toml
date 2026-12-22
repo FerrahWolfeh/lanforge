@@ -176,6 +176,13 @@ password = "secret"
 auth = "chap_md5"
 mru = 1492
 
+[ipv6_pd]
+# DHCPv6-PD client: gets the LAN's IPv6 prefix from the ISP. Leave it off if the OS
+# (systemd-networkd) already does.
+enabled = false
+# Prefix length to ask for; whatever the ISP delegates is used.
+prefix_hint = 56
+
 # Static hosts: the table name is the hostname.
 [hosts.nas]
 mac = "02:00:00:00:05:01"

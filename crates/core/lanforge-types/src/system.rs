@@ -162,6 +162,9 @@ pub enum ServiceId {
     // --- Synthetic Graph Nodes (Supervisor/Observer Managed) ---
     Interfaces,
     Wan,
+
+    /// `DHCPv6-PD` client (last: the wire form is positional).
+    Ipv6Pd,
 }
 
 impl ServiceId {
@@ -183,6 +186,7 @@ impl ServiceId {
             Self::Uds => "uds",
             Self::Interfaces => "interfaces",
             Self::Wan => "wan",
+            Self::Ipv6Pd => "ipv6_pd",
         }
     }
 
@@ -209,6 +213,7 @@ impl ServiceId {
         Self::Uds,
         Self::Interfaces,
         Self::Wan,
+        Self::Ipv6Pd,
     ];
 }
 
@@ -244,6 +249,7 @@ impl FromStr for ServiceId {
             "uds" | "control" => Ok(Self::Uds),
             "interfaces" | "ifaces" => Ok(Self::Interfaces),
             "wan" => Ok(Self::Wan),
+            "ipv6_pd" | "ipv6-pd" | "pd" => Ok(Self::Ipv6Pd),
             other => Err(format!("Unknown service '{other}'")),
         }
     }

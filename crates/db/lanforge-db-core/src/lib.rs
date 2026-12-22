@@ -8,6 +8,7 @@ use lanforge_types::identifiers::MacAddr;
 use lanforge_types::logging::LogFilter;
 use lanforge_types::network::Ipv6Prefix;
 use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
+use lanforge_types::network::ipv6_pd::DelegationRecord;
 use lanforge_types::network::{
     Hostname, Ipv6AddrOrSuffix, QueryLogEntry, QueryResult, TrafficHistorySample,
 };
@@ -264,6 +265,7 @@ pub mod config_keys {
     use lanforge_types::identifiers::MacAddr;
     use lanforge_types::logging::LogFilter;
     use lanforge_types::network::Ipv6Prefix;
+    use lanforge_types::network::ipv6_pd::DelegationRecord;
     use std::collections::BTreeMap;
     use std::net::IpAddr;
 
@@ -280,12 +282,16 @@ pub mod config_keys {
     pub const LINKED_ADDRESSES: ConfigKey<BTreeMap<IpAddr, MacAddr>> =
         ConfigKey::new("linked_addresses");
 
+    /// The `DHCPv6-PD` client's DUID and lease.
+    pub const DELEGATION: ConfigKey<DelegationRecord> = ConfigKey::new("delegation");
+
     /// The keys of the config table still in use; any other was left by an older binary.
-    pub const IN_USE: [&str; 4] = [
+    pub const IN_USE: [&str; 5] = [
         LAST_GUA_PREFIX.name(),
         LOG_FILTER.name(),
         NAME_BINDINGS.name(),
         LINKED_ADDRESSES.name(),
+        DELEGATION.name(),
     ];
 }
 
@@ -369,13 +375,19 @@ pub trait ApiTokenStore: Send + Sync {
     ) -> Result<Option<(String, ApiScopes, Option<i64>)>, DbError>;
 }
 
-/// The last LAN GUA prefix seen (state, kept across restarts).
+/// The LAN's IPv6 prefix: the last one seen and our own delegation (state, kept across restarts).
 pub trait PrefixStore: Send + Sync {
     /// Loads the last active GUA prefix from state.
     fn load_last_gua_prefix(&self) -> Result<Option<Ipv6Prefix>, DbError>;
 
     /// Saves the last active GUA prefix to state.
     fn save_last_gua_prefix(&self, prefix: Option<Ipv6Prefix>) -> Result<(), DbError>;
+
+    /// Loads what the `DHCPv6-PD` client kept; empty if it never ran.
+    fn load_delegation(&self) -> Result<DelegationRecord, DbError>;
+
+    /// Saves the `DHCPv6-PD` client's DUID and lease.
+    fn save_delegation(&self, record: &DelegationRecord) -> Result<(), DbError>;
 }
 
 /// The log filter saved through the API, kept across restarts.

@@ -4,6 +4,7 @@ pub mod dns;
 pub mod firewall;
 mod hostname;
 mod ip;
+pub mod ipv6_pd;
 mod listen;
 mod neighbor;
 pub mod pppoe;

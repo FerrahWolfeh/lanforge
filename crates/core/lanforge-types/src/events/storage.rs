@@ -17,4 +17,6 @@ pub enum StorageEvent {
     NameBindingsChanged,
     /// The addresses linked to devices changed (`LanforgeContext::linked_addresses`): save them.
     LinkedAddressesChanged,
+    /// The `DHCPv6-PD` client's identity or lease changed (`LanforgeContext::delegation`): save it.
+    DelegationChanged,
 }

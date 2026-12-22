@@ -1997,7 +1997,7 @@ export type ServiceControlPayload = { action: ServiceAction, };
 /**
  * Canonical strongly-typed identifier for all Lanforge background services.
  */
-export type ServiceId = "db" | "nft" | "pppoe" | "dns" | "dhcp4" | "dhcp6" | "ra" | "traffic" | "tftp" | "discovery" | "mdns" | "http" | "uds" | "interfaces" | "wan";
+export type ServiceId = "db" | "nft" | "pppoe" | "dns" | "dhcp4" | "dhcp6" | "ra" | "traffic" | "tftp" | "discovery" | "mdns" | "http" | "uds" | "interfaces" | "wan" | "ipv6_pd";
 
 /**
  * Represents the operating state of a decoupled service.
@@ -2156,7 +2156,7 @@ export type StopImpactEntry = { id: ServiceId, name: string, outcome: StopOutcom
  */
 export type StopOutcome = "keeps_running" | "degraded" | "paused";
 
-export type StorageEvent = "DbLogClean" | "DbPrune" | "DbReset" | "DbResetCompleted" | "TableDirty" | { "DbWrite": { devices: number, } } | { "SaveTrafficHistory": Array<TrafficHistorySample> } | "NameBindingsChanged" | "LinkedAddressesChanged";
+export type StorageEvent = "DbLogClean" | "DbPrune" | "DbReset" | "DbResetCompleted" | "TableDirty" | { "DbWrite": { devices: number, } } | { "SaveTrafficHistory": Array<TrafficHistorySample> } | "NameBindingsChanged" | "LinkedAddressesChanged" | "DelegationChanged";
 
 /**
  * Unified system configuration export aggregating all persistent database tables.
