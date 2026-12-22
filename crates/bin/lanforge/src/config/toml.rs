@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 
 use std::fs;
 use std::path::Path;
-#[cfg(feature = "tftp")]
 use tracing::{info, warn};
 
 #[cfg(feature = "dhcp")]
