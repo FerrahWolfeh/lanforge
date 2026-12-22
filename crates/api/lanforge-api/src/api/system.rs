@@ -8,6 +8,7 @@ use lanforge_types::network::dhcp::{Dhcpv4Pool, Dhcpv6Pool};
 use lanforge_types::network::firewall::{
     FirewallCommitResponse, FirewallConfig, FirewallStatus, FirewallValidationReport,
 };
+use lanforge_types::network::ipv6_pd::Ipv6PdStatus;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig, RdnssConfig};
 use lanforge_types::network::traffic::{TrafficConfig, TrafficTelemetryResponse};
@@ -387,6 +388,18 @@ impl HttpWrappedResponse for SystemConfigImportResponse {
 
 impl HttpWrappedResponse for PppoeStatusResponse {
     type Wrapper = HttpDataResponse<PppoeStatusResponse>;
+
+    fn wrap(self) -> Self::Wrapper {
+        HttpDataResponse { data: self }
+    }
+
+    fn unwrap(wrapper: Self::Wrapper) -> Self {
+        wrapper.data
+    }
+}
+
+impl HttpWrappedResponse for Ipv6PdStatus {
+    type Wrapper = HttpDataResponse<Ipv6PdStatus>;
 
     fn wrap(self) -> Self::Wrapper {
         HttpDataResponse { data: self }

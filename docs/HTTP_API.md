@@ -432,6 +432,15 @@ This route is unauthenticated alongside `/login` and `/status`. Used by CLI and 
 
 ---
 
+### IPv6 Prefix Client (DHCPv6-PD)
+
+| Method | Path | RPC | Description |
+|:-------|:-----|:----|:-----------|
+| `GET` | `/api/v1/ipv6_pd` | - | Settings, state (and what is wrong), delegated prefix, the LAN's GUA |
+| `POST` | `/api/v1/ipv6_pd` | - | Update `[ipv6_pd]`: `{ "enabled": bool, "prefix_hint": 32..64 }` |
+
+---
+
 ### IPv6 Router Advertisements
 
 | Method | Path | RPC | Description |

@@ -16,6 +16,7 @@ use tokio::task::yield_now;
 use tokio::time::sleep;
 
 use crate::ClientContext;
+use crate::handlers::duration_since_epoch_u64;
 use lanforge_api::api::{
     AllowlistEntry, DeviceRulesResponse, DnsUpstreamConfig, HostConfigEntry, Response,
     SystemConfigExport,
@@ -46,6 +47,9 @@ use lanforge_types::network::dns::upstream::UpstreamProtocol;
 use lanforge_types::network::dns::{QueryLogEntry, QueryResult, TransportProtocol};
 use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallConfig, ForwardTarget, L4Protocol, PortForwardRule,
+};
+use lanforge_types::network::ipv6_pd::{
+    DelegationLease, DelegationLink, DelegationRecord, Ipv6PdConfig,
 };
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
@@ -758,6 +762,49 @@ async fn traffic_dhcp_and_ra_updates_are_written_to_the_config_file() {
         "applied as sent"
     );
 
+    // The prefix client: written, applied, and shown with what is left of its lease.
+    let pd = Ipv6PdConfig {
+        enabled: true,
+        prefix_hint: 60,
+    };
+    let res = client_ctx.handle_update_ipv6_pd(pd).await;
+    assert!(matches!(res, Response::Success(_)), "{res:?}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(ConfigFile::parse(&text).unwrap().ipv6_pd, pd);
+    let lease = |saved_ago: u64| DelegationRecord {
+        duid: vec![0, 4],
+        lease: Some(DelegationLease {
+            server_duid: vec![1],
+            prefix: "2001:db8:100::".parse().unwrap(),
+            prefix_len: 56,
+            saved_at: duration_since_epoch_u64(SystemTime::now()) - saved_ago,
+            renew: None,
+            rebind: None,
+            preferred: Some(3000),
+            valid: Some(4000),
+            link: DelegationLink {
+                ifindex: 5,
+                session: None,
+            },
+        }),
+    };
+    client_ctx.ctx.set_delegation(lease(1000));
+    let Response::Ipv6Pd(shown) = client_ctx.handle_ipv6_pd().await else {
+        panic!("not the prefix client's status");
+    };
+    assert_eq!(shown.config, pd);
+    let delegated = shown.delegated.expect("a live lease");
+    assert_eq!(delegated.prefix_len, 56);
+    assert!(
+        (2990..=3000).contains(&delegated.valid_secs.unwrap()),
+        "{delegated:?}"
+    );
+    client_ctx.ctx.set_delegation(lease(4000));
+    let Response::Ipv6Pd(shown) = client_ctx.handle_ipv6_pd().await else {
+        panic!("not the prefix client's status");
+    };
+    assert_eq!(shown.delegated, None, "expired");
+
     // A prefix the file cannot hold is refused, nothing applied.
     let mut bad = cfg.clone();
     bad.prefixes[0].address = Some("not-ipv6".into());
@@ -826,6 +873,16 @@ async fn refused_updates_write_and_apply_nothing() {
         assert_eq!(ctx.get_ra_server_config(), ra_before, "{name}: applied");
         untouched(name);
     }
+
+    let res = client_ctx
+        .handle_update_ipv6_pd(Ipv6PdConfig {
+            enabled: true,
+            prefix_hint: 65,
+        })
+        .await;
+    assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
+    assert_eq!(ctx.get_ipv6_pd_config(), Ipv6PdConfig::default());
+    untouched("prefix hint 65");
 
     let mut fw = FirewallConfig::default();
     fw.zones.push(fw.zones[0].clone());

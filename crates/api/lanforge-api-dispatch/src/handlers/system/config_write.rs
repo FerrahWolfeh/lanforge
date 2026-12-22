@@ -16,6 +16,7 @@ use lanforge_types::device::{Origin, StaticHost};
 use lanforge_types::identifiers::DeviceIdentifier;
 use lanforge_types::network::dns::adblock::{ClientSelector, RewriteAnswer};
 use lanforge_types::network::firewall::{FirewallConfig, ForwardTarget};
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
 
@@ -248,6 +249,20 @@ impl ClientContext {
             ra.iface = lan_iface;
         }
         self.ctx.apply_config(ConfigPatch::new().with_ra(ra));
+        Ok(persisted)
+    }
+
+    /// Changes the `DHCPv6-PD` client's settings (`[ipv6_pd]`), written before they apply.
+    pub fn change_ipv6_pd(&self, cfg: Ipv6PdConfig) -> Result<Persisted, ChangeError> {
+        let _serial = self.ctx.config_change_lock();
+        if cfg.checked().0 != cfg {
+            return Err(ChangeError::Rejected(format!(
+                "the prefix length must be 32 to 64, not {}",
+                cfg.prefix_hint
+            )));
+        }
+        let persisted = self.persist_config_sections(SectionSet::IPV6_PD, |f| f.ipv6_pd = cfg)?;
+        self.ctx.apply_config(ConfigPatch::new().with_ipv6_pd(cfg));
         Ok(persisted)
     }
 

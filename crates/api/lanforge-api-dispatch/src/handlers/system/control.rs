@@ -1,8 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
 use crate::ClientContext;
+use crate::handlers::duration_since_epoch_u64;
 use lanforge_api::api::{
     Response, ServiceStopImpactResponse, SimpleSuccess, StopImpactEntry, StopOutcome,
 };
@@ -14,10 +15,11 @@ use lanforge_types::{
     network::{
         TrafficConfig,
         firewall::{FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, RulesetFormat},
+        ipv6_pd::{Ipv6PdConfig, Ipv6PdStatus},
         pppoe::PppoeConfig,
         ra::RaServerConfig,
     },
-    system::{ServiceAction, ServiceId},
+    system::{ServiceAction, ServiceId, StateDetail},
 };
 
 impl ClientContext {
@@ -165,6 +167,38 @@ impl ClientContext {
                 message: persisted.message("Router Advertisement configuration"),
             }),
             Err(e) => e.response_in("Router Advertisement configuration not saved"),
+        }
+    }
+
+    pub async fn handle_ipv6_pd(&self) -> Response {
+        let config = self.ctx.get_ipv6_pd_config();
+        let problem = match self.ctx.get_service_detail(ServiceId::Ipv6Pd) {
+            _ if !config.enabled => None,
+            Some(StateDetail::Degraded(reason)) => Some(reason.to_string()),
+            detail => detail.map(|d| d.to_string()),
+        };
+        Response::Ipv6Pd(Box::new(Ipv6PdStatus {
+            config,
+            state: self.ctx.get_service_state(ServiceId::Ipv6Pd),
+            problem,
+            delegated: self
+                .ctx
+                .delegation()
+                .lease
+                .and_then(|l| l.delegated(duration_since_epoch_u64(SystemTime::now()))),
+            lan_gua: self
+                .ctx
+                .target_ifindex()
+                .and_then(|i| self.ctx.get_interface_state(i).gua),
+        }))
+    }
+
+    pub async fn handle_update_ipv6_pd(&self, cfg: Ipv6PdConfig) -> Response {
+        match self.change_ipv6_pd(cfg) {
+            Ok(persisted) => Response::Success(SimpleSuccess {
+                message: persisted.message("IPv6 prefix client configuration"),
+            }),
+            Err(e) => e.response_in("IPv6 prefix client configuration not saved"),
         }
     }
 

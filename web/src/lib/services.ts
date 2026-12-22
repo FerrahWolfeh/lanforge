@@ -189,8 +189,8 @@ const SERVICE_REGISTRY: Record<string, Omit<ServiceMeta, 'id'>> = {
 		tag: 'DHCPv6-PD',
 		proto: 'UDP Port 546',
 		description: 'Gets the IPv6 prefix of the LAN from the ISP',
-		configHref: '/network/pppoe',
-		configLabel: 'PPPoE Settings',
+		configHref: '/network/ipv6',
+		configLabel: 'IPv6 Prefix',
 		icon: GlobeIcon,
 		canControl: true
 	},

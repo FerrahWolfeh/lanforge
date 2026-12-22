@@ -27,6 +27,7 @@
 		"/firewall": "Firewall",
 		"/network/ra": "IPv6 Router Advertisements",
 		"/network/pppoe": "PPPoE WAN",
+		"/network/ipv6": "IPv6 Prefix",
 		"/dns/resolver": "DNS Resolver",
 		"/dns/log": "DNS Query Log",
 		"/dns/rewrites": "DNS Rewrites",

@@ -62,6 +62,7 @@
 		"/network/traffic/tuning": "Hardware NIC Tuning",
 		"/network/ra": "IPv6 RA",
 		"/network/pppoe": "PPPoE",
+		"/network/ipv6": "IPv6 Prefix",
 		"/dns/resolver": "DNS Resolver",
 		"/dns/log": "Query Log",
 		"/dns/rewrites": "DNS Rewrites",

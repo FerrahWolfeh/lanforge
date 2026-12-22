@@ -60,6 +60,8 @@ import type {
 	PppoeStatusResponse,
 	RaServerConfig,
 	RaStatusResponse,
+	Ipv6PdConfig,
+	Ipv6PdStatus,
 	DbStats,
 	GenerateTokenRequest,
 	FirewallConfig,
@@ -772,6 +774,13 @@ export const pppoeConfig = () => get<PppoeConfig>('/pppoe/config');
 export const pppoeUpdateConfig = (cfg: PppoeConfig) => post<void>('/pppoe/config', cfg);
 export const pppoeReconnect = () => post<void>('/pppoe/reconnect');
 export const pppoeDisconnect = () => post<void>('/pppoe/disconnect');
+
+// ---------------------------------------------------------------------------
+// IPv6 prefix client (DHCPv6-PD)
+// ---------------------------------------------------------------------------
+
+export const ipv6Pd = () => get<Ipv6PdStatus>('/ipv6_pd');
+export const ipv6PdUpdate = (cfg: Ipv6PdConfig) => post<void>('/ipv6_pd', cfg);
 
 // ---------------------------------------------------------------------------
 // Router Advertisement (RA)
