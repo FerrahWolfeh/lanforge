@@ -531,7 +531,7 @@ impl State {
 
     #[must_use]
     pub fn get_interface_gua_at(&self, ifindex: u32) -> Option<(Ipv6Addr, u32, u32)> {
-        let state = self.interfaces.interface_ips.get(&ifindex)?;
+        let state = self.interfaces.interface_now(ifindex)?;
         state
             .gua
             .map(|ip| (ip, state.gua_preferred, state.gua_valid))
@@ -539,7 +539,7 @@ impl State {
 
     #[must_use]
     pub fn get_interface_gua_prefix_at(&self, ifindex: u32) -> Option<(Ipv6Prefix, u32, u32)> {
-        let state = self.interfaces.interface_ips.get(&ifindex)?;
+        let state = self.interfaces.interface_now(ifindex)?;
         state
             .gua
             .map(Ipv6Prefix::from_addr)
@@ -548,11 +548,7 @@ impl State {
 
     #[must_use]
     pub fn get_interface_ips(&self, ifindex: u32) -> InterfaceState {
-        self.interfaces
-            .interface_ips
-            .get(&ifindex)
-            .cloned()
-            .unwrap_or_default()
+        self.interfaces.interface_now(ifindex).unwrap_or_default()
     }
 
     #[must_use]

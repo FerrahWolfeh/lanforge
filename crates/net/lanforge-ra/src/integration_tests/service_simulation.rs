@@ -19,7 +19,7 @@ use lanforge_types::network::ra::{
 use lanforge_types::system::{ServiceId, ServiceState};
 use lanforge_types::update::{DeviceUpdate, InterfaceState};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, advance, sleep, timeout};
 
 // Every test runs on paused time: the RA timers (RS delay, 3 s minimum gap, startup burst) and
 // every `timeout` auto-advance, so nothing waits on the wall clock. The transport is the inert
@@ -318,6 +318,15 @@ async fn test_ra_prefix_renumbering_and_deprecation() {
         "LAN prefix must stay preferred"
     );
 
+    // 2a. Later RAs carry what the prefix has left, not what it had when it was learned.
+    advance(Duration::from_secs(100)).await;
+    let ra = next_ra(&handle).await;
+    let (valid, preferred) = lifetimes(&ra, lan_p1).expect("still advertised");
+    assert!(
+        (400..=500).contains(&valid) && preferred == valid - 300,
+        "600/300 s minus the 100 s gone by (and the RA spacing): {valid}/{preferred}"
+    );
+
     // 2b. The OS deprecates the LAN address (preferred 0, still valid: the delegation is being
     // withdrawn). The RA says so; it used to read 0 as "unknown" and advertise 3600 s.
     let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
@@ -334,7 +343,9 @@ async fn test_ra_prefix_renumbering_and_deprecation() {
     });
     let _ = bus.publish(LanforgeEvent::Network(NetworkEvent::RaTriggerRequested));
     let ra = next_ra(&handle).await;
-    assert_eq!(lifetimes(&ra, lan_p1), Some((600, 0)));
+    let (valid, preferred) = lifetimes(&ra, lan_p1).expect("still advertised");
+    assert_eq!(preferred, 0);
+    assert!((590..=600).contains(&valid), "still valid: {valid}");
 
     // 3. The LAN is renumbered: the old prefix is deprecated with what remains of its
     // lifetime (600 s), not stretched to 2 h.

@@ -34,7 +34,7 @@ use std::iter;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::time::timeout;
+use tokio::time::{advance, timeout};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1037,6 +1037,18 @@ async fn test_dhcpv6_static_suffix_follows_renumbered_gua() -> Result<(), Box<dy
         "GUA lease bounded by the PD: {:?}",
         ia_na_addrs(&adv)
     );
+
+    // The bound is what the delegation has left now, not when the prefix was learned: it counts
+    // down, and a renewal of the same prefix (no `PrefixChanged`) raises it again.
+    let solicit = || h.exchange(Dhcpv6PacketBuilder::solicit(duid.clone()).build());
+    advance(Duration::from_secs(1800)).await;
+    let aged = solicit().await.ok_or("no Advertise")?;
+    assert_eq!(lifetimes_of(&aged, old_gua), Some((1800, 5400)));
+    set_lan_gua(&ctx, LAN, server_mac, "2804:bdc:50a7:e800::1");
+    settle().await;
+    let renewed = solicit().await.ok_or("no Advertise")?;
+    assert_eq!(lifetimes_of(&renewed, old_gua), Some((3600, 7200)));
+
     // Until the client renews it keeps the withdrawn GUA as a preferred source address and
     // its IPv6 traffic is black-holed: T1 bounds that outage after a renumber.
     let t1 = ia_na_t1(&adv);

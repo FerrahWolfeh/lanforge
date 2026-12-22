@@ -302,7 +302,6 @@ impl Dhcpv6Service {
                 gua_prefix, pref, val
             );
             server.pool.set_gua_prefix(gua_prefix);
-            server.prefix_lifetimes = Some((pref, val));
 
             // Also pre-allocate static reservations for the newly discovered GUA prefix
             let registry = self.ctx.get_static_registry();
@@ -611,20 +610,13 @@ impl Dhcpv6Service {
             // prefix); `ppp0`'s own prefix changes must never rebase them.
             LanforgeEvent::Network(NetworkEvent::PrefixChanged(details)) => {
                 if served_ifindex == Some(details.ifindex) {
-                    self.handle_prefix_change(server, details.gua, details.preferred, details.valid);
+                    self.handle_prefix_change(server, details.gua);
                 }
             }
         });
     }
 
-    fn handle_prefix_change(
-        &self,
-        server: &mut Dhcpv6Server,
-        gua: Option<Ipv6Prefix>,
-        preferred: u32,
-        valid: u32,
-    ) {
-        server.prefix_lifetimes = Some((preferred, valid));
+    fn handle_prefix_change(&self, server: &mut Dhcpv6Server, gua: Option<Ipv6Prefix>) {
         if let Some(g) = gua {
             let old_gua = server.pool.gua_prefix;
             server.pool.set_gua_prefix(g);

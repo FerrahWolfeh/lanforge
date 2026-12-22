@@ -150,8 +150,6 @@ pub struct Dhcpv6Server {
     pub pool: Ipv6Pool,
     /// DUID (DHCP Unique Identifier) of this server.
     pub server_duid: Duid,
-    /// Learned lifetimes from the `GUA` prefix (`preferred`, `valid`) via `RA`.
-    pub prefix_lifetimes: Option<(u32, u32)>,
     /// Global context for device lookups and state updates.
     pub ctx: LanforgeContext,
     /// Precompiled custom options to avoid runtime string decoding on the packet hot-path.
@@ -174,7 +172,6 @@ impl Dhcpv6Server {
             cfg,
             pool,
             server_duid,
-            prefix_lifetimes: None,
             ctx,
             precompiled_custom_options,
             last_assignments: HashMap::new(),
@@ -188,11 +185,23 @@ impl Dhcpv6Server {
             iter_custom_options(&self.cfg.options, PROTECTED_OPTIONS).collect();
     }
 
-    const fn get_lifetimes(&self) -> (u32, u32) {
+    /// What is left now (`preferred`, `valid`) of the GUA prefix the pool serves; zero once the
+    /// LAN interface no longer has it. `None`: no GUA prefix was ever served.
+    fn prefix_lifetimes(&self) -> Option<(u32, u32)> {
+        let served = self.pool.gua_prefix?;
+        let left = self
+            .served_ifindex
+            .and_then(|ifindex| self.ctx.get_interface_gua_prefix_at(ifindex))
+            .filter(|(prefix, ..)| *prefix == served)
+            .map_or((0, 0), |(_, preferred, valid)| (preferred, valid));
+        Some(left)
+    }
+
+    fn get_lifetimes(&self) -> (u32, u32) {
         let mut preferred = self.cfg.lease_time / 2;
         let mut valid = self.cfg.lease_time;
 
-        if let Some((p, v)) = self.prefix_lifetimes {
+        if let Some((p, v)) = self.prefix_lifetimes() {
             if preferred > p {
                 preferred = p;
             }
@@ -236,7 +245,7 @@ impl Dhcpv6Server {
         match (is_static, in_gua) {
             (true, false) => (u32::MAX, u32::MAX),
             (true, true) => self
-                .prefix_lifetimes
+                .prefix_lifetimes()
                 .unwrap_or_else(|| self.get_lifetimes()),
             (false, _) => self.get_lifetimes(),
         }
@@ -1805,10 +1814,13 @@ mod tests {
         );
 
         let mut srv = dummy_server();
-        srv.prefix_lifetimes = Some((1800, 3600));
+        let gua: Ipv6Addr = "2001:db8:1::1".parse().unwrap();
+        srv.served_ifindex = Some(0);
+        srv.pool.set_gua_prefix(Ipv6Prefix::from_addr(gua));
+        set_lan(&srv, None, Some(gua));
         assert_eq!(
             ia_addr_lifetimes(&mut srv),
-            (1800, 3600),
+            (3600, 3600),
             "capped by the WAN prefix"
         );
     }
