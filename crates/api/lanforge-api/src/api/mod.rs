@@ -7,6 +7,7 @@ use lanforge_types::{
         firewall::{
             FirewallCommitResponse, FirewallConfig, FirewallStatus, FirewallValidationReport,
         },
+        ipv6_pd::Ipv6PdStatus,
         pppoe::PppoeConfig,
         ra::RaServerConfig,
         traffic::TrafficTelemetryResponse,
@@ -123,6 +124,8 @@ pub enum Response {
     RaStatus(Box<RaStatusResponse>),
     /// Router Advertisement runtime configuration response.
     RaConfig(Box<RaServerConfig>),
+    /// DHCPv6-PD client settings and state.
+    Ipv6Pd(Box<Ipv6PdStatus>),
     /// User account details response.
     User(Box<UserResponse>),
     /// List of user accounts response.

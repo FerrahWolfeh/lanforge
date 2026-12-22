@@ -14,6 +14,7 @@
 	import MonitorIcon from "@lucide/svelte/icons/monitor";
 	import BookmarkIcon from "@lucide/svelte/icons/bookmark";
 	import WifiIcon from "@lucide/svelte/icons/wifi";
+	import NetworkIcon from "@lucide/svelte/icons/network";
 	import PlugZapIcon from "@lucide/svelte/icons/plug-zap";
 	import GlobeIcon from "@lucide/svelte/icons/globe";
 	import ActivityIcon from "@lucide/svelte/icons/activity";
@@ -140,6 +141,15 @@
 			icon: PlugZapIcon,
 			action: () => goto("/network/pppoe"),
 			cap: "pppoe"
+		},
+		{
+			id: "page-ipv6",
+			title: "IPv6 Prefix (DHCPv6-PD)",
+			subtitle: "/network/ipv6",
+			keywords: ["ipv6", "prefix", "delegation", "dhcpv6", "pd", "wan", "isp"],
+			category: "Pages & Navigation",
+			icon: NetworkIcon,
+			action: () => goto("/network/ipv6"),
 		},
 		{
 			id: "page-firewall",

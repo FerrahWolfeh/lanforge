@@ -324,6 +324,15 @@ last_flush_secs_ago: number, };
  */
 export type DegradedReason = "upstream_unreachable" | "interface_flapping" | "transport_errors" | { "custom": string };
 
+/**
+ * The prefix the ISP delegated.
+ */
+export type DelegatedPrefix = { prefix: string, prefix_len: number, 
+/**
+ * Seconds until it expires unless renewed; `None` is never.
+ */
+valid_secs: number | null, };
+
 export type DeviceClass = "None" | "Computer" | "Mobile" | "Printer" | "Media" | "IoT" | "Network";
 
 /**
@@ -1261,6 +1270,29 @@ addr: string,
  * Category of the address (e.g., "SLAAC", "ULA", "GUA", "Link-Local").
  */
 kind: IpClassification, };
+
+/**
+ * `[ipv6_pd]`: ask the ISP for an IPv6 prefix and number the LAN from it. Off by default: the
+ * OS (systemd-networkd) may be doing it already.
+ */
+export type Ipv6PdConfig = { enabled: boolean, 
+/**
+ * Prefix length to ask for. Only a wish: whatever the ISP delegates is used.
+ */
+prefix_hint: number, };
+
+/**
+ * The client's settings and what it holds, for the user.
+ */
+export type Ipv6PdStatus = { config: Ipv6PdConfig, state: ServiceState, 
+/**
+ * Why an enabled client is not working as it should.
+ */
+problem: string | null, delegated: DelegatedPrefix | null, 
+/**
+ * The LAN's global address now, whoever put it there.
+ */
+lan_gua: string | null, };
 
 export type Ipv6Prefix = { segments: [number, number, number, number], group: IpClassification, };
 

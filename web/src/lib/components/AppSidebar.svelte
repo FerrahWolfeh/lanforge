@@ -10,6 +10,7 @@
 	import LayoutDashboardIcon from "@lucide/svelte/icons/layout-dashboard";
 	import MonitorIcon from "@lucide/svelte/icons/monitor";
 	import WifiIcon from "@lucide/svelte/icons/wifi";
+	import NetworkIcon from "@lucide/svelte/icons/network";
 	import PlugZapIcon from "@lucide/svelte/icons/plug-zap";
 	import SlidersHorizontalIcon from "@lucide/svelte/icons/sliders-horizontal";
 	import GlobeIcon from "@lucide/svelte/icons/globe";
@@ -73,6 +74,7 @@
 			header: "INTERNET",
 			items: [
 				{ title: "PPPoE WAN", href: "/network/pppoe", icon: PlugZapIcon, cap: "pppoe" },
+				{ title: "IPv6 Prefix", href: "/network/ipv6", icon: NetworkIcon },
 				{ title: "Firewall", href: "/firewall", icon: ShieldIcon, cap: "firewall" },
 				{ title: "Traffic & SQM", href: "/network/traffic", icon: SlidersHorizontalIcon, cap: "traffic" },
 			],

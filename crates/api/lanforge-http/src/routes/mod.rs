@@ -6,6 +6,7 @@ pub mod dns;
 pub mod events;
 pub mod firewall;
 pub mod hosts;
+pub mod ipv6_pd;
 pub mod pppoe;
 pub mod ra;
 pub mod system;
@@ -36,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .nest("/events", events::router())
         .nest("/firewall", firewall::router())
         .nest("/hosts", hosts::router())
+        .nest("/ipv6_pd", ipv6_pd::router())
         .nest("/pppoe", pppoe::router())
         .nest("/ra", ra::router())
         .nest("/traffic", traffic::router());
