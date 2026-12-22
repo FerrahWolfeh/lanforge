@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +40,7 @@ use lanforge_types::network::firewall::{
     ForwardTarget,
 };
 use lanforge_types::network::pppoe::PppoeConfig;
+use lanforge_types::network::snapshot::WanSnapshot;
 use lanforge_types::system::{DegradedReason, DormantReason, ServiceId};
 use nftables::batch::Batch;
 use nftables::helper::NftablesError;
@@ -60,6 +62,8 @@ const FIREWALL_DEPS: &[Edge] = &[
 #[derive(Clone)]
 pub struct NftService<A: NftApplier = KernelNft> {
     active_wan: Option<String>,
+    /// The WAN's IPv4 address, for the hairpin rules.
+    wan_v4: Option<Ipv4Addr>,
     /// Where compiled rulesets go: the kernel, or a recorder in rootless tests.
     applier: A,
     /// Our table is in the kernel (a ruleset or the lockdown was applied, not deleted since).
@@ -113,6 +117,7 @@ impl<A: NftApplier> NftService<A> {
     pub fn with_applier(applier: A) -> Self {
         Self {
             active_wan: None,
+            wan_v4: None,
             applier,
             applied: false,
             apply_failed: false,
@@ -120,6 +125,19 @@ impl<A: NftApplier> NftService<A> {
             compiled: None,
             compiled_addrs: HashMap::new(),
         }
+    }
+
+    /// Takes the WAN's interface and IPv4 address; whether either is new to the ruleset.
+    fn follow_wan(&mut self, ifname: Option<String>, v4: Option<Ipv4Addr>) -> bool {
+        let changed = self.active_wan != ifname || self.wan_v4 != v4;
+        self.active_wan = ifname;
+        self.wan_v4 = v4;
+        changed
+    }
+
+    /// [`Self::follow_wan`] with a snapshot.
+    fn follow_wan_snapshot(&mut self, wan: WanSnapshot) -> bool {
+        self.follow_wan(wan.ifname, wan.v4.map(|(addr, _)| addr))
     }
 
     /// Deletes the table: nothing of ours is left in the kernel.
@@ -298,6 +316,7 @@ impl<A: NftApplier> NftService<A> {
         let primary_lan = ctx.target_interface_name();
         let ruleset = RulesetBuilder::new(cfg)
             .with_active_wan(self.active_wan.as_deref())
+            .with_wan_v4(self.wan_v4)
             .with_primary_lan(primary_lan.as_deref())
             .with_dynamic_ports(dynamic_ports)
             .with_device_addrs(device_addrs)
@@ -507,7 +526,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
         async move {
             // WAN events only report changes: a firewall (re)started while the WAN is already up
             // would otherwise compile without it until the next reconnect.
-            self.active_wan = ctx.wan_snapshot().ifname;
+            self.follow_wan_snapshot(ctx.wan_snapshot());
             let fw_cfg = ctx.get_firewall_config().unwrap_or_default();
             if fw_cfg.enabled && fw_cfg.mode != FirewallMode::Disabled {
                 self.reapply(&ctx, "startup").await;
@@ -551,9 +570,8 @@ impl<A: NftApplier> AsyncService for NftService<A> {
             }
 
             // The WAN may have changed between `init` and this subscription.
-            let live_wan = wan_rx.borrow_and_update().ifname.clone();
-            if live_wan != self.active_wan {
-                self.active_wan = live_wan;
+            let live_wan = wan_rx.borrow_and_update().clone();
+            if self.follow_wan_snapshot(live_wan) {
                 self.reapply(&ctx, "wan_generation").await;
             } else if !self.applied {
                 self.reapply(&ctx, "startup").await;
@@ -603,13 +621,13 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                     }
                     Ok(()) = wan_rx.changed() => {
                         let snap = wan_rx.borrow().clone();
-                        if self.active_wan != snap.ifname {
+                        let (generation, state) = (snap.generation, snap.state);
+                        if self.follow_wan_snapshot(snap) {
                             debug!(
-                                generation = snap.generation,
-                                state = ?snap.state,
-                                "WAN interface changed; recompiling firewall ruleset in-place"
+                                generation,
+                                ?state,
+                                "WAN interface or address changed; recompiling firewall ruleset in-place"
                             );
-                            self.active_wan = snap.ifname;
                             self.reapply(&ctx, "wan_generation").await;
                         }
                     }
@@ -634,7 +652,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             Ok(event) => event,
                             // A missed SessionUp/Down: take the WAN from the live snapshot.
                             Err(RecvError::Lagged(_)) => {
-                                self.active_wan = ctx.wan_snapshot().ifname;
+                                self.follow_wan_snapshot(ctx.wan_snapshot());
                                 self.reapply(&ctx, "bus_lagged").await;
                                 continue;
                             }
@@ -642,9 +660,8 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                         };
                         match &event.event {
                             LanforgeEvent::Pppoe(PppoeEvent::SessionUp(session)) => {
-                                if self.active_wan.as_deref() != Some(session.interface.as_str()) {
+                                if self.follow_wan(Some(session.interface.clone()), session.ipv4) {
                                     debug!(wan = %session.interface, "WAN session is up; applying firewall ruleset");
-                                    self.active_wan = Some(session.interface.clone());
                                     self.reapply(&ctx, "wan_up").await;
                                 }
                             }
@@ -652,7 +669,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                                 if self.active_wan.is_some() =>
                             {
                                 debug!(%reason, "WAN session is down; applying firewall ruleset");
-                                self.active_wan = None;
+                                self.follow_wan(None, None);
                                 self.reapply(&ctx, "wan_down").await;
                             }
                             _ => {}

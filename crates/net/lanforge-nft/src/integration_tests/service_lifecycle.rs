@@ -207,7 +207,10 @@ async fn live_events_recompile_the_ruleset_in_place() {
 
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.mode = FirewallMode::Full;
-    cfg.port_forwards.push(forward_to("192.168.1.55", 32400));
+    cfg.port_forwards.push(PortForwardRule {
+        enable_hairpin: true,
+        ..forward_to("192.168.1.55", 32400)
+    });
     ctx.update_firewall_config(cfg);
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
     let payload = service.last_applied_payload().unwrap();
@@ -219,6 +222,27 @@ async fn live_events_recompile_the_ruleset_in_place() {
             && r.stmt("dnat").is_some_and(|d| d["addr"] == "192.168.1.55")),
         "the forward on the current WAN"
     );
+
+    // Its hairpin takes the WAN address only: the router's other addresses (a tailnet one) stay
+    // the router's. A new address on the same interface moves it.
+    let hairpin_to = |service: &NftService<RecordingNft>, addr: &str| {
+        let rules = rules_in(&service.last_applied_payload().unwrap());
+        in_chain(&rules, "prerouting").any(|r| {
+            r.iif("lan0")
+                && r.fib_local()
+                && r.payload("ip", "daddr", addr)
+                && r.stmt("dnat").is_some()
+        })
+    };
+    assert!(hairpin_to(&service, "100.64.0.10"));
+    ctx.set_wan_snapshot(WanSnapshot {
+        state: WanState::Up,
+        ifname: Some("ppp1".into()),
+        v4: Some(("100.64.0.77".parse().unwrap(), 32)),
+        ..WanSnapshot::default()
+    });
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert!(hairpin_to(&service, "100.64.0.77") && !hairpin_to(&service, "100.64.0.10"));
 
     // The admin switch: the table goes (the service states come from the supervisor's
     // condition, see the daemon's `service_state_model` tests), and comes back.
