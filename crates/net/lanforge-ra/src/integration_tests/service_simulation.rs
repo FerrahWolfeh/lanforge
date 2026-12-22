@@ -719,5 +719,20 @@ async fn test_ra_waits_for_link_local_instead_of_failing() {
     assert!(!ra_prefixes(&ra).is_empty());
     assert_eq!(ctx.get_service_state(ServiceId::Ra), ServiceState::Online);
 
+    // It comes back but nothing can be sent from it yet (the kernel is still running DAD; here
+    // the transport is full of unread RAs): the first RA is retried, the run does not fail.
+    sleep(Duration::from_secs(64 * 200)).await;
+    let _ = ctx.apply(lan(None));
+    sleep(Duration::from_millis(100)).await;
+    let _ = ctx.apply(lan(Some("fe80::1".parse().unwrap())));
+    sleep(Duration::from_secs(1)).await;
+    assert!(!serve_handle.is_finished(), "one failed send ended the run");
+    let mut unread = 0;
+    while handle.try_recv_reply().is_some() {
+        unread += 1;
+    }
+    assert_eq!(unread, 64, "the transport was not full");
+    next_ra(&handle).await;
+
     serve_handle.abort();
 }

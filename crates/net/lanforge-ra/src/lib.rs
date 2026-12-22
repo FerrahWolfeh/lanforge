@@ -625,20 +625,16 @@ impl RaService {
             return Ok(result);
         }
 
-        // Immediate RA on startup
-        send_ra_internal(
-            &self.ctx,
-            &transport,
-            &current_cfg,
+        // Immediate RA on startup. Like any other it is retried when it cannot be sent: a
+        // link-local address that just came back is unusable until the kernel finished DAD.
+        let mut next_ra_at = Instant::now();
+        let ctx = RaContext {
+            transport: &transport,
             mac,
             iface_index,
-            None,
-            &state,
-        )
-        .map_err(|e| CoreError::Generic(e.to_string()))?;
-        state.record_multicast();
-
-        let mut next_ra_at = Instant::now() + state.next_interval(&current_cfg);
+            lctx: &self.ctx,
+        };
+        Self::perform_periodic_ra(ctx, &current_cfg, &mut state, &mut next_ra_at);
 
         // Update live status in context
         let initial_status = state.build_status(&current_cfg, &self.ctx, Some(next_ra_at));
