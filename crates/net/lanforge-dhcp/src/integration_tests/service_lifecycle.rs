@@ -984,6 +984,33 @@ async fn test_dhcpv6_pool_ignores_wan_prefix_changes() -> Result<(), Box<dyn Err
     );
     assert!(!addrs.iter().any(|a| in_prefix(a, "2804:bdc:1f38:c8e4::")));
 
+    // The delegation is lost (WAN outage): the GUA is withdrawn, the ULA, ours, is still leased.
+    // It used to go out with zero lifetimes too, so clients lost their local address as well.
+    let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
+        ifindex: LAN,
+        state: Box::new(InterfaceState {
+            link_local: Some("fe80::1".parse()?),
+            ula: Some("fd97:f00d:cafe:3731::".parse()?),
+            mac: Some(server_mac),
+            ..InterfaceState::default()
+        }),
+    });
+    settle().await;
+    let duid = Duid::new(vec![0, 3, 0, 1, 0x10, 0x20, 0x30, 0x40, 0x50, 3]);
+    let adv = h
+        .exchange(Dhcpv6PacketBuilder::solicit(duid).build())
+        .await
+        .ok_or("no Advertise")?;
+    let leases = ia_na_addrs(&adv);
+    let ula = leases.iter().find(|(a, ..)| a.is_unique_local());
+    assert!(ula.is_some_and(|(_, p, v)| *p > 0 && *v > 0), "{leases:?}");
+    assert!(
+        leases
+            .iter()
+            .all(|(a, _, v)| a.is_unique_local() || *v == 0),
+        "no live GUA without a delegation: {leases:?}"
+    );
+
     h.stop().await
 }
 
@@ -1217,8 +1244,8 @@ async fn test_dhcpv6_rapid_commit_reply_is_a_binding() -> Result<(), Box<dyn Err
 
 /// A dynamic GUA lease follows the delegated prefix (RFC 8415 §18.3.1/§18.3.4) and records the
 /// lifetime the client was given:
-/// - the lease is capped by the delegated prefix (7200 s, not the configured 86400 s) and the
-///   state records that, otherwise the address stays taken long after the client let it go;
+/// - the GUA is capped by the delegated prefix (7200 s, not the configured 86400 s) and the state
+///   records how long the client holds the IA;
 /// - a renumbering sends nothing unsolicited (RFC 8415 §18.2.11: clients discard an
 ///   unauthenticated Reconfigure and `NetworkManager` never sends Reconfigure Accept);
 /// - the lease is sticky per IAID only while its prefix is still served: on the Renew after a
@@ -1265,12 +1292,15 @@ async fn test_dhcpv6_dynamic_lease_follows_renumbered_gua() -> Result<(), Box<dy
         given < 86_400,
         "the delegated prefix caps the lease: {given}"
     );
+    // The binding is one per IA: it lasts as long as its longest-lived address, the ULA.
+    let longest = ia_na_addrs(&bound).iter().map(|(_, _, v)| *v).max();
+    let longest = longest.ok_or("no address bound")?;
 
     settle().await;
     let recorded = recorded_v6_lease_secs(&ctx, &client_mac, old_gua).ok_or("lease recorded")?;
     assert!(
-        recorded <= u64::from(given) && recorded + 10 >= u64::from(given),
-        "state records a {recorded}s lease, the client was given {given}s"
+        recorded <= u64::from(longest) && recorded + 10 >= u64::from(longest),
+        "state records a {recorded}s lease, the client holds the IA for {longest}s"
     );
 
     // Neighbour discovery knows the client's link-local, as on a real LAN.

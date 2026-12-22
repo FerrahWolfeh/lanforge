@@ -197,21 +197,6 @@ impl Dhcpv6Server {
         Some(left)
     }
 
-    fn get_lifetimes(&self) -> (u32, u32) {
-        let mut preferred = self.cfg.lease_time / 2;
-        let mut valid = self.cfg.lease_time;
-
-        if let Some((p, v)) = self.prefix_lifetimes() {
-            if preferred > p {
-                preferred = p;
-            }
-            if valid > v {
-                valid = v;
-            }
-        }
-        (preferred, valid)
-    }
-
     fn is_static_client(&self, client_duid: &Duid, mac: Option<MacAddr>) -> bool {
         mac.or_else(|| self.ctx.get_mac_by_duid(client_duid))
             .and_then(|m| self.ctx.with_device(&m, Device::is_static))
@@ -238,17 +223,26 @@ impl Dhcpv6Server {
     /// address built on the GUA can never outlive the delegated prefix it comes from: the ISP
     /// may withdraw it on any reconnect, and an infinite lease would pin the client to it.
     fn addr_lifetimes(&self, addr: Ipv6Addr, is_static: bool) -> (u32, u32) {
+        let leased = (self.cfg.lease_time / 2, self.cfg.lease_time);
         let in_gua = self
             .pool
             .gua_prefix
             .is_some_and(|gua| gua == Ipv6Prefix::from_addr(addr));
-        match (is_static, in_gua) {
-            (true, false) => (u32::MAX, u32::MAX),
-            (true, true) => self
-                .prefix_lifetimes()
-                .unwrap_or_else(|| self.get_lifetimes()),
-            (false, _) => self.get_lifetimes(),
+        if is_static {
+            return if in_gua {
+                self.prefix_lifetimes().unwrap_or(leased)
+            } else {
+                (u32::MAX, u32::MAX)
+            };
         }
+        // The ULA is ours: it stays leased when the ISP withdraws its prefix.
+        if addr.is_unique_local() {
+            return leased;
+        }
+        self.prefix_lifetimes()
+            .map_or(leased, |(preferred, valid)| {
+                (leased.0.min(preferred), leased.1.min(valid))
+            })
     }
 
     /// T1/T2 for an IA whose shortest preferred lifetime is `shortest_pref`.
@@ -1778,9 +1772,8 @@ mod tests {
         );
     }
 
-    /// Address lifetimes are capped by the lifetimes of the delegated WAN prefix (RFC 8415
-    /// §18.3.1: never promise longer than the prefix the address lives under) and follow the
-    /// configured lease time when the WAN prefix is unknown.
+    /// A GUA is never leased for longer than the delegated prefix it lives under; the ULA, which
+    /// is ours, follows the configured lease time whatever the delegation has left.
     #[test]
     fn lifetime_capping_respects_wan_prefix() {
         let ia_addr_lifetimes = |srv: &mut Dhcpv6Server| {
@@ -1800,18 +1793,24 @@ mod tests {
             let Some(DhcpOption::IANA(iana)) = reply.opts().get(OptionCode::IANA) else {
                 panic!("Missing IANA in Reply");
             };
-            let Some(DhcpOption::IAAddr(ia_addr)) = iana.opts.get(OptionCode::IAAddr) else {
-                panic!("Missing IAAddr in IANA");
-            };
-            (ia_addr.preferred_life, ia_addr.valid_life)
+            let mut leases: Vec<_> = iana
+                .opts
+                .get_all(OptionCode::IAAddr)
+                .into_iter()
+                .flatten()
+                .filter_map(|opt| match opt {
+                    DhcpOption::IAAddr(a) => {
+                        Some((a.addr.is_unique_local(), a.preferred_life, a.valid_life))
+                    }
+                    _ => None,
+                })
+                .collect();
+            leases.sort_unstable();
+            leases
         };
 
         let mut srv = dummy_server();
-        assert_eq!(
-            ia_addr_lifetimes(&mut srv),
-            (43200, 86400),
-            "uncapped: lease_time"
-        );
+        assert_eq!(ia_addr_lifetimes(&mut srv), [(true, 43200, 86400)]);
 
         let mut srv = dummy_server();
         let gua: Ipv6Addr = "2001:db8:1::1".parse().unwrap();
@@ -1820,8 +1819,7 @@ mod tests {
         set_lan(&srv, None, Some(gua));
         assert_eq!(
             ia_addr_lifetimes(&mut srv),
-            (3600, 3600),
-            "capped by the WAN prefix"
+            [(false, 3600, 3600), (true, 43200, 86400)],
         );
     }
 
