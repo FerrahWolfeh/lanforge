@@ -13,6 +13,7 @@ use lanforge_types::network::dns::AdblockUrlEntry;
 use lanforge_types::network::dns::adblock::{AdblockDbConfig, AdblockPolicy, RewriteRule};
 use lanforge_types::network::dns::upstream::{UpstreamMode, UpstreamTarget};
 use lanforge_types::network::firewall::FirewallConfig;
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig, RdnssConfig};
 use lanforge_types::network::{DnsReverseResolver, TrafficConfig};
@@ -119,6 +120,7 @@ impl_subscribable!(AdblockPolicy, dns_adblock_policy);
 impl_subscribable!(Vec<DnsReverseResolver>, dns_reverse);
 impl_subscribable!(DnsListenConfig, dns_listen);
 impl_subscribable!(SiteDomains, site_domains);
+impl_subscribable!(Ipv6PdConfig, ipv6_pd);
 
 /// Type alias for a watch sender/receiver pair.
 pub type WatchPair<T> = (watch::Sender<Arc<T>>, watch::Receiver<Arc<T>>);
@@ -147,6 +149,7 @@ pub struct ConfigStore {
     pub dns_reverse: WatchPair<Vec<DnsReverseResolver>>,
     pub dns_listen: WatchPair<DnsListenConfig>,
     pub site_domains: WatchPair<SiteDomains>,
+    pub ipv6_pd: WatchPair<Ipv6PdConfig>,
 }
 
 impl Default for ConfigStore {
@@ -174,6 +177,7 @@ impl Default for ConfigStore {
             dns_reverse: watch::channel(Arc::new(Vec::new())),
             dns_listen: watch::channel(Arc::new(DnsListenConfig::default())),
             site_domains: watch::channel(Arc::new(SiteDomains::default())),
+            ipv6_pd: watch::channel(Arc::new(Ipv6PdConfig::default())),
         }
     }
 }
@@ -203,6 +207,7 @@ pub struct ConfigPatch {
     pub dns_reverse: Option<Vec<DnsReverseResolver>>,
     pub dns_listen: Option<DnsListenConfig>,
     pub site_domains: Option<SiteDomains>,
+    pub ipv6_pd: Option<Ipv6PdConfig>,
 }
 
 impl ConfigPatch {
@@ -235,6 +240,7 @@ impl ConfigPatch {
             && self.dns_reverse.is_none()
             && self.dns_listen.is_none()
             && self.site_domains.is_none()
+            && self.ipv6_pd.is_none()
     }
 
     #[must_use]
@@ -389,6 +395,12 @@ impl ConfigPatch {
         self.site_domains = Some(domains);
         self
     }
+
+    #[must_use]
+    pub const fn with_ipv6_pd(mut self, cfg: Ipv6PdConfig) -> Self {
+        self.ipv6_pd = Some(cfg);
+        self
+    }
 }
 
 /// Report returned by [`LanforgeContext::apply_config`].
@@ -425,6 +437,7 @@ macro_rules! for_each_section {
         $plain!(dns_reverse, DNS_REVERSE);
         $plain!(dns_listen, DNS_LISTEN);
         $plain!(site_domains, SITE_DOMAINS);
+        $plain!(ipv6_pd, IPV6_PD);
     };
 }
 
@@ -461,6 +474,8 @@ pub struct DynamicConfig {
     pub dns_reverse: Arc<Vec<DnsReverseResolver>>,
     pub dns_listen: Arc<DnsListenConfig>,
     pub site_domains: Arc<SiteDomains>,
+    /// `DHCPv6-PD` client.
+    pub ipv6_pd: Arc<Ipv6PdConfig>,
 }
 
 impl LanforgeContext {
@@ -730,6 +745,12 @@ impl LanforgeContext {
     #[must_use]
     pub fn get_pppoe_config(&self) -> Option<PppoeConfig> {
         self.with_config(|c| c.pppoe.as_deref().cloned())
+    }
+
+    /// The live `[ipv6_pd]` section.
+    #[must_use]
+    pub fn get_ipv6_pd_config(&self) -> Ipv6PdConfig {
+        self.with_config(|c| *c.ipv6_pd)
     }
 
     /// Returns the current dynamic firewall configuration, if configured.

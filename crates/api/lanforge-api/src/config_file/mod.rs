@@ -1,3 +1,4 @@
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::traffic::TrafficConfig;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,9 @@ pub struct ConfigFile {
     #[serde(default)]
     /// NIC tuning and SQM: the traffic service's own type, file-owned like `pppoe`.
     pub traffic: TrafficConfig,
+    /// The `DHCPv6-PD` client.
+    #[serde(default)]
+    pub ipv6_pd: Ipv6PdConfig,
     /// Static hosts, in file order (see `HostFileEntry`).
     #[serde(
         default,

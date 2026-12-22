@@ -1191,6 +1191,8 @@ async fn a_concentrator_reusing_one_session_id_still_connects_and_reconnects() {
 struct KeepingHost {
     kept: Arc<Mutex<Option<SessionRecord>>>,
     releases: Arc<Mutex<usize>>,
+    /// Interfaces prepared for a takeover.
+    adopted: Arc<Mutex<Vec<String>>>,
     /// The record comes back without its link (descriptors refused by the store).
     link_lost: bool,
 }
@@ -1239,6 +1241,10 @@ impl PppoeHost for KeepingHost {
             KeptLink::Transport
         };
         self.kept().map(|r| (r, link))
+    }
+
+    fn adopt_interface(&self, interface: &str) {
+        self.adopted.lock().unwrap().push(interface.to_string());
     }
 
     fn release_session(&self) {
@@ -1337,6 +1343,7 @@ async fn a_restart_hands_the_session_to_the_next_instance() {
     assert_eq!(seen.lock().unwrap().padts, 0, "no PADT on a restart");
     assert_eq!(session_downs(&mut sub), 0, "the session did not go down");
     assert_eq!(host.kept(), Some(record), "still kept for the next process");
+    assert!(host.adopted.lock().unwrap().is_empty());
 
     let started = Instant::now();
     let (ctx, bus, mut sub, handle) = start_instance(&cfg, &transport, &host);
@@ -1348,6 +1355,11 @@ async fn a_restart_hands_the_session_to_the_next_instance() {
     );
     assert_eq!(second.session_id, first.session_id);
     assert_eq!(second.interface, first.interface);
+    assert_eq!(
+        *host.adopted.lock().unwrap(),
+        vec![first.interface],
+        "the interface accepts RAs again, whoever ran it before"
+    );
     assert_eq!(second.ipv4, first.ipv4);
     assert_eq!(second.dns, first.dns);
     assert_eq!(

@@ -70,6 +70,7 @@ impl State {
             DeviceUpdate::HostRemoved { .. }
             | DeviceUpdate::HostDemoted { .. }
             | DeviceUpdate::InterfaceIpsChanged { .. }
+            | DeviceUpdate::DelegatedGuaChanged { .. }
             | DeviceUpdate::TransientHostResolved(_) => {
                 self.apply_system_service_update(update, discovery)
             }
@@ -172,6 +173,9 @@ impl State {
             DeviceUpdate::HostDemoted { mac } => self.handle_host_demoted(mac),
             DeviceUpdate::InterfaceIpsChanged { ifindex, state } => {
                 self.handle_interface_ips_changed(ifindex, &state)
+            }
+            DeviceUpdate::DelegatedGuaChanged { ifindex, gua } => {
+                self.handle_delegated_gua_changed(ifindex, gua.map(|gua| *gua))
             }
             DeviceUpdate::TransientHostResolved(update) => {
                 self.handle_transient_host_resolved(update.ip, update.hostname, update.origin)

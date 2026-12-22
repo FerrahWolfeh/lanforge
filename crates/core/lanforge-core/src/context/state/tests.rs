@@ -10,8 +10,8 @@ use lanforge_types::events::{DeviceEvent, LanforgeEvent, NetworkChange};
 use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::Ipv6Suffix;
 use lanforge_types::update::{
-    CliHostUpdate, DeviceUpdate, FieldUpdate, InterfaceState, LeaseTarget, V6LeaseUpdate,
-    V6PrefixUpdate,
+    CliHostUpdate, DelegatedGua, DeviceUpdate, FieldUpdate, InterfaceState, LeaseTarget,
+    V6LeaseUpdate, V6PrefixUpdate,
 };
 use std::cmp::Ordering;
 use std::iter;
@@ -20,6 +20,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast::Receiver;
+use tokio::time::advance;
 
 fn setup() -> LanforgeContext {
     let bus = Arc::new(EventBus::new());
@@ -1528,4 +1529,79 @@ fn test_class_hint_and_interface_seen() {
         iface: "vlan.10".to_string(),
     });
     assert!(!changed);
+}
+
+/// With a prefix delegation of our own the lease decides the LAN GUA. The kernel's address list
+/// does not: a network manager that wipes the address (`nmcli device reapply`) must not look like
+/// a renumbering, or RA tells every host to drop its GUA. Without a lease the kernel decides.
+#[tokio::test(start_paused = true)]
+async fn the_delegation_decides_the_lan_gua_not_the_kernel() {
+    const LAN: u32 = 2;
+    let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
+    let mut net_rx = ctx.bus().subscribe_network();
+    let mut prefix_changes = || {
+        let mut seen = Vec::new();
+        while let Ok(ev) = net_rx.try_recv() {
+            if let LanforgeEvent::Network(NetworkEvent::PrefixChanged(d)) = &ev.event {
+                seen.push(d.gua.map(|p| p.to_addr()));
+            }
+        }
+        seen
+    };
+    let kernel = |gua: Option<&str>| {
+        let _ = ctx.apply(DeviceUpdate::InterfaceIpsChanged {
+            ifindex: LAN,
+            state: Box::new(InterfaceState {
+                link_local: Some("fe80::1".parse().unwrap()),
+                gua: gua.map(|a| a.parse().unwrap()),
+                gua_preferred: 50,
+                gua_valid: 60,
+                ..InterfaceState::default()
+            }),
+        });
+    };
+    let lease = |gua: Option<&str>| {
+        let _ = ctx.apply(DeviceUpdate::DelegatedGuaChanged {
+            ifindex: LAN,
+            gua: gua.map(|a| {
+                Box::new(DelegatedGua {
+                    address: a.parse().unwrap(),
+                    preferred: 3600,
+                    valid: 7200,
+                })
+            }),
+        });
+    };
+    let prefix = |p: &str| Some(p.parse::<Ipv6Addr>().unwrap());
+
+    // No lease: the OS's own client is followed, and clearing nothing changes nothing.
+    kernel(Some("2001:db8:1::1"));
+    lease(None);
+    assert_eq!(prefix_changes(), [prefix("2001:db8:1::")]);
+
+    lease(Some("2001:db8:2::1"));
+    assert_eq!(prefix_changes(), [prefix("2001:db8:2::")]);
+
+    // Added, wiped, put back: nobody notices, and the lifetimes keep counting from the lease.
+    advance(Duration::from_secs(100)).await;
+    for gua in [Some("2001:db8:2::1"), None, Some("2001:db8:2::1")] {
+        kernel(gua);
+    }
+    assert_eq!(prefix_changes(), []);
+    let lan = ctx.get_interface_state(LAN);
+    assert_eq!(lan.gua, prefix("2001:db8:2::1"));
+    assert_eq!((lan.gua_preferred, lan.gua_valid), (3500, 7100));
+
+    // The lease ends: withdrawn at once, then the kernel decides again.
+    lease(None);
+    assert_eq!(prefix_changes(), [None]);
+    kernel(Some("2001:db8:1::1"));
+    assert_eq!(prefix_changes(), [prefix("2001:db8:1::")]);
+
+    // The client died without a word: its lease counts until the kernel drops the address.
+    lease(Some("2001:db8:2::1"));
+    assert_eq!(prefix_changes(), [prefix("2001:db8:2::")]);
+    advance(Duration::from_millis(7_199_900)).await;
+    kernel(None);
+    assert_eq!(prefix_changes(), [None]);
 }

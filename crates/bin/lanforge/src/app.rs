@@ -22,6 +22,8 @@ use lanforge_db::worker::DbWorker;
 use lanforge_dhcp::v4::Dhcpv4Service;
 #[cfg(feature = "dhcp")]
 use lanforge_dhcp::v6::Dhcpv6Service;
+#[cfg(feature = "dhcp")]
+use lanforge_dhcp::{KernelHost, PdService};
 #[cfg(feature = "discovery")]
 use lanforge_discovery::{mdns::MdnsProber, ndp::DiscoveryService};
 #[cfg(feature = "dns")]
@@ -200,6 +202,8 @@ impl Daemon {
             async [ctx, cfg] => Dhcpv4Service::new(cfg.to_dhcpv4_config(), ctx),
             #[cfg(feature = "dhcp")]
             async [ctx, cfg] => Dhcpv6Service::new(cfg.to_dhcpv6_config(), ctx),
+            #[cfg(feature = "dhcp")]
+            async [] => PdService::new(KernelHost),
 
             // 5. Application Services (DNS, API, TFTP)
             #[cfg(feature = "dns")]

@@ -11,8 +11,8 @@
 iface = "end0"
 # Search domains announced by DHCPv4, DHCPv6 and RA; `lan` is always added.
 search_domains = ["lan", "home.arpa"]
-# The LAN's IPv6 addresses (ULA, GUA) are the interface's own (systemd-networkd, DHCPv6-PD):
-# lanforge detects them and never assigns addresses.
+# The LAN's IPv4 address and ULA are the interface's own (NetworkManager, systemd-networkd):
+# lanforge detects them. The GUA too, unless [ipv6_pd] is enabled.
 # TLS certificate and key shared by DNS-over-TLS/QUIC and HTTPS.
 # tls_cert = "/etc/lanforge/certs/lanforge.crt"
 # tls_key = "/etc/lanforge/certs/lanforge.key"
@@ -175,6 +175,13 @@ password = "secret"
 # none, pap or chap_md5.
 auth = "chap_md5"
 mru = 1492
+
+[ipv6_pd]
+# DHCPv6-PD client: gets the LAN's IPv6 prefix from the ISP. Leave it off if the OS
+# (systemd-networkd) already does.
+enabled = false
+# Prefix length to ask for; whatever the ISP delegates is used.
+prefix_hint = 56
 
 # Static hosts: the table name is the hostname.
 [hosts.nas]

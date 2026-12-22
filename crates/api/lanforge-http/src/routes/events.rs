@@ -284,6 +284,7 @@ const fn event_topic_and_kind(event: &LanforgeEvent) -> (&'static str, &'static 
                 StorageEvent::SaveTrafficHistory(_) => "SaveTrafficHistory",
                 StorageEvent::NameBindingsChanged => "NameBindingsChanged",
                 StorageEvent::LinkedAddressesChanged => "LinkedAddressesChanged",
+                StorageEvent::DelegationChanged => "DelegationChanged",
             },
         ),
         LanforgeEvent::Pppoe(p) => (

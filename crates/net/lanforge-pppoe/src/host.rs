@@ -5,6 +5,7 @@
 use crate::error::PppoeError;
 use crate::handoff::SessionRecord;
 use crate::ipcp::IpcpNegotiated;
+use crate::kernel::sysctl::enable_interface_procfs;
 use crate::kernel::{
     KernelSession, configure_interface, handoff_to_kernel, remove_addresses, set_mru, store,
 };
@@ -77,6 +78,10 @@ pub trait PppoeHost: Send + Sync + 'static {
     fn kept_session(&self) -> Option<(SessionRecord, KeptLink)> {
         None
     }
+
+    /// Prepares the interface of a kept session that is taken over: what was running the link's
+    /// IPv6 until now (systemd-networkd turns `accept_ra` off) may no longer do so.
+    fn adopt_interface(&self, _interface: &str) {}
 
     /// Forgets the kept session: the keeper closes its copies and the link goes down once this
     /// process lets go of its own.
@@ -192,6 +197,10 @@ impl PppoeHost for KernelHost {
             .filter(|_| sys::if_name_to_index(&record.interface).is_some())
             .map_or(KeptLink::Lost, KeptLink::Kernel);
         Some((record, link))
+    }
+
+    fn adopt_interface(&self, interface: &str) {
+        enable_interface_procfs(interface);
     }
 
     fn release_session(&self) {

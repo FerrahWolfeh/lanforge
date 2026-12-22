@@ -12,6 +12,7 @@ use lanforge_types::dhcp::{Dhcpv4Stats, Dhcpv6Stats};
 use lanforge_types::network::firewall::{
     DynamicPortRequest, FirewallStopAction, FirewallTransactionState,
 };
+use lanforge_types::network::ipv6_pd::DelegationRecord;
 use lanforge_types::network::traffic::TrafficTelemetryResponse;
 use lanforge_types::system::{
     Cap, PppoeStatusResponse, RaStatusResponse, RuntimeTasks, ServiceBanner, ServiceId,
@@ -120,6 +121,8 @@ pub struct ServiceRuntime {
     /// Receiving end of `dns_handle`, parked here while no DNS instance is serving it.
     pub dns_requests: parking_lot::Mutex<Option<DnsRequestRx>>,
     pub storage_handle: RwLock<Option<StorageHandle>>,
+    /// The `DHCPv6-PD` client's identity and lease, as saved in the database.
+    pub delegation: RwLock<DelegationRecord>,
     pub config_path: RwLock<Option<PathBuf>>,
     pub config_writable: AtomicBool,
     /// The daemon binary's build, set once at startup.
@@ -172,6 +175,7 @@ impl ServiceRuntime {
             dns_handle: RwLock::new(None),
             dns_requests: parking_lot::Mutex::new(None),
             storage_handle: RwLock::new(None),
+            delegation: RwLock::new(DelegationRecord::default()),
             config_path: RwLock::new(None),
             config_writable: AtomicBool::new(true),
             build: OnceLock::new(),

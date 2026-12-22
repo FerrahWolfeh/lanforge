@@ -7,7 +7,7 @@ use crate::client::build_check::describe;
 use crate::output::{Printer, format_bytes, format_duration_secs};
 use lanforge_api::api::{MemoryResponse, StatusResponse};
 use lanforge_types::build::BuildInfo;
-use lanforge_types::system::{ServiceBanner, ServiceId};
+use lanforge_types::system::{ServiceBanner, ServiceId, ServiceState};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusArgs {
@@ -275,7 +275,17 @@ fn resolve_wan_info(status: &StatusResponse) -> (String, String) {
     ("Offline".to_string(), "No active WAN gateway".to_string())
 }
 
-/// The banner's line (live data, or why the service is not running), else a dash.
+/// The banner's line (live data, or why the service is not running), else a dash. A degraded
+/// service serves, so its line is live data: the reason is added.
 fn banner_line(banner: &ServiceBanner) -> String {
-    banner.summary.clone().unwrap_or_else(|| "—".to_string())
+    let why = banner
+        .detail
+        .as_ref()
+        .filter(|_| banner.state == ServiceState::Degraded);
+    match (&banner.summary, why) {
+        (Some(line), Some(why)) => format!("{line} · {why}"),
+        (Some(line), None) => line.clone(),
+        (None, Some(why)) => why.to_string(),
+        (None, None) => "—".to_string(),
+    }
 }

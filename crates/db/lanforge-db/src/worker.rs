@@ -474,6 +474,13 @@ impl AsyncService for DbWorker {
                                 error!("Failed to save the linked addresses: {e}");
                             }
                         }
+                        LanforgeEvent::Storage(StorageEvent::DelegationChanged) => {
+                            // Every few hours, or on a new session: saved at once, a restart must
+                            // find the lease to keep the LAN's prefix.
+                            if let Err(e) = db.save_delegation(&self.ctx.delegation()) {
+                                error!("Failed to save the delegated prefix: {e}");
+                            }
+                        }
                         LanforgeEvent::System(SystemEvent::LogFilterSaved { filter }) => {
                             if let Err(e) = db.save_log_filter(filter.as_ref()) {
                                 error!("Failed to save the log filter: {e}");

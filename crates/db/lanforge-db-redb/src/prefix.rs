@@ -1,8 +1,12 @@
 //! `PrefixStore` implementation for `RedbDatabase`.
 
 use crate::RedbDatabase;
-use lanforge_db_core::{ConfigKey, DbError, PrefixStore, config_keys::LAST_GUA_PREFIX};
+use lanforge_db_core::{
+    ConfigKey, DbError, PrefixStore,
+    config_keys::{DELEGATION, LAST_GUA_PREFIX},
+};
 use lanforge_types::network::Ipv6Prefix;
+use lanforge_types::network::ipv6_pd::DelegationRecord;
 use std::net::Ipv6Addr;
 
 impl PrefixStore for RedbDatabase {
@@ -26,5 +30,13 @@ impl PrefixStore for RedbDatabase {
         } else {
             self.write(|tx| tx.remove(LAST_GUA_PREFIX))
         }
+    }
+
+    fn load_delegation(&self) -> Result<DelegationRecord, DbError> {
+        Ok(self.get(DELEGATION)?.unwrap_or_default())
+    }
+
+    fn save_delegation(&self, record: &DelegationRecord) -> Result<(), DbError> {
+        self.put(DELEGATION, record)
     }
 }

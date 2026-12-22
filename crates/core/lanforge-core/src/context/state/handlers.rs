@@ -15,7 +15,7 @@ use lanforge_types::device::{
 };
 use lanforge_types::identifiers::{Duid, MacAddr};
 use lanforge_types::network::{Ipv6AddrOrSuffix, Ipv6Prefix};
-use lanforge_types::update::V6LeaseUpdate;
+use lanforge_types::update::{DelegatedGua, V6LeaseUpdate};
 
 type ProcessedNeighbor = (
     IpAddr,
@@ -329,6 +329,34 @@ impl State {
         })
     }
 
+    pub(crate) fn handle_delegated_gua_changed(
+        &mut self,
+        ifindex: u32,
+        gua: Option<DelegatedGua>,
+    ) -> EventVec {
+        let had = self.interfaces.delegated.contains_key(&ifindex);
+        if gua.is_none() && !had {
+            return EventVec::new();
+        }
+        let mut state = self
+            .interfaces
+            .interface_ips
+            .get(&ifindex)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(gua) = gua {
+            self.interfaces
+                .delegated
+                .insert(ifindex, (gua, Instant::now()));
+        } else {
+            self.interfaces.delegated.remove(&ifindex);
+            state.gua = None;
+            state.gua_preferred = 0;
+            state.gua_valid = 0;
+        }
+        self.handle_interface_ips_changed(ifindex, &state)
+    }
+
     pub(crate) fn handle_interface_ips_changed(
         &mut self,
         ifindex: u32,
@@ -344,6 +372,20 @@ impl State {
         {
             merged.mac = old.mac;
         }
+        // A lease that ran out with its client gone (stopped, failing) decides nothing any more.
+        // The kernel reports the expiry once, and its clock may be slightly ahead.
+        self.interfaces.delegated.retain(|_, (gua, at)| {
+            gua.valid == u32::MAX || at.elapsed().as_secs() + 2 < u64::from(gua.valid)
+        });
+        // With a lease of our own the address on the interface is only its effect: a network
+        // manager that wipes it withdraws nothing, and the PD client puts it back.
+        let delegated = self.interfaces.delegated.get(&ifindex);
+        if let Some((gua, _)) = delegated {
+            merged.gua = Some(gua.address);
+            merged.gua_preferred = gua.preferred;
+            merged.gua_valid = gua.valid;
+        }
+        let learned_at = delegated.map_or_else(Instant::now, |(_, at)| *at);
 
         let old_state = self.interfaces.interface_ips.get(&ifindex);
         let old_gua_prefix = old_state.and_then(|s| s.gua).map(Ipv6Prefix::from_addr);
@@ -356,7 +398,7 @@ impl State {
         self.interfaces
             .interface_ips
             .insert(ifindex, merged.clone());
-        self.interfaces.learned_at.insert(ifindex, Instant::now());
+        self.interfaces.learned_at.insert(ifindex, learned_at);
         let mut events: EventVec = vec![LanforgeEvent::Network(NetworkEvent::InterfaceUpdated {
             ifindex,
         })]

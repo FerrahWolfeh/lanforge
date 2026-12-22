@@ -54,6 +54,15 @@ pub struct InterfaceState {
     pub mac: Option<MacAddr>,
 }
 
+/// The LAN address lanforge derives from a prefix its own `DHCPv6-PD` client holds, with the
+/// lifetimes left (seconds, `u32::MAX` is infinite).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DelegatedGua {
+    pub address: Ipv6Addr,
+    pub preferred: u32,
+    pub valid: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, TS)]
 pub enum LeaseTarget {
     V4,
@@ -211,5 +220,11 @@ pub enum DeviceUpdate {
     LinkedAddressesSet {
         mac: MacAddr,
         addresses: Vec<IpAddr>,
+    },
+    /// The `DHCPv6-PD` client's lease for a LAN interface (`None`: it has none). While there is
+    /// one, it decides the interface's GUA, not the kernel's address list.
+    DelegatedGuaChanged {
+        ifindex: u32,
+        gua: Option<Box<DelegatedGua>>,
     },
 }

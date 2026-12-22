@@ -4,6 +4,8 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use lanforge_types::events::{LanforgeEvent, StorageEvent};
+use lanforge_types::network::ipv6_pd::DelegationRecord;
 use lanforge_types::network::snapshot::{
     InterfaceSnapshot, TransportMetrics, TransportSnapshot, WanSnapshot,
 };
@@ -255,6 +257,25 @@ impl LanforgeContext {
     #[must_use]
     pub fn get_shared<T: Any + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.inner.runtime.get_shared::<T>()
+    }
+
+    /// The `DHCPv6-PD` client's identity and lease.
+    #[must_use]
+    pub fn delegation(&self) -> DelegationRecord {
+        self.inner.runtime.delegation.read().clone()
+    }
+
+    /// Puts back what the database kept (boot only: nothing is saved again).
+    pub fn restore_delegation(&self, record: DelegationRecord) {
+        *self.inner.runtime.delegation.write() = record;
+    }
+
+    /// Replaces the `DHCPv6-PD` client's identity and lease and has them saved.
+    pub fn set_delegation(&self, record: DelegationRecord) {
+        *self.inner.runtime.delegation.write() = record;
+        let _ = self
+            .bus()
+            .publish(LanforgeEvent::Storage(StorageEvent::DelegationChanged));
     }
 
     /// Stores the active `PPPoE` WAN status response.

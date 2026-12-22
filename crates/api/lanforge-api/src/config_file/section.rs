@@ -22,11 +22,12 @@ pub enum Section {
     Pppoe,
     Traffic,
     Hosts,
+    Ipv6Pd,
 }
 
 impl Section {
     /// All defined sections in canonical order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::System,
         Self::Database,
         Self::Api,
@@ -42,6 +43,7 @@ impl Section {
         Self::Pppoe,
         Self::Traffic,
         Self::Hosts,
+        Self::Ipv6Pd,
     ];
 
     /// Canonical section identifier matching the top-level TOML key.
@@ -63,6 +65,7 @@ impl Section {
             Self::Pppoe => "pppoe",
             Self::Traffic => "traffic",
             Self::Hosts => "hosts",
+            Self::Ipv6Pd => "ipv6_pd",
         }
     }
 
@@ -85,6 +88,7 @@ impl Section {
             Self::Pppoe => SectionSet::PPPOE,
             Self::Traffic => SectionSet::TRAFFIC,
             Self::Hosts => SectionSet::HOSTS,
+            Self::Ipv6Pd => SectionSet::IPV6_PD,
         }
     }
 }
@@ -114,6 +118,7 @@ bitflags! {
         const PPPOE    = 1 << 12;
         const TRAFFIC  = 1 << 13;
         const HOSTS    = 1 << 14;
+        const IPV6_PD  = 1 << 15;
 
         const STATIC   = Self::SYSTEM.bits() | Self::DATABASE.bits() | Self::API.bits()
                        | Self::HTTP.bits() | Self::MONITOR.bits() | Self::MDNS.bits() | Self::TFTP.bits();
@@ -122,7 +127,8 @@ bitflags! {
         /// broken one is set aside (`ConfigFile::parse_lenient`), never read as defaults.
         const FILE_OWNED = Self::PPPOE.bits() | Self::TRAFFIC.bits() | Self::FIREWALL.bits()
                          | Self::DHCP.bits() | Self::RA.bits() | Self::HOSTS.bits()
-                         | Self::DNS.bits() | Self::ADBLOCK.bits();
+                         | Self::DNS.bits() | Self::ADBLOCK.bits()
+                         | Self::IPV6_PD.bits();
     }
 }
 
@@ -151,6 +157,7 @@ impl From<ConfigDomain> for Section {
             ConfigDomain::Pppoe => Self::Pppoe,
             ConfigDomain::Firewall => Self::Firewall,
             ConfigDomain::Traffic => Self::Traffic,
+            ConfigDomain::Ipv6Pd => Self::Ipv6Pd,
             ConfigDomain::DhcpV4Pools
             | ConfigDomain::DhcpV6Pools
             | ConfigDomain::DhcpV4Options

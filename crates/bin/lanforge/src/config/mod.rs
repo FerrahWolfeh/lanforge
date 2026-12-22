@@ -30,6 +30,8 @@ use lanforge_ra::RaConfig;
 use lanforge_tftp::config::TftpConfig;
 #[cfg(feature = "dhcp")]
 use lanforge_types::device::Ipv6AddrOrSuffix;
+#[cfg(feature = "dhcp")]
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 #[cfg(all(feature = "ra", any(feature = "dhcp", test)))]
 use lanforge_types::network::ra::PrefixSource;
 #[cfg(all(feature = "ra", any(feature = "dns", test)))]
@@ -122,6 +124,9 @@ pub struct Config {
     pub monitor_toml: MonitorConfig,
     #[cfg(feature = "discovery")]
     pub mdns_toml: MdnsConfig,
+
+    #[cfg(feature = "dhcp")]
+    pub ipv6_pd: Ipv6PdConfig,
 
     // API, HTTP, TFTP & PPPoE
     #[cfg(feature = "uds")]
@@ -276,6 +281,8 @@ impl Config {
                 }
                 http
             },
+            #[cfg(feature = "dhcp")]
+            ipv6_pd: toml_cfg.ipv6_pd,
             #[cfg(feature = "tftp")]
             tftp_toml: toml_cfg.tftp,
             #[cfg(feature = "pppoe")]
@@ -725,6 +732,8 @@ impl Default for Config {
             api_toml: ApiConfig::default(),
             #[cfg(feature = "http")]
             http_toml: HttpConfig::default(),
+            #[cfg(feature = "dhcp")]
+            ipv6_pd: Ipv6PdConfig::default(),
             #[cfg(feature = "tftp")]
             tftp_toml: TftpConfig::default(),
             #[cfg(feature = "pppoe")]

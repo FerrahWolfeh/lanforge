@@ -8,10 +8,12 @@
 pub mod error;
 pub mod identity;
 pub mod options;
+pub mod pd;
 pub mod traits;
 pub mod v4;
 pub mod v6;
 
+pub use pd::{host::KernelHost, service::PdService};
 pub use v4::{Dhcpv4Config, Dhcpv4InertHandle, Dhcpv4InertReply, Dhcpv4Service, Dhcpv4Transport};
 pub use v6::{Dhcpv6Config, Dhcpv6Service, Dhcpv6Transport};
 

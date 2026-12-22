@@ -184,6 +184,16 @@ const SERVICE_REGISTRY: Record<string, Omit<ServiceMeta, 'id'>> = {
 		icon: GlobeIcon,
 		canControl: true
 	},
+	ipv6_pd: {
+		name: 'IPv6 Prefix Client',
+		tag: 'DHCPv6-PD',
+		proto: 'UDP Port 546',
+		description: 'Gets the IPv6 prefix of the LAN from the ISP',
+		configHref: '/network/pppoe',
+		configLabel: 'PPPoE Settings',
+		icon: GlobeIcon,
+		canControl: true
+	},
 	traffic: {
 		name: 'Traffic & SQM',
 		tag: 'Bufferbloat / CAKE',

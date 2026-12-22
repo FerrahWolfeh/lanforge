@@ -58,7 +58,7 @@ and how a live session survives a daemon restart.
   unit); `PPPIOCSMRU`, `PPPIOCSFLAGS`. From then on control frames (LCP echo) travel on the channel descriptor and
   IP payload stays in the kernel. The `AF_PPPOX` socket must stay open: closing it unbinds the channel.
 - **Interface setup** (`kernel/mod.rs`): IPv6 enabled with `accept_ra = 2` (RAs accepted although forwarding is
-  on, for the OS's DHCPv6-PD/SLAAC), `rp_filter = 2`, TSO/GSO off; MTU = negotiated MRU, link up; IPv4 /32 with the
+  on: the kernel gives the link its own address by SLAAC), `rp_filter = 2`, TSO/GSO off; MTU = negotiated MRU, link up; IPv4 /32 with the
   peer address, default route via the peer; IPv6 link-local (no DAD) with the peer's, IPv6 default route via it.
 - Then `SessionUp` is published and the keepalive starts (`03-02`).
 
@@ -73,7 +73,8 @@ and how a live session survives a daemon restart.
   entries, as before.
 - The next process takes the descriptors back at start, sends LCP Echo-Requests with the recorded magic number and
   announces the same session (`SessionUp`) once the concentrator answers: no discovery, the interface, IPv4 address
-  and the OS's DHCPv6-PD lease on it stay. A session dialled with other identity settings (interface, credentials,
+  and the DHCPv6-PD lease on it stay. The IPv6 settings of the interface are applied again (a network manager that
+  ran the link may have turned `accept_ra` off) and a Router Solicitation follows. A session dialled with other identity settings (interface, credentials,
   service/AC name, auth, MRU), on a changed link, or that gets no Echo-Reply within 3 s is terminated (PADT) and a
   new one dialled. A record that comes back without its descriptors (refused by the store) ends its session with
   a PADT the same way.

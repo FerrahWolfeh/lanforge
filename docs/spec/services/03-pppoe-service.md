@@ -19,8 +19,8 @@ It serves no PPPoE clients itself.
                        session end ─► PADT (unless the AC ended it) ─► SessionDown ─► backoff ─► redial
 ```
 
-The OS, not lanforge, runs DHCPv6-PD on `ppp0` (e.g. systemd-networkd); lanforge only prepares the link for it
-(`accept_ra = 2`, IPv6 link-local from IPv6CP).
+DHCPv6-PD on `ppp0` is not this service's: lanforge's client (`[ipv6_pd]`, `lanforge-dhcp/src/pd`) or the OS runs it.
+This service prepares the link (`accept_ra = 2`, IPv6 link-local from IPv6CP).
 
 ---
 

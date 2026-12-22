@@ -1175,6 +1175,8 @@ impl<H: PppoeHost> PppoeService<H> {
             "Took over the PPPoE session kept across the restart (no PADT, no discovery)"
         );
         let interface = record.interface.clone();
+        // Before the Router Solicitation that follows: its answer also configures the link.
+        self.host.adopt_interface(&interface);
         let since = instant_of(record.connected_at_unix_ms);
         let established = EstablishedLink {
             interface: &interface,

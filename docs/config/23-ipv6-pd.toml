@@ -1,0 +1,7 @@
+# DHCPv6-PD client: gets the LAN's IPv6 prefix from the ISP.
+
+[ipv6_pd]
+# Leave it off if the OS (systemd-networkd) already does it. See docs/NETWORK_MANAGERS.md.
+enabled = true
+# Prefix length to ask for; whatever the ISP delegates (/64 or shorter) is used.
+prefix_hint = 56

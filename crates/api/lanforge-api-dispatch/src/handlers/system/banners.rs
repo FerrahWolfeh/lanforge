@@ -110,6 +110,10 @@ impl ClientContext {
                     (WanState::Down, _) => "down".to_string(),
                 })
             }
+            ServiceId::Ipv6Pd => {
+                let lease = self.ctx.delegation().lease?;
+                Some(format!("{}/{} delegated", lease.prefix, lease.prefix_len))
+            }
             ServiceId::Interfaces => {
                 let links = self.ctx.interfaces_snapshot().links.len();
                 Some(format!(
