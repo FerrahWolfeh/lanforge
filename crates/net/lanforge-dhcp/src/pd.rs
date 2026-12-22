@@ -8,6 +8,8 @@
 //! A lease outlives its link: it stays usable while the WAN is down and until a new session
 //! confirms or replaces it, so a short outage changes nothing on the LAN.
 
+pub mod host;
+
 use dhcproto::v6::{
     DhcpOption, DhcpOptions, IAPD, IAPrefix, Message, MessageType, ORO, OptionCode, Status,
 };

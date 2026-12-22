@@ -29,6 +29,8 @@ rand = { workspace = true }
 pnet = { workspace = true }
 hex = { workspace = true }
 smallvec = { workspace = true }
+rtnetlink = { workspace = true }
+futures = { workspace = true }
 
 # Third party
 dhcproto = "0.15.0"
