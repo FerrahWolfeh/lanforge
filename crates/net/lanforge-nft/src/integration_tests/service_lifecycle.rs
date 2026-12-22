@@ -207,7 +207,10 @@ async fn live_events_recompile_the_ruleset_in_place() {
 
     let mut cfg = ctx.get_firewall_config().unwrap();
     cfg.mode = FirewallMode::Full;
-    cfg.port_forwards.push(forward_to("192.168.1.55", 32400));
+    cfg.port_forwards.push(PortForwardRule {
+        enable_hairpin: true,
+        ..forward_to("192.168.1.55", 32400)
+    });
     ctx.update_firewall_config(cfg);
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
     let payload = service.last_applied_payload().unwrap();
@@ -219,6 +222,27 @@ async fn live_events_recompile_the_ruleset_in_place() {
             && r.stmt("dnat").is_some_and(|d| d["addr"] == "192.168.1.55")),
         "the forward on the current WAN"
     );
+
+    // Its hairpin takes the WAN address only: the router's other addresses (a tailnet one) stay
+    // the router's. A new address on the same interface moves it.
+    let hairpin_to = |service: &NftService<RecordingNft>, addr: &str| {
+        let rules = rules_in(&service.last_applied_payload().unwrap());
+        in_chain(&rules, "prerouting").any(|r| {
+            r.iif("lan0")
+                && r.fib_local()
+                && r.payload("ip", "daddr", addr)
+                && r.stmt("dnat").is_some()
+        })
+    };
+    assert!(hairpin_to(&service, "100.64.0.10"));
+    ctx.set_wan_snapshot(WanSnapshot {
+        state: WanState::Up,
+        ifname: Some("ppp1".into()),
+        v4: Some(("100.64.0.77".parse().unwrap(), 32)),
+        ..WanSnapshot::default()
+    });
+    let _ = wait_for_ruleset_applied(&mut fw_sub).await;
+    assert!(hairpin_to(&service, "100.64.0.77") && !hairpin_to(&service, "100.64.0.10"));
 
     // The admin switch: the table goes (the service states come from the supervisor's
     // condition, see the daemon's `service_state_model` tests), and comes back.
@@ -962,7 +986,8 @@ fn with_custom_rules(ctx: &LanforgeContext, path: &Path) {
     ctx.update_firewall_config(cfg);
 }
 
-/// `custom_rules_file` runs after every ruleset (our table is rebuilt each time) and
+/// `custom_rules_file` goes in the same transaction as every ruleset (our table is rebuilt each
+/// time, so on its own it left a gap without the admin's rules) and
 /// `lanforge firewall reload` (`RulesetChanged`) re-reads an edited file. A refused or missing
 /// file never touches our ruleset (it is applied, the firewall stays online: no `ApplyFailed`,
 /// no retry loop). The lockdown table (firewall stopping) runs no custom rules: it keeps the WAN
@@ -984,10 +1009,14 @@ async fn custom_rules_file_runs_after_each_ruleset() {
     let mut service = NftService::with_applier(recorder.clone());
     service.init(&ctx).await.expect("init");
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
-    assert_eq!(
-        recorder.scripts(),
-        vec!["add rule inet lanforge input tcp dport 2222 accept\n".to_string()]
-    );
+    // One transaction: our table, then the file as written.
+    let scripts = recorder.scripts();
+    assert_eq!(scripts.len(), 1, "{scripts:?}");
+    let ours = scripts[0]
+        .strip_suffix("add rule inet lanforge input tcp dport 2222 accept\n")
+        .expect("the file ends the script");
+    assert!(ours.contains("add chain inet lanforge input {"), "{ours}");
+    assert!(recorder.payload().is_none(), "no ruleset without the file");
 
     let serve = spawn_serve(&ctx, &service).await;
     fs::write(
@@ -998,10 +1027,9 @@ async fn custom_rules_file_runs_after_each_ruleset() {
     let _ = bus.publish(LanforgeEvent::Firewall(FirewallEvent::RulesetChanged));
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
     sleep(Duration::from_millis(50)).await;
-    assert_eq!(
-        recorder.scripts().last().map(String::as_str),
-        Some("add rule inet lanforge input tcp dport 3333 accept\n")
-    );
+    let last = recorder.scripts().pop().unwrap();
+    assert!(last.ends_with("add rule inet lanforge input tcp dport 3333 accept\n"));
+    assert!(!last.contains("2222"), "the table is rebuilt: {last}");
     shut_down(&ctx, serve).await;
 
     let scripts = recorder.scripts().len();
@@ -1033,9 +1061,9 @@ async fn custom_rules_file_runs_after_each_ruleset() {
         let _ = wait_for_ruleset_applied(&mut fw_sub).await;
         assert!(recorder.payload().is_some(), "our ruleset is applied");
         assert_eq!(
-            recorder.scripts().len(),
-            usize::from(refused),
-            "a missing file runs nothing"
+            recorder.scripts().last().map(String::as_str),
+            refused.then_some("this is not nft\n"),
+            "a refused file is run apart for its own message; a missing one runs nothing"
         );
         while let Ok(evt) = fw_sub.try_recv() {
             assert!(
@@ -1085,4 +1113,70 @@ async fn kernel_runs_a_custom_script_and_refuses_a_bad_one() {
     assert!(list().contains("tcp dport 2222 accept"));
 
     service.cleanup(&ctx).await.expect("cleanup");
+}
+
+/// Both forms of a ruleset build the same table: ours in text (applied with a
+/// `custom_rules_file`) lists exactly as ours in JSON.
+#[tokio::test]
+#[ignore = "needs CAP_NET_ADMIN and nft (run inside `unshare -rn`)"]
+async fn kernel_builds_the_same_table_from_text_and_json() {
+    use crate::{KernelNft, RulesetBuilder, text};
+
+    for link in ["ppp0", "lan0"] {
+        let added = Command::new("ip")
+            .args(["link", "add", link, "type", "dummy"])
+            .status();
+        assert!(added.unwrap().success());
+    }
+    let mut full = FirewallConfig {
+        flow_offload: true,
+        ..FirewallConfig::default()
+    };
+    full.zones.push(FirewallZone {
+        name: "guest".into(),
+        interfaces: vec!["vlan*".into()],
+        open_ports: Vec::new(),
+        input_policy: FirewallPolicy::Reject,
+        forward_policy: FirewallPolicy::Drop,
+        masquerade: true,
+        mtu_fix: true,
+    });
+    full.port_forwards = vec![
+        PortForwardRule {
+            enable_hairpin: true,
+            comment: Some("Plex café; tv".into()),
+            ..forward_to("192.168.1.55", 32400)
+        },
+        forward_to("2001:db8::55", 32400),
+    ];
+    let minimal = FirewallConfig {
+        mode: FirewallMode::Minimal,
+        flow_offload: true,
+        ..FirewallConfig::default()
+    };
+    let builder = |cfg| {
+        RulesetBuilder::new(cfg)
+            .with_active_wan(Some("ppp0"))
+            .with_primary_lan(Some("lan0"))
+    };
+    let wan = Some("203.0.113.7".parse().unwrap());
+    for ruleset in [
+        builder(&full).build(),
+        builder(&full).with_wan_v4(wan).build(),
+        builder(&minimal).build(),
+        builder(&full).build_lockdown(),
+    ] {
+        let list = || {
+            KernelNft
+                .list_table("lanforge", RulesetFormat::Nft)
+                .unwrap()
+        };
+        KernelNft.apply(&ruleset).expect("the JSON form applies");
+        let json = list();
+        KernelNft
+            .apply_script(&text::script(&ruleset).expect("a text form"))
+            .expect("the text form applies");
+        assert!(json.contains("chain forward"), "{json}");
+        assert_eq!(list(), json);
+    }
 }

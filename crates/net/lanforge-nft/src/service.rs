@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,14 +39,16 @@ use lanforge_types::network::firewall::{
     ForwardTarget,
 };
 use lanforge_types::network::pppoe::PppoeConfig;
+use lanforge_types::network::snapshot::WanSnapshot;
 use lanforge_types::system::{DegradedReason, DormantReason, ServiceId};
 use nftables::batch::Batch;
 use nftables::helper::NftablesError;
-use nftables::schema::{NfListObject, Table};
+use nftables::schema::{NfListObject, Nftables, Table};
 use nftables::types::NfFamily;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::ruleset::RulesetBuilder;
+use crate::text;
 
 /// Backoff between retries of a ruleset the kernel refused.
 const RETRY_MIN: Duration = Duration::from_secs(1);
@@ -60,6 +62,8 @@ const FIREWALL_DEPS: &[Edge] = &[
 #[derive(Clone)]
 pub struct NftService<A: NftApplier = KernelNft> {
     active_wan: Option<String>,
+    /// The WAN's IPv4 address, for the hairpin rules.
+    wan_v4: Option<Ipv4Addr>,
     /// Where compiled rulesets go: the kernel, or a recorder in rootless tests.
     applier: A,
     /// Our table is in the kernel (a ruleset or the lockdown was applied, not deleted since).
@@ -113,6 +117,7 @@ impl<A: NftApplier> NftService<A> {
     pub fn with_applier(applier: A) -> Self {
         Self {
             active_wan: None,
+            wan_v4: None,
             applier,
             applied: false,
             apply_failed: false,
@@ -120,6 +125,19 @@ impl<A: NftApplier> NftService<A> {
             compiled: None,
             compiled_addrs: HashMap::new(),
         }
+    }
+
+    /// Takes the WAN's interface and IPv4 address; whether either is new to the ruleset.
+    fn follow_wan(&mut self, ifname: Option<String>, v4: Option<Ipv4Addr>) -> bool {
+        let changed = self.active_wan != ifname || self.wan_v4 != v4;
+        self.active_wan = ifname;
+        self.wan_v4 = v4;
+        changed
+    }
+
+    /// [`Self::follow_wan`] with a snapshot.
+    fn follow_wan_snapshot(&mut self, wan: WanSnapshot) -> bool {
+        self.follow_wan(wan.ifname, wan.v4.map(|(addr, _)| addr))
     }
 
     /// Deletes the table: nothing of ours is left in the kernel.
@@ -298,6 +316,7 @@ impl<A: NftApplier> NftService<A> {
         let primary_lan = ctx.target_interface_name();
         let ruleset = RulesetBuilder::new(cfg)
             .with_active_wan(self.active_wan.as_deref())
+            .with_wan_v4(self.wan_v4)
             .with_primary_lan(primary_lan.as_deref())
             .with_dynamic_ports(dynamic_ports)
             .with_device_addrs(device_addrs)
@@ -318,20 +337,30 @@ impl<A: NftApplier> NftService<A> {
         #[allow(clippy::cast_possible_truncation)]
         let rules_count = (cfg.port_forwards.len() + dynamic_ports.len()) as u32;
 
+        // Not for the lockdown table: it keeps the WAN closed.
+        let custom_file = cfg
+            .custom_rules_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(ToString::to_string);
+        let file = custom_file.clone();
         let applier = self.applier.clone();
         let res = task::spawn_blocking(move || {
-            applier.apply(&ruleset).map_err(|e| {
+            let (result, custom) = apply_with_custom_rules(&applier, &ruleset, file.as_deref());
+            let result = result.map_err(|e| {
                 let payload = if json_payload.is_empty() {
                     serde_json::to_string_pretty(&ruleset).unwrap_or_default()
                 } else {
                     json_payload
                 };
                 (e, payload)
-            })
+            });
+            (result, custom)
         })
         .await;
-        let result = match res {
-            Ok(result) => result,
+        let (result, custom) = match res {
+            Ok(results) => results,
             Err(e) => {
                 let err_msg = format!("Firewall task panicked: {e}");
                 error!(reason, error = %err_msg, "Firewall worker panicked");
@@ -350,7 +379,7 @@ impl<A: NftApplier> NftService<A> {
                 self.applied = true;
                 self.apply_failed = false;
                 ctx.set_firewall_left(None);
-                self.apply_custom_rules(cfg).await;
+                self.report_custom_rules(custom_file.as_deref(), custom);
                 Self::publish_ruleset_applied(
                     ctx,
                     reason,
@@ -383,42 +412,57 @@ impl<A: NftApplier> NftService<A> {
     }
 }
 
-impl<A: NftApplier> NftService<A> {
-    /// Runs the admin's `custom_rules_file` (nft text syntax) after each ruleset: our table is
-    /// rebuilt every time, so rules added to it are added again. nft runs the file as one
-    /// transaction, so a missing or refused file changes nothing and our ruleset stays; it is
-    /// logged once per failure, never retried in a loop. Not run for the lockdown table.
-    async fn apply_custom_rules(&mut self, cfg: &FirewallConfig) {
-        let Some(path) = cfg
-            .custom_rules_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-        else {
-            self.custom_rules_error = None;
-            return;
-        };
-        let applier = self.applier.clone();
-        let shown = path.display().to_string();
-        let result = task::spawn_blocking(move || {
-            let script = fs::read_to_string(&path).map_err(|e| format!("cannot read it: {e}"))?;
-            applier.apply_script(&script)
-        })
-        .await
-        .unwrap_or_else(|e| Err(format!("the task panicked: {e}")));
-        match result {
-            Ok(()) => {
-                info!(file = %shown, "Custom nftables rules applied");
-                self.custom_rules_error = None;
-            }
+/// Applies `ruleset` and, when there is one, the admin's `custom_rules_file` (nft text syntax).
+/// Our table is rebuilt every time, so the rules the file adds to it are added again: in the same
+/// transaction, or they would be missing in between.
+///
+/// A file that cannot be read or that nft refuses never keeps our ruleset out: that one is
+/// applied alone, then the file, whose result (with nft's message on the file's own lines) is
+/// the second value.
+fn apply_with_custom_rules<A: NftApplier>(
+    applier: &A,
+    ruleset: &Nftables<'static>,
+    file: Option<&str>,
+) -> (Result<(), NftablesError>, Option<Result<(), String>>) {
+    let Some(file) = file else {
+        return (applier.apply(ruleset), None);
+    };
+    let script = fs::read_to_string(file).map_err(|e| format!("cannot read it: {e}"));
+    if let Ok(script) = &script
+        && let Some(ours) = text::script(ruleset)
+    {
+        match applier.apply_script(&(ours + script)) {
+            Ok(()) => return (Ok(()), Some(Ok(()))),
             Err(e) => {
+                debug!(error = %e, "Ruleset with the custom rules refused; applying them apart");
+            }
+        }
+    }
+    let result = applier.apply(ruleset);
+    let custom = result
+        .is_ok()
+        .then(|| script.and_then(|script| applier.apply_script(&script)));
+    (result, custom)
+}
+
+impl<A: NftApplier> NftService<A> {
+    /// Logs how the `custom_rules_file` went, a failure once until it changes; never retried in a
+    /// loop.
+    fn report_custom_rules(&mut self, file: Option<&str>, result: Option<Result<(), String>>) {
+        let shown = file.unwrap_or_default();
+        self.custom_rules_error = match result {
+            Some(Ok(())) => {
+                info!(file = %shown, "Custom nftables rules applied");
+                None
+            }
+            Some(Err(e)) => {
                 if self.custom_rules_error.as_deref() != Some(e.as_str()) {
                     error!(file = %shown, error = %e, "Custom nftables rules not applied; the lanforge ruleset stays");
                 }
-                self.custom_rules_error = Some(e);
+                Some(e)
             }
-        }
+            None => None,
+        };
     }
 }
 
@@ -507,7 +551,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
         async move {
             // WAN events only report changes: a firewall (re)started while the WAN is already up
             // would otherwise compile without it until the next reconnect.
-            self.active_wan = ctx.wan_snapshot().ifname;
+            self.follow_wan_snapshot(ctx.wan_snapshot());
             let fw_cfg = ctx.get_firewall_config().unwrap_or_default();
             if fw_cfg.enabled && fw_cfg.mode != FirewallMode::Disabled {
                 self.reapply(&ctx, "startup").await;
@@ -551,9 +595,8 @@ impl<A: NftApplier> AsyncService for NftService<A> {
             }
 
             // The WAN may have changed between `init` and this subscription.
-            let live_wan = wan_rx.borrow_and_update().ifname.clone();
-            if live_wan != self.active_wan {
-                self.active_wan = live_wan;
+            let live_wan = wan_rx.borrow_and_update().clone();
+            if self.follow_wan_snapshot(live_wan) {
                 self.reapply(&ctx, "wan_generation").await;
             } else if !self.applied {
                 self.reapply(&ctx, "startup").await;
@@ -603,13 +646,13 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                     }
                     Ok(()) = wan_rx.changed() => {
                         let snap = wan_rx.borrow().clone();
-                        if self.active_wan != snap.ifname {
+                        let (generation, state) = (snap.generation, snap.state);
+                        if self.follow_wan_snapshot(snap) {
                             debug!(
-                                generation = snap.generation,
-                                state = ?snap.state,
-                                "WAN interface changed; recompiling firewall ruleset in-place"
+                                generation,
+                                ?state,
+                                "WAN interface or address changed; recompiling firewall ruleset in-place"
                             );
-                            self.active_wan = snap.ifname;
                             self.reapply(&ctx, "wan_generation").await;
                         }
                     }
@@ -634,7 +677,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                             Ok(event) => event,
                             // A missed SessionUp/Down: take the WAN from the live snapshot.
                             Err(RecvError::Lagged(_)) => {
-                                self.active_wan = ctx.wan_snapshot().ifname;
+                                self.follow_wan_snapshot(ctx.wan_snapshot());
                                 self.reapply(&ctx, "bus_lagged").await;
                                 continue;
                             }
@@ -642,9 +685,8 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                         };
                         match &event.event {
                             LanforgeEvent::Pppoe(PppoeEvent::SessionUp(session)) => {
-                                if self.active_wan.as_deref() != Some(session.interface.as_str()) {
+                                if self.follow_wan(Some(session.interface.clone()), session.ipv4) {
                                     debug!(wan = %session.interface, "WAN session is up; applying firewall ruleset");
-                                    self.active_wan = Some(session.interface.clone());
                                     self.reapply(&ctx, "wan_up").await;
                                 }
                             }
@@ -652,7 +694,7 @@ impl<A: NftApplier> AsyncService for NftService<A> {
                                 if self.active_wan.is_some() =>
                             {
                                 debug!(%reason, "WAN session is down; applying firewall ruleset");
-                                self.active_wan = None;
+                                self.follow_wan(None, None);
                                 self.reapply(&ctx, "wan_down").await;
                             }
                             _ => {}

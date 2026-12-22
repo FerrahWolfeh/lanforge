@@ -46,6 +46,8 @@ const fn protocol_l4_names(proto: L4Protocol) -> &'static [&'static str] {
 pub struct RulesetBuilder<'a> {
     cfg: &'a FirewallConfig,
     active_wan: Option<&'a str>,
+    /// The WAN's IPv4 address, the one hairpin rules match; `None` while it is not known.
+    wan_v4: Option<Ipv4Addr>,
     primary_lan: Option<&'a str>,
     dynamic_ports: &'a [DynamicPortRequest],
     /// Current addresses of the devices port forwards name (`dev:`); a device missing here has
@@ -61,6 +63,7 @@ impl<'a> RulesetBuilder<'a> {
         Self {
             cfg,
             active_wan: None,
+            wan_v4: None,
             primary_lan: None,
             dynamic_ports: &[],
             device_addrs: None,
@@ -105,6 +108,12 @@ impl<'a> RulesetBuilder<'a> {
     #[must_use]
     pub const fn with_active_wan(mut self, wan: Option<&'a str>) -> Self {
         self.active_wan = wan;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_wan_v4(mut self, addr: Option<Ipv4Addr>) -> Self {
+        self.wan_v4 = addr;
         self
     }
 
@@ -1282,15 +1291,17 @@ impl<'a> RulesetBuilder<'a> {
 
             for iface in &src_ifaces {
                 for &proto in protos {
-                    Self::add_dnat_rule(batch, table, iface, proto, pf, target, false);
+                    Self::add_dnat_rule(batch, table, iface, proto, pf, target, None);
                 }
             }
 
             // Hairpin NAT: internal clients requesting external port
+            let to_wan = self.hairpin_destination();
             if pf.enable_hairpin {
                 for int_iface in internal_ifaces {
                     for &proto in protos {
-                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target, true);
+                        let to_wan = Some(to_wan.clone());
+                        Self::add_dnat_rule(batch, table, int_iface, proto, pf, target, to_wan);
                     }
                 }
             }
@@ -1626,12 +1637,45 @@ impl<'a> RulesetBuilder<'a> {
         }
     }
 
+    /// Which of the router's own addresses a hairpin rule takes: the WAN address. `type local`
+    /// alone also took the LAN address, and skipping only the ingress interface's addresses still
+    /// took the others (a tailnet address), so a forward of port 22 or 8088 sent the LAN's
+    /// connections to the router to the target. Skipping the ingress interface
+    /// (`fib daddr . iif type != local`) is what is left while the WAN address is not known.
+    fn hairpin_destination(&self) -> Statement<'static> {
+        let (left, right, op) = self.wan_v4.map_or_else(
+            || {
+                (
+                    NamedExpression::Fib(Fib {
+                        result: FibResult::Type,
+                        flags: [FibFlag::Daddr, FibFlag::Iif].into_iter().collect(),
+                    }),
+                    "local".to_string(),
+                    Operator::NEQ,
+                )
+            },
+            |wan| {
+                (
+                    NamedExpression::Payload(Payload::PayloadField(PayloadField {
+                        protocol: "ip".into(),
+                        field: "daddr".into(),
+                    })),
+                    wan.to_string(),
+                    Operator::EQ,
+                )
+            },
+        );
+        Statement::Match(Match {
+            left: Expression::Named(left),
+            right: Expression::String(right.into()),
+            op,
+        })
+    }
+
     /// One IPv4 port forward on `iface`: only traffic addressed to this router itself
     /// (`fib daddr type local`) is rewritten. Without it the WAN rule caught traffic routed to
     /// other addresses and the hairpin rule caught every LAN connection to that port of any
-    /// internet host. A hairpin rule also skips the addresses of the interface the packet came in
-    /// on (`fib daddr . iif type != local`): `type local` alone took the router's own LAN address,
-    /// so a forward of port 22 or 8088 sent the LAN's connections to the router to the target.
+    /// internet host. A hairpin rule also has `to_wan` ([`Self::hairpin_destination`]).
     #[allow(clippy::ptr_arg, clippy::too_many_arguments)]
     fn add_dnat_rule(
         batch: &mut Batch<'static>,
@@ -1640,18 +1684,8 @@ impl<'a> RulesetBuilder<'a> {
         proto: &'static str,
         rule: &PortForwardRule,
         target: Ipv4Addr,
-        hairpin: bool,
+        to_wan: Option<Statement<'static>>,
     ) {
-        let not_on_iif = hairpin.then(|| {
-            Statement::Match(Match {
-                left: Expression::Named(NamedExpression::Fib(Fib {
-                    result: FibResult::Type,
-                    flags: [FibFlag::Daddr, FibFlag::Iif].into_iter().collect(),
-                })),
-                right: Expression::String("local".into()),
-                op: Operator::NEQ,
-            })
-        });
         batch.add(NfListObject::Rule(Rule {
             family: NfFamily::INet,
             table: table.clone(),
@@ -1674,7 +1708,7 @@ impl<'a> RulesetBuilder<'a> {
                 }),
             ]
             .into_iter()
-            .chain(not_on_iif)
+            .chain(to_wan)
             .chain([
                 Statement::Match(Match {
                     left: Expression::Named(NamedExpression::Payload(Payload::PayloadField(

@@ -1,3 +1,4 @@
+use crate::text;
 use nftables::schema::Nftables;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,7 +14,10 @@ pub(super) struct Rule {
     pub(super) expr: Vec<Value>,
 }
 
+/// The commands nft receives. Every ruleset checked here must also have a text form, or a
+/// `custom_rules_file` would no longer apply in the same transaction.
 pub(super) fn objects(ruleset: &Nftables<'static>) -> Vec<Value> {
+    assert!(text::script(ruleset).is_some(), "no text form: {ruleset:?}");
     let v = serde_json::to_value(ruleset).unwrap();
     v["nftables"].as_array().unwrap().clone()
 }
