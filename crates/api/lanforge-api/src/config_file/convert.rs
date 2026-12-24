@@ -1065,6 +1065,8 @@ impl From<&ConfigFile> for SystemConfigExport {
                 Some(cfg.system.iface.clone())
             },
             overwrite: false,
+            // As written: the import refuses a prefix length the client cannot use.
+            ipv6_pd: Some(cfg.ipv6_pd),
         }
     }
 }

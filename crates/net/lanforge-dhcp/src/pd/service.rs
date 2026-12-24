@@ -25,7 +25,7 @@ use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info, warn};
 
 const ALL_DHCP_RELAY_AGENTS_AND_SERVERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
@@ -47,6 +47,8 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_FAILURES: u32 = 3;
 /// How long the ISP may take to delegate before it shows as a problem.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
+/// How long a client that starts turned off waits for the WAN, to release what it still holds.
+const RELEASE_WAIT: Duration = Duration::from_secs(10);
 
 const PD_DEPS: &[Edge] = &[
     Edge::requires(ServiceId::Interfaces, LossPolicy::Continue),
@@ -104,7 +106,8 @@ impl<H: PdHost> LanforgeService for PdService<H> {
             condition: Condition {
                 sections: &[ConfigDomain::Ipv6Pd, ConfigDomain::Interfaces],
                 eval: |ctx| {
-                    if !ctx.get_ipv6_pd_config().enabled {
+                    // Turned off with a lease left (the daemon was down): one run gives it back.
+                    if !ctx.get_ipv6_pd_config().enabled && ctx.delegation().lease.is_none() {
                         return Activation::Dormant(DormantReason::disabled("ipv6_pd.enabled"));
                     }
                     ctx.lan_link_wait()
@@ -128,6 +131,23 @@ impl<H: PdHost> AsyncService for PdService<H> {
 
         let mut buf = [0u8; 1500];
         run.follow_wan(&wan.borrow_and_update().clone());
+        if !ctx.get_ipv6_pd_config().enabled {
+            let link = async {
+                while run.link.is_none() && wan.changed().await.is_ok() {
+                    run.follow_wan(&wan.borrow_and_update().clone());
+                }
+            };
+            tokio::select! {
+                // Stopped before it is done: the lease stays for the next run to give back.
+                _ = h.next_command() => return Ok(()),
+                _ = timeout(RELEASE_WAIT, link) => {}
+            }
+            if !ctx.get_ipv6_pd_config().enabled {
+                run.give_back().await;
+            }
+            h.request_restart();
+            return Ok(());
+        }
         loop {
             run.step().await;
             let wake = run.next_wake();
@@ -148,6 +168,12 @@ impl<H: PdHost> AsyncService for PdService<H> {
                     _ => {}
                 },
                 delta = config.next() => match delta {
+                    Some(delta) if !delta.new.enabled => {
+                        run.give_back().await;
+                        // The supervisor looks at the condition again and finds it off.
+                        h.request_restart();
+                        return Ok(());
+                    }
                     Some(delta) => run.client.set_hint(delta.new.prefix_hint),
                     None => return Ok(()),
                 },
@@ -477,11 +503,16 @@ impl<'a, H: PdHost> Run<'a, H> {
     /// The admin turned the client off: Release (once, RFC 8415 §18.2.7), and nothing of ours
     /// stays.
     async fn give_back(&mut self) {
+        if self.open_at.is_some() {
+            self.open(Instant::now());
+        }
         if let Some(release) = self.client.release(Instant::now()) {
             self.send(&release).await;
         }
         self.save_lease();
         self.sync_lan().await;
+        // Also what an earlier run announced.
+        self.announce(None);
     }
 }
 
@@ -556,7 +587,7 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::sleep;
 
     const LAN: u32 = 2;
 
@@ -619,6 +650,20 @@ mod tests {
             };
             bench.kernel_reports(None);
             bench
+        }
+
+        fn enable(&self, enabled: bool) {
+            self.ctx
+                .apply_config(ConfigPatch::new().with_ipv6_pd(Ipv6PdConfig {
+                    enabled,
+                    ..Ipv6PdConfig::default()
+                }));
+        }
+
+        /// Whether the supervisor would run the service now.
+        fn wanted(&self) -> bool {
+            let condition = PdService::new(self.host.clone()).spec().condition;
+            matches!(condition.evaluate(&self.ctx), Activation::Active)
         }
 
         /// The interface observer reads the LAN's addresses.
@@ -768,16 +813,30 @@ mod tests {
         b.delegate(&msg, NEW).await;
         assert_eq!(b.lan(), both(NEW));
 
-        // Turned off.
-        b.ctx
-            .apply_config(ConfigPatch::new().with_ipv6_pd(Ipv6PdConfig::default()));
-        b.stop().await;
-        let release = b.sent().await.expect("a Release");
-        assert_eq!(release.msg_type(), MessageType::Release);
-        assert!(release.opts().get(OptionCode::ServerId).is_some());
-        assert_eq!(b.lan(), (None, None));
-        let record = b.ctx.delegation();
-        assert!(record.lease.is_none() && !record.duid.is_empty());
+        // Turned off: while it runs, then while the daemon is down.
+        for running in [true, false] {
+            if !running {
+                b.enable(true);
+                b.start();
+                let solicit = b.sent().await.expect("a Solicit");
+                b.delegate(&solicit, OLD).await;
+                assert_eq!(b.lan(), both(OLD));
+                b.stop().await;
+            }
+            b.enable(false);
+            assert!(b.wanted(), "there is a lease to give back");
+            if !running {
+                b.start();
+            }
+            let release = b.sent().await.expect("a Release");
+            assert_eq!(release.msg_type(), MessageType::Release);
+            assert!(release.opts().get(OptionCode::ServerId).is_some());
+            b.run.take().unwrap().1.await.unwrap();
+            assert_eq!(b.lan(), (None, None));
+            let record = b.ctx.delegation();
+            assert!(record.lease.is_none() && !record.duid.is_empty());
+            assert!(!b.wanted());
+        }
     }
 
     /// A prefix the router cannot put on its own interface is not announced to the LAN, and shows

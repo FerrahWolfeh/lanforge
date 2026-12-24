@@ -1232,7 +1232,7 @@ timestamp_ms: number, device_info: EventDeviceInfo | null, interface_info: Event
 
 export type ImportResult = { section: ImportSection, success: boolean, count: number, error: string | null, };
 
-export type ImportSection = "hosts" | "dns_rewrites" | "dns_upstreams" | "dns_adblock_config" | "dns_adblock_urls" | "dns_allowlist" | "dns_adblock_rules" | "dhcp_v4_pools" | "dhcp_v6_pools" | "ra_prefixes" | "ra_rdnss" | "ra_dnssl" | "pppoe_config" | "dhcp_options" | "dns_reverse_resolvers" | "firewall_config" | "traffic_config";
+export type ImportSection = "hosts" | "dns_rewrites" | "dns_upstreams" | "dns_adblock_config" | "dns_adblock_urls" | "dns_allowlist" | "dns_adblock_rules" | "dhcp_v4_pools" | "dhcp_v6_pools" | "ra_prefixes" | "ra_rdnss" | "ra_dnssl" | "pppoe_config" | "dhcp_options" | "dns_reverse_resolvers" | "firewall_config" | "traffic_config" | "ipv6_pd";
 
 /**
  * Per-interface instantaneous throughput rate within a historical snapshot.
@@ -2193,7 +2193,7 @@ export type StorageEvent = "DbLogClean" | "DbPrune" | "DbReset" | "DbResetComple
 /**
  * Unified system configuration export aggregating all persistent database tables.
  */
-export type SystemConfigExport = { hosts: Array<HostConfigEntry>, dns_rewrites: Array<RewriteRule>, dns_upstreams: Array<DnsUpstreamConfig>, dns_adblock_config: AdblockDbConfig, dns_adblock_urls: Array<AdblockUrlEntry>, dns_allowlist: Array<AllowlistEntry>, dns_adblock_rules: Array<AdblockRuleEntry> | null, dhcp_v4_pools: Array<Dhcpv4Pool> | null, dhcp_v6_pools: Array<Dhcpv6Pool> | null, ra_prefixes: Array<RAPrefix> | null, ra_rdnss: Array<RdnssConfig> | null, ra_dnssl: Array<DnsslConfig> | null, pppoe_config: PppoeConfig | null, dhcp_options: DhcpOptionsConfig | null, dns_reverse_resolvers: Array<DnsReverseResolver> | null, firewall_config: FirewallConfig | null, traffic_config: TrafficConfig | null, system_iface: string | null, overwrite: boolean, };
+export type SystemConfigExport = { hosts: Array<HostConfigEntry>, dns_rewrites: Array<RewriteRule>, dns_upstreams: Array<DnsUpstreamConfig>, dns_adblock_config: AdblockDbConfig, dns_adblock_urls: Array<AdblockUrlEntry>, dns_allowlist: Array<AllowlistEntry>, dns_adblock_rules: Array<AdblockRuleEntry> | null, dhcp_v4_pools: Array<Dhcpv4Pool> | null, dhcp_v6_pools: Array<Dhcpv6Pool> | null, ra_prefixes: Array<RAPrefix> | null, ra_rdnss: Array<RdnssConfig> | null, ra_dnssl: Array<DnsslConfig> | null, pppoe_config: PppoeConfig | null, dhcp_options: DhcpOptionsConfig | null, dns_reverse_resolvers: Array<DnsReverseResolver> | null, firewall_config: FirewallConfig | null, traffic_config: TrafficConfig | null, system_iface: string | null, overwrite: boolean, ipv6_pd: Ipv6PdConfig | null, };
 
 export type SystemConfigImportResponse = { results: Array<ImportResult>, total_success: boolean, };
 

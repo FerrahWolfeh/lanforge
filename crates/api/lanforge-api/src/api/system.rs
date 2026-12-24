@@ -8,7 +8,7 @@ use lanforge_types::network::dhcp::{Dhcpv4Pool, Dhcpv6Pool};
 use lanforge_types::network::firewall::{
     FirewallCommitResponse, FirewallConfig, FirewallStatus, FirewallValidationReport,
 };
-use lanforge_types::network::ipv6_pd::Ipv6PdStatus;
+use lanforge_types::network::ipv6_pd::{Ipv6PdConfig, Ipv6PdStatus};
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig, RdnssConfig};
 use lanforge_types::network::traffic::{TrafficConfig, TrafficTelemetryResponse};
@@ -263,6 +263,8 @@ pub struct SystemConfigExport {
     pub system_iface: Option<String>,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default)]
+    pub ipv6_pd: Option<Ipv6PdConfig>,
 }
 
 impl HttpWrappedResponse for PppoeConfig {
@@ -333,6 +335,7 @@ pub enum ImportSection {
     DnsReverseResolvers,
     FirewallConfig,
     TrafficConfig,
+    Ipv6Pd,
 }
 
 impl ImportSection {
@@ -356,6 +359,7 @@ impl ImportSection {
             Self::DnsReverseResolvers => "dns_reverse_resolvers",
             Self::FirewallConfig => "firewall_config",
             Self::TrafficConfig => "traffic_config",
+            Self::Ipv6Pd => "ipv6_pd",
         }
     }
 }

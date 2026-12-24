@@ -19,7 +19,8 @@ With lanforge's client:
 - both carry routing protocol 76 (`proto 0x4c` in `ip -6 addr` and `ip -6 route`). Nothing else is changed, and they
   are put back when the network manager removes them;
 - a daemon restart keeps the prefix without asking the ISP again, and a lost WAN keeps it until it expires;
-- turning the option off and running `lanforge reload` releases the prefix.
+- turning the option off and running `lanforge reload` releases the prefix; turned off while the daemon is down, the next
+  start releases it.
 
 ## NetworkManager
 

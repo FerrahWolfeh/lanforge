@@ -550,6 +550,7 @@ pub const fn format_import_section(section: ImportSection) -> &'static str {
         ImportSection::DnsReverseResolvers => "DNS reverse resolvers",
         ImportSection::FirewallConfig => "firewall configuration",
         ImportSection::TrafficConfig => "traffic configuration",
+        ImportSection::Ipv6Pd => "IPv6 prefix client configuration",
     }
 }
 
@@ -562,6 +563,7 @@ pub const fn is_singleton_section(section: ImportSection) -> bool {
             | ImportSection::DhcpOptions
             | ImportSection::FirewallConfig
             | ImportSection::TrafficConfig
+            | ImportSection::Ipv6Pd
     )
 }
 
