@@ -148,16 +148,12 @@ impl ClientContext {
             self.ctx.set_target_interface_name(iface);
         }
 
-        let mut total_success = true;
         let mut results = Vec::new();
 
         // 1. Import hosts. File-owned: imported only if they reach `[hosts]`; overwrite makes
         // the static hosts not imported discovered devices again (their history stays).
         if overwrite || !hosts.is_empty() {
             let outcome = self.import_hosts(hosts, overwrite);
-            if outcome.is_err() {
-                total_success = false;
-            }
             results.push(match outcome {
                 Ok(count) => ImportResult {
                     section: ImportSection::Hosts,
@@ -217,9 +213,6 @@ impl ClientContext {
         } else {
             Ok(())
         };
-        if dns_outcome.is_err() {
-            total_success = false;
-        }
         for (section, count) in dns_sections {
             results.push(match &dns_outcome {
                 Ok(()) => ImportResult {
@@ -329,9 +322,6 @@ impl ClientContext {
             (ImportSection::DnsAdblockRules, rules_count),
         ] {
             results.push(import_result(section, count, &rules_outcome));
-        }
-        if adblock_outcome.is_err() || rules_outcome.is_err() {
-            total_success = false;
         }
 
         // 8. Import Dynamic Configs
@@ -466,7 +456,6 @@ impl ClientContext {
                     count: 0,
                     error: Some(e.to_string()),
                 });
-                total_success = false;
             } else {
                 patch = patch.with_firewall(*fw);
                 results.push(ImportResult {
@@ -503,7 +492,6 @@ impl ClientContext {
 
         if let Some(pd) = ipv6_pd {
             let outcome = self.change_ipv6_pd(pd).map(|_| ());
-            total_success &= outcome.is_ok();
             results.push(import_result(ImportSection::Ipv6Pd, 1, &outcome));
         }
 
@@ -513,8 +501,8 @@ impl ClientContext {
         let _ = self.flush_now().await;
 
         Response::SystemConfigImport(SystemConfigImportResponse {
+            total_success: results.iter().all(|r| r.success),
             results,
-            total_success,
         })
     }
 }

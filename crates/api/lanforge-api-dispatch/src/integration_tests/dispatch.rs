@@ -18,8 +18,8 @@ use tokio::time::sleep;
 use crate::ClientContext;
 use crate::handlers::duration_since_epoch_u64;
 use lanforge_api::api::{
-    AllowlistEntry, DeviceRulesResponse, DnsUpstreamConfig, HostConfigEntry, Response,
-    SystemConfigExport,
+    AllowlistEntry, DeviceRulesResponse, DnsUpstreamConfig, HostConfigEntry, ImportSection,
+    Response, SystemConfigExport,
 };
 #[cfg(feature = "adblock")]
 use lanforge_api::config_file::AdblockSettings;
@@ -832,6 +832,23 @@ async fn traffic_dhcp_and_ra_updates_are_written_to_the_config_file() {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(ConfigFile::parse(&text).unwrap().ipv6_pd.prefix_hint, 48);
     }
+
+    // One refused section, whichever it is, and the import as a whole did not succeed.
+    let import = SystemConfigExport {
+        pppoe_config: Some(Box::new(PppoeConfig {
+            mru: 0,
+            ..PppoeConfig::default()
+        })),
+        ..SystemConfigExport::default()
+    };
+    let res = client_ctx.handle_system_config_import(import).await;
+    let Response::SystemConfigImport(res) = res else {
+        panic!("{res:?}");
+    };
+    let refused: Vec<_> = res.results.iter().filter(|r| !r.success).collect();
+    assert_eq!(refused.len(), 1, "{res:?}");
+    assert_eq!(refused[0].section, ImportSection::PppoeConfig);
+    assert!(!res.total_success);
 }
 
 /// Every update the file or the service cannot run on is refused before it is written or
