@@ -114,6 +114,7 @@ impl ClientContext {
             traffic_config,
             system_iface,
             overwrite: false,
+            ipv6_pd: Some(self.ctx.get_ipv6_pd_config()),
         }))
     }
 
@@ -138,6 +139,7 @@ impl ClientContext {
             traffic_config,
             system_iface,
             overwrite,
+            ipv6_pd,
         } = config;
 
         if let Some(iface) = system_iface
@@ -497,6 +499,12 @@ impl ClientContext {
                     error: Some(e.to_string()),
                 }),
             }
+        }
+
+        if let Some(pd) = ipv6_pd {
+            let outcome = self.change_ipv6_pd(pd).map(|_| ());
+            total_success &= outcome.is_ok();
+            results.push(import_result(ImportSection::Ipv6Pd, 1, &outcome));
         }
 
         self.ctx.apply_config(patch);

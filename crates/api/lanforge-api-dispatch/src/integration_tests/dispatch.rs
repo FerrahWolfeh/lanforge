@@ -811,6 +811,27 @@ async fn traffic_dhcp_and_ra_updates_are_written_to_the_config_file() {
     let res = client_ctx.handle_update_ra_config(bad).await;
     assert!(matches!(res, Response::Rejected { .. }), "{res:?}");
     assert_eq!(client_ctx.ctx.get_ra_server_config(), cfg);
+
+    // The prefix client is part of an export, and `config import` / `config edit` bring it from a file.
+    let Response::SystemConfig(export) = client_ctx.handle_system_config_export().await else {
+        panic!("not an export");
+    };
+    assert_eq!(
+        serde_json::to_value(&export).unwrap()["ipv6_pd"]["prefix_hint"],
+        60
+    );
+    for (hint, accepted) in [(48, true), (20, false)] {
+        let file = format!("[ipv6_pd]\nenabled = true\nprefix_hint = {hint}\n");
+        let import = SystemConfigExport::from(&ConfigFile::parse(&file).unwrap());
+        let res = client_ctx.handle_system_config_import(import).await;
+        let Response::SystemConfigImport(res) = res else {
+            panic!("{res:?}");
+        };
+        assert_eq!(res.total_success, accepted, "{res:?}");
+        assert_eq!(client_ctx.ctx.get_ipv6_pd_config().prefix_hint, 48);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(ConfigFile::parse(&text).unwrap().ipv6_pd.prefix_hint, 48);
+    }
 }
 
 /// Every update the file or the service cannot run on is refused before it is written or
