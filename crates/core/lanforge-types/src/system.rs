@@ -8,7 +8,7 @@ use crate::network::{
     FirewallMode, Ipv6Prefix,
     ra::{DnsslConfig, RAPrefix, RdnssConfig, RouterPriority},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
@@ -654,8 +654,10 @@ impl Default for SetupPppoeNftables {
 }
 
 /// WAN uplink configuration for initial setup.
+// JSON names the kind in `mode`. The control socket's postcard cannot read a tagged enum, so
+// there it is a plain one (`PositionalWanConfig`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "mode", rename_all = "snake_case")]
 pub enum SetupWanConfig {
     Pppoe {
         interface: String,
@@ -671,6 +673,43 @@ pub enum SetupWanConfig {
     SystemGateway {
         gateway_ip: Ipv4Addr,
     },
+}
+
+/// [`SetupWanConfig`] as positional formats carry it.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SetupWanConfig")]
+enum PositionalWanConfig {
+    Pppoe {
+        interface: String,
+        username: String,
+        password: String,
+        vlan_id: Option<u16>,
+        mtu: Option<u16>,
+        nftables: Option<SetupPppoeNftables>,
+    },
+    SystemGateway {
+        gateway_ip: Ipv4Addr,
+    },
+}
+
+impl Serialize for SetupWanConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            Self::serialize(self, serializer)
+        } else {
+            PositionalWanConfig::serialize(self, serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SetupWanConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            Self::deserialize(deserializer)
+        } else {
+            PositionalWanConfig::deserialize(deserializer)
+        }
+    }
 }
 
 /// Consolidated payload submitted by the initial setup wizard.
