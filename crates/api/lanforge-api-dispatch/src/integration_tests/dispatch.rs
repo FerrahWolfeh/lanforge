@@ -2027,6 +2027,10 @@ async fn linked_addresses_count_as_their_device() {
         .map(|c| (c.ip.as_str(), c.count, c.addresses.len()))
         .collect();
     assert_eq!(rows, [("100.64.0.6", 6, 3), ("192.168.1.80", 4, 1)]);
+    let Response::DnsAnalytics(cut) = client.handle_dns_analytics(Some(1), None).await else {
+        panic!("analytics");
+    };
+    assert_eq!((cut.top_clients.len(), cut.total_queries), (1, 10));
     assert_eq!(
         stats.top_clients[0].hostname.as_deref(),
         Some("S26-Ultra-de-Pedro")

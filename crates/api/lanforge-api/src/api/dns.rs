@@ -79,6 +79,12 @@ pub struct DnsAnalyticsResponse {
     pub top_blocked_domains: Vec<TopDomainEntry>,
     pub top_blocked_clients: Vec<TopClientEntry>,
     pub blocked_query_rate: Vec<QueryRateEntry>,
+    /// Queries of every client over the window the top lists cover, listed there or not.
+    #[serde(default)]
+    pub total_queries: u64,
+    /// The blocked ones among `total_queries`.
+    #[serde(default)]
+    pub total_blocked: u64,
 }
 
 /// A single entry in the top clients list.

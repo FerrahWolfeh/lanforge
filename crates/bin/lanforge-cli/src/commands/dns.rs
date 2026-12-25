@@ -669,7 +669,16 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
 // 2. Analytics Dashboard
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+/// `count` as a percentage of `total`; a dash when the total is not known (an older daemon).
+#[allow(clippy::cast_precision_loss)]
+fn share_of(count: u64, total: u64) -> String {
+    if total == 0 {
+        return "—".to_string();
+    }
+    format!("{:.1}%", count as f64 / total as f64 * 100.0)
+}
+
+#[allow(clippy::too_many_lines)]
 async fn show_analytics(
     args: DnsAnalyticsArgs,
     client: &LanforgeClient,
@@ -696,46 +705,38 @@ async fn show_analytics(
     );
 
     // Top Domains Table
-    let total_top_queries: u64 = analytics.top_domains.iter().map(|d| d.count).sum();
+    // With `--client` the domains are that client's, the total is not: no share then.
+    let domains_total = if args.client.is_none() {
+        analytics.total_queries
+    } else {
+        0
+    };
     if !analytics.top_domains.is_empty() {
         println!();
         println!("  {}", "Top Queried Domains:".bold());
         let mut table = printer.new_table();
         table.set_header(vec!["Domain", "Queries", "Share"]);
         for d in analytics.top_domains.iter().take(args.limit) {
-            let share = if total_top_queries > 0 {
-                format!(
-                    "{:.1}%",
-                    (d.count as f64 / total_top_queries as f64) * 100.0
-                )
-            } else {
-                "—".to_string()
-            };
-            table.add_row(vec![d.domain.clone(), d.count.to_string(), share]);
+            table.add_row(vec![
+                d.domain.clone(),
+                d.count.to_string(),
+                share_of(d.count, domains_total),
+            ]);
         }
         println!("{table}");
     }
 
     // Top Blocked Domains Table
-    let total_blocked_queries: u64 = analytics.top_blocked_domains.iter().map(|d| d.count).sum();
     if !analytics.top_blocked_domains.is_empty() {
         println!();
         println!("  {}", "Top Blocked Domains:".bold());
         let mut table = printer.new_table();
         table.set_header(vec!["Domain", "Blocked Count", "Share"]);
         for d in analytics.top_blocked_domains.iter().take(args.limit) {
-            let share = if total_blocked_queries > 0 {
-                format!(
-                    "{:.1}%",
-                    (d.count as f64 / total_blocked_queries as f64) * 100.0
-                )
-            } else {
-                "—".to_string()
-            };
             table.add_row(vec![
                 d.domain.clone(),
                 d.count.to_string().red().to_string(),
-                share,
+                share_of(d.count, analytics.total_blocked),
             ]);
         }
         println!("{table}");

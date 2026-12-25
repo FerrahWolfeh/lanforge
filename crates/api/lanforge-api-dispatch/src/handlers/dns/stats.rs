@@ -232,6 +232,14 @@ impl ClientContext {
             }
         };
 
+        // Before the lists are cut to `limit`.
+        let total_queries = data.top_clients.iter().map(|&(_, count, _)| count).sum();
+        let total_blocked = data
+            .top_blocked_clients
+            .iter()
+            .map(|&(_, count)| count)
+            .sum();
+
         let (top_clients, top_blocked_clients) = self.ctx.with_state(|state| {
             (
                 per_device(state, data.top_clients, limit),
@@ -247,6 +255,8 @@ impl ClientContext {
         });
 
         Response::DnsAnalytics(Box::new(DnsAnalyticsResponse {
+            total_queries,
+            total_blocked,
             top_domains: data
                 .top_domains
                 .into_iter()
