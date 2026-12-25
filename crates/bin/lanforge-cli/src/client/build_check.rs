@@ -81,6 +81,9 @@ mod tests {
     fn the_same_build_says_nothing() {
         let cli = build("0.40.0+aaaa.200.0.1.0");
         assert_eq!(mismatch(&cli, Some("0.40.0+aaaa.200.0.1.0")), None);
+        // A package build knows no commit: the versions alone decide.
+        assert_eq!(mismatch(&cli, Some("0.40.0")), None);
+        assert!(mismatch(&cli, Some("0.40.1")).is_some());
     }
 
     #[test]
