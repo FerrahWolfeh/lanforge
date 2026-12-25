@@ -4,7 +4,7 @@ use comfy_table::Cell;
 use inquire::Confirm;
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs};
+use crate::output::{Printer, Tone, format_duration_secs};
 use lanforge_api::api::ServiceBannersResponse;
 use lanforge_types::system::ServiceAction;
 
@@ -15,12 +15,16 @@ pub struct ServiceArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum ServiceSubcommand {
     /// List all registered background services
     List,
     /// Restart a specific daemon service
     Restart {
-        /// ID of the service to restart (e.g. '`dhcp_v4`', 'dns', 'pppoe', 'firewall')
+        /// ID of the service to restart (e.g. 'dhcp_v4', 'dns', 'pppoe', 'firewall')
         id: String,
     },
     /// Start a stopped service
@@ -211,14 +215,10 @@ async fn show_service(client: &LanforgeClient, printer: &Printer, id: &str) -> R
         return printer.print_json(&banner);
     }
 
-    println!();
-    let dot = printer.service_dot(banner.state.as_str());
-    println!(
-        " {} {}  {}  {}",
-        dot,
-        banner.name.bold().white(),
-        format!("[{}]", banner.id).dimmed(),
-        printer.service_badge(banner.state.as_str())
+    printer.title(
+        Tone::of_service(banner.state),
+        &banner.name,
+        &format!("{}, {}", banner.id, banner.state.as_str()),
     );
 
     if banner.uptime_secs > 0 {
@@ -250,7 +250,8 @@ async fn show_service(client: &LanforgeClient, printer: &Printer, id: &str) -> R
             || t.rate_limited > 0
             || t.dropped > 0)
     {
-        println!("\n  {}", "Transport Telemetry:".bold().cyan());
+        println!();
+        printer.subheading("Transport telemetry");
         println!(
             "    {:<24} {} ({})",
             "RX Traffic:".dimmed(),

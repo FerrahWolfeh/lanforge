@@ -343,9 +343,9 @@
 						</div>
 						<p class="text-muted-foreground text-xs leading-relaxed">
 							{#if entry.result === 'coalesced'}
-								This query arrived while an identical request was already in-flight to upstream resolvers. It was served in-memory from the leader's upstream response without generating extra network I/O.
+								The same question was already waiting on an upstream server, so this query got that answer without a second request.
 							{:else}
-								This query initiated upstream network resolution and served as the leader for concurrent in-flight requests for this domain.
+								This query was sent upstream, and identical queries that arrived meanwhile got the same answer.
 							{/if}
 						</p>
 					</div>

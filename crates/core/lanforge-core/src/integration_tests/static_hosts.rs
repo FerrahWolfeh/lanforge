@@ -88,8 +88,11 @@ fn a_host_left_out_becomes_a_discovered_device_again() {
         mac: Some(solarium.mac),
         duid: Duid::new(vec![1, 2, 3]),
         iaid: 7,
-        ips: iter::once("fd97:f00d:cafe:3731::77".parse().unwrap()).collect(),
-        expires: SystemTime::now() + Duration::from_hours(1),
+        addrs: iter::once((
+            "fd97:f00d:cafe:3731::77".parse().unwrap(),
+            SystemTime::now() + Duration::from_hours(1),
+        ))
+        .collect(),
     })));
 
     let _ = ctx.apply_static_hosts(&[]);

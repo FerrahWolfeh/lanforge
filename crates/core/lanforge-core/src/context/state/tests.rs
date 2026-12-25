@@ -75,8 +75,7 @@ fn slaac_deduplicates_and_excludes_managed_addr() {
         mac: Some(mac2),
         duid: Duid::new(vec![1, 2, 3]),
         iaid: 1,
-        ips: iter::once(managed_ip).collect(),
-        expires,
+        addrs: iter::once((managed_ip, expires)).collect(),
     })));
     let _ = ctx.apply(DeviceUpdate::SlaacObserved {
         mac: mac2,
@@ -107,8 +106,7 @@ fn apply_update_lease_released() {
         mac: Some(mac),
         duid: Duid::new(vec![1]),
         iaid: 1,
-        ips: iter::once("fd97::1".parse().unwrap()).collect(),
-        expires: now,
+        addrs: iter::once(("fd97::1".parse().unwrap(), now)).collect(),
     })));
 
     let dev = ctx.get_device(&mac).unwrap();
@@ -176,8 +174,7 @@ fn duid_association_and_orphan_v6_promotion() {
         mac: None,
         duid: duid.clone(),
         iaid: 100,
-        ips: iter::once(ip).collect(),
-        expires,
+        addrs: iter::once((ip, expires)).collect(),
     })));
     assert!(ctx.get_device(&mac).is_none());
     assert!(!ctx.discovery().orphaned_v6.is_empty());
@@ -201,8 +198,7 @@ fn duid_association_and_orphan_v6_promotion() {
         mac: None,
         duid: duid.clone(),
         iaid,
-        ips: iter::once(ip).collect(),
-        expires,
+        addrs: iter::once((ip, expires)).collect(),
     })));
     assert!(ctx.discovery().orphaned_v6.contains_key(&ip));
     assert!(ctx.apply(DeviceUpdate::DuidAssociated {
@@ -255,8 +251,7 @@ fn expire_stale_leases_unworthy_removal_and_offline_event() {
         mac: Some(mac),
         duid: Duid::new(vec![1]),
         iaid: 1,
-        ips: iter::once("fd00::1".parse().unwrap()).collect(),
-        expires: future,
+        addrs: iter::once(("fd00::1".parse().unwrap(), future)).collect(),
     })));
     ctx.expire_stale(Duration::from_mins(10));
     let dev_after = ctx.all_devices().pop().unwrap();
@@ -456,8 +451,7 @@ fn v6_multiple_iaids_and_prefix_delegation_lifecycle() {
         mac: Some(mac),
         duid: duid.clone(),
         iaid: 10,
-        ips: iter::once("fd00::10".parse().unwrap()).collect(),
-        expires: future,
+        addrs: iter::once(("fd00::10".parse().unwrap(), future)).collect(),
     })));
 
     // 2. Assign the second IP (IAID 20)
@@ -465,8 +459,7 @@ fn v6_multiple_iaids_and_prefix_delegation_lifecycle() {
         mac: Some(mac),
         duid: duid.clone(),
         iaid: 20,
-        ips: iter::once("fd00::20".parse().unwrap()).collect(),
-        expires: future,
+        addrs: iter::once(("fd00::20".parse().unwrap(), future)).collect(),
     })));
 
     // 3. Assign the first prefix (IAID 100)
@@ -499,8 +492,7 @@ fn v6_multiple_iaids_and_prefix_delegation_lifecycle() {
         mac: Some(mac),
         duid: duid.clone(),
         iaid: 10,
-        ips: iter::once("fd00::11".parse().unwrap()).collect(),
-        expires: future,
+        addrs: iter::once(("fd00::11".parse().unwrap(), future)).collect(),
     })));
 
     let dev = ctx.get_device(&mac).unwrap();

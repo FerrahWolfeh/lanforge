@@ -232,9 +232,8 @@
 </script>
 
 <div class="flex flex-col gap-6 w-full">
-	<!-- Action Header -->
+	<!-- Actions -->
 	<DhcpServerHeader
-		isDirty={d.dirty}
 		{loading}
 		{reconciling}
 		onReconcile={auth.can("device_write") ? reconcileLeases : undefined}

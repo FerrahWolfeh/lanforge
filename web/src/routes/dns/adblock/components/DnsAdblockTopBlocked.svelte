@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { copyToClipboard, errorMessage } from "$lib/utils";
+	import { copyToClipboard, errorMessage, formatNumber } from "$lib/utils";
 	import { auth } from "$lib/stores/auth.svelte";
 	import * as Card from "$lib/components/ui/card";
 	import { Button } from "$lib/components/ui/button";
@@ -71,7 +71,7 @@
 				</span>
 			</div>
 			<Card.Description class="text-xs">
-				Most frequently intercepted ad-serving, tracking, and malware domains.
+				Domains blocked most often.
 			</Card.Description>
 		</Card.Header>
 
@@ -87,7 +87,7 @@
 				</div>
 			{:else if topBlockedDomains.length === 0}
 				<div class="p-8 text-center text-sm text-muted-foreground">
-					No blocked domains recorded yet. Your network is clean!
+					No blocked domains recorded yet.
 				</div>
 			{:else}
 				<div class="divide-y divide-border/50">
@@ -123,7 +123,7 @@
 
 							<div class="flex items-center gap-3 shrink-0">
 								<Badge variant="secondary" class="font-mono text-xs">
-									{item.count.toLocaleString()} hits
+									{formatNumber(item.count)} hits
 								</Badge>
 
 								{#if auth.can("dns_write")}
@@ -159,7 +159,7 @@
 				</span>
 			</div>
 			<Card.Description class="text-xs">
-				Devices on your LAN requesting the highest volume of blocked queries.
+				Devices with the most blocked queries.
 			</Card.Description>
 		</Card.Header>
 
@@ -209,7 +209,7 @@
 
 							<div class="flex items-center gap-2 shrink-0">
 								<Badge variant="outline" class="font-mono text-xs">
-									{client.count.toLocaleString()} blocks
+									{formatNumber(client.count)} blocks
 								</Badge>
 							</div>
 						</div>

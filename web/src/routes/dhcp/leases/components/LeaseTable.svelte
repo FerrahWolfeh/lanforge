@@ -5,6 +5,8 @@
 	import { Badge } from "$lib/components/ui/badge";
 	import type { LeaseEntry } from "$lib/api/types";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
+	import { Button } from "$lib/components/ui/button";
+	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 
 	import NetworkIcon from "@lucide/svelte/icons/network";
 	import CopyIcon from "@lucide/svelte/icons/copy";
@@ -22,6 +24,8 @@
 		onPromote = () => {},
 		onWol = () => {},
 		canEdit = true,
+		onRefresh = () => {},
+		refreshing = false,
 	}: {
 		leases?: LeaseEntry[];
 		loading?: boolean;
@@ -31,6 +35,8 @@
 		onWol?: (mac: string) => void;
 		/** False hides renew, promote, wake-on-LAN and release (no device_write). */
 		canEdit?: boolean;
+		onRefresh?: () => void;
+		refreshing?: boolean;
 	} = $props();
 
 	let searchQuery = $state("");
@@ -75,6 +81,13 @@
 		const lastPage = Math.max(0, Math.ceil(filteredLeases.length / pageSize) - 1);
 		if (pageIndex > lastPage) pageIndex = lastPage;
 	});
+
+	/** `expires` of an infinite lease (a static host's ULA). */
+	const NEVER = 0xffffffff;
+
+	function formatExpiry(lease: LeaseEntry): string {
+		return lease.expires >= NEVER ? "Never" : formatDuration(lease.remaining_secs);
+	}
 
 	function formatDuration(secs: number): string {
 		if (secs <= 0) return "Expired";
@@ -155,6 +168,19 @@
 	emptyMessage="No active dynamic DHCP leases found."
 	emptyFilteredMessage="No leases match the active search or protocol filter."
 >
+	{#snippet actions()}
+		<Button
+			variant="outline"
+			size="sm"
+			onclick={onRefresh}
+			disabled={loading || refreshing}
+			class="h-9 text-xs gap-1.5"
+		>
+			<RefreshCwIcon class="size-3.5 {refreshing ? 'animate-spin' : ''}" />
+			<span>Refresh</span>
+		</Button>
+	{/snippet}
+
 	{#snippet filters()}
 		<div class="flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 text-xs">
 			<button
@@ -205,7 +231,7 @@
 	{/snippet}
 
 	{#snippet mobile()}
-		{#each paginatedLeases as lease (lease.mac + lease.address + lease.kind)}
+		{#each paginatedLeases as lease (`${lease.mac} ${lease.address} ${lease.kind} ${lease.iaid}`)}
 			{@const isExpiring = lease.remaining_secs > 0 && lease.remaining_secs < 3600}
 			{@const isExpired = lease.remaining_secs <= 0}
 			<div class="flex items-start gap-2 px-4 py-3">
@@ -220,7 +246,7 @@
 								isExpired ? "text-destructive" : isExpiring ? "text-warning" : "text-muted-foreground",
 							].join(" ")}
 						>
-							{formatDuration(lease.remaining_secs)}
+							{formatExpiry(lease)}
 						</span>
 					</span>
 					<span
@@ -252,7 +278,7 @@
 		<Table.Head class="w-[60px] text-right">Actions</Table.Head>
 	{/snippet}
 
-	{#each paginatedLeases as lease (lease.mac + lease.address + lease.kind)}
+	{#each paginatedLeases as lease (`${lease.mac} ${lease.address} ${lease.kind} ${lease.iaid}`)}
 		{@const isExpiring = lease.remaining_secs > 0 && lease.remaining_secs < 3600}
 		{@const isExpired = lease.remaining_secs <= 0}
 		<Table.Row class="hover:bg-muted/50 transition-colors font-mono text-xs">
@@ -323,7 +349,7 @@
 						isExpired ? "text-destructive" : isExpiring ? "text-warning" : "text-foreground",
 					].join(" ")}
 				>
-					{formatDuration(lease.remaining_secs)}
+					{formatExpiry(lease)}
 				</span>
 			</Table.Cell>
 

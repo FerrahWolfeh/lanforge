@@ -74,7 +74,7 @@
 <DataTableCard
 	title="IPv6 Stateful Address Scopes"
 	icon={GlobeIcon}
-	description="Stateful DHCPv6 address delegation ranges announced over ICMPv6/UDP 547"
+	description="Address ranges handed out to IPv6 clients by DHCPv6"
 	total={v6Pools.length}
 	itemName="scopes"
 	showSearch={false}
@@ -109,7 +109,7 @@
 	{#snippet header()}
 		<Table.Head class="w-[180px]">Scope Name</Table.Head>
 		<Table.Head>Delegated Range / Prefix</Table.Head>
-		<Table.Head class="w-[220px]">Live Capacity &amp; Utilization</Table.Head>
+		<Table.Head class="w-[220px]">Usage</Table.Head>
 		<Table.Head class="text-right w-[110px]">Actions</Table.Head>
 	{/snippet}
 

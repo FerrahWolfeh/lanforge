@@ -194,10 +194,10 @@ import { errorMessage } from "$lib/utils";
 		triggering = true;
 		try {
 			await raTrigger();
-			toast.success("RA multicast burst packet triggered!");
+			toast.success("Router advertisements sent");
 			await loadAll(true);
 		} catch (err) {
-			toast.error(errorMessage(err, "Failed to trigger RA burst"));
+			toast.error(errorMessage(err, "Failed to send router advertisements"));
 		} finally {
 			triggering = false;
 		}
@@ -253,7 +253,7 @@ import { errorMessage } from "$lib/utils";
 				class="h-8 text-xs gap-1.5"
 			>
 				<ZapIcon class="size-3.5 {triggering ? 'animate-pulse' : ''}" />
-				<span>Trigger Burst</span>
+				<span>Send RAs Now</span>
 			</Button>
 			{/if}
 		{/snippet}
@@ -272,7 +272,7 @@ import { errorMessage } from "$lib/utils";
 					{/if}
 				</div>
 				<p class="leading-relaxed opacity-90">
-					IPv6 Router Advertisements are currently disabled in the daemon configuration or not compiled into this binary build. To advertise IPv6 prefixes and enable autonomous SLAAC addressing, activate the RA module in your <code class="rounded bg-muted/60 px-1 py-0.5 font-mono">/etc/lanforge/lanforge.toml</code> configuration file.
+					IPv6 Router Advertisements are currently disabled in the daemon configuration or not compiled into this binary build. To advertise IPv6 prefixes and enable SLAAC addressing, activate the RA module in your <code class="rounded bg-muted/60 px-1 py-0.5 font-mono">/etc/lanforge/lanforge.toml</code> configuration file.
 				</p>
 			</div>
 		</div>

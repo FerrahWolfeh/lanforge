@@ -76,9 +76,6 @@
 	let v6End = $state("");
 	let v6Addr = $state("");
 
-	// Derived metrics
-	const totalConfiguredCount = $derived(v4Pools.length + v6Pools.length);
-
 	async function loadAllData(showSpinner = true) {
 		if (showSpinner) loading = true;
 		else isRefreshing = true;
@@ -288,17 +285,14 @@
 </svelte:head>
 
 <div class="flex flex-col gap-6 w-full">
-	<!-- Action Bar & Scope Meta -->
+	<!-- Actions -->
 	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div>
 			<div class="flex flex-wrap items-center gap-2.5">
-				<span class="text-sm font-semibold text-foreground">Configured Scopes</span>
-				<Badge variant="outline" class="font-mono text-xs">
-					{totalConfiguredCount} {totalConfiguredCount === 1 ? "Scope" : "Scopes"}
-				</Badge>
+				<h2 class="text-sm font-semibold text-foreground">Scopes</h2>
 				<HelpPopover
 					title="DHCP Parameter Inheritance"
-					description="Dynamic address scopes automatically inherit fallback parameters configured in DHCP Server Options unless overridden per pool."
+					description="A scope uses the DHCP server options for anything it does not set itself."
 				>
 					{#snippet children()}
 						<div class="flex flex-col gap-2 text-xs">
@@ -328,9 +322,6 @@
 					</Badge>
 				{/if}
 			</div>
-			<p class="text-muted-foreground text-xs mt-0.5">
-				Dynamic IPv4 subnets, IPv6 prefixes, and real-time lease address capacity.
-			</p>
 		</div>
 
 		<!-- Action Bar -->
@@ -355,14 +346,14 @@
 				size="sm"
 				onclick={handleReconcile}
 				disabled={reconciling || loading || d.saving}
-				title="Audit active dynamic leases against current subnet & pools (RFC 3203 ForceRenew)"
+				title="Check dynamic leases against the current subnet and pools, and ask devices outside them to renew"
 				class="h-8 text-xs"
 			>
 				<ShieldCheckIcon
 					data-icon="inline-start"
 					class={`size-3.5 mr-1 ${reconciling ? "animate-spin text-primary" : "text-muted-foreground"}`}
 				/>
-				{reconciling ? "Auditing..." : "Reconcile Leases"}
+				{reconciling ? "Checking..." : "Reconcile Leases"}
 			</Button>
 			{/if}
 

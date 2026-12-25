@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Button } from "$lib/components/ui/button";
 	import { Input } from "$lib/components/ui/input";
@@ -41,7 +42,7 @@
 				<div>
 					<Card.Title class="text-base font-bold">IPv4 Network Parameters</Card.Title>
 					<Card.Description class="text-xs">
-						Core DHCPv4 options advertised to all dynamic leases (RFC 2132)
+						Sent to every IPv4 client.
 					</Card.Description>
 				</div>
 			</div>
@@ -84,7 +85,7 @@
 				</div>
 			</div>
 			<p class="text-xs text-muted-foreground">
-				This IP is advertised to all DHCP clients as their default router. Clients send all default/internet traffic through this address.
+				The router that clients send internet traffic to.
 			</p>
 		</div>
 
@@ -96,7 +97,7 @@
 				</Label>
 				{#if subnetInfo.valid}
 					<span class="text-xs font-mono font-medium text-primary">
-						{subnetInfo.cidr} · {subnetInfo.usableHosts.toLocaleString()} usable hosts
+						{subnetInfo.cidr} · {formatNumber(subnetInfo.usableHosts)} usable hosts
 					</span>
 				{/if}
 			</div>
@@ -146,7 +147,7 @@
 				</div>
 			</div>
 			<p class="text-xs text-muted-foreground">
-				Broadcasted network mask. For a /22 subnet, use <code class="font-mono text-primary font-semibold">255.255.252.0</code> (1,022 usable host addresses).
+				For a /22 subnet, use <code class="font-mono text-primary font-semibold">255.255.252.0</code> (1,022 usable host addresses).
 			</p>
 		</div>
 
@@ -202,7 +203,7 @@
 					class="font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					NTP time synchronization IPs for network clients.
+					Time servers offered to clients.
 				</p>
 			</div>
 		</div>

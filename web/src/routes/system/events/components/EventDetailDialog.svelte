@@ -58,7 +58,7 @@
 				{/if}
 			</div>
 			<Dialog.Description class="text-xs text-muted-foreground">
-				Detailed payload information, system context, and structured JSON representation.
+				Event details and raw JSON.
 			</Dialog.Description>
 		</Dialog.Header>
 

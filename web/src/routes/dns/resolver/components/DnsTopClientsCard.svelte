@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Badge } from "$lib/components/ui/badge";
 	import { Skeleton } from "$lib/components/ui/skeleton";
@@ -120,12 +121,12 @@
 								<span
 									class="font-mono text-xs font-bold text-foreground"
 								>
-									{client.count.toLocaleString()} queries
+									{formatNumber(client.count)} queries
 								</span>
 								<div class="flex items-center gap-1.5 text-xs font-mono">
 									{#if blocked > 0}
 										<span class="text-danger font-medium">
-											{blocked.toLocaleString()} blocked ({blockedPct}%)
+											{formatNumber(blocked)} blocked ({blockedPct}%)
 										</span>
 										<span class="text-muted-foreground/50">•</span>
 									{/if}
@@ -138,7 +139,7 @@
 						<!-- Progress Bar: Two-tone Allowed (Emerald/Sky) vs Blocked (Rose) -->
 						<div
 							class="flex w-full h-1.5 rounded-full bg-muted overflow-hidden"
-							title="{allowed.toLocaleString()} resolved, {blocked.toLocaleString()} blocked"
+							title="{formatNumber(allowed)} resolved, {formatNumber(blocked)} blocked"
 						>
 							{#if allowedBarPct > 0}
 								<div

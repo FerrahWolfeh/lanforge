@@ -24,7 +24,7 @@ use lanforge_types::network::dns::upstream::UpstreamProtocol;
 use lanforge_types::network::dns::{QueryResult, UpstreamStatus};
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs};
+use crate::output::{Printer, Tone, format_duration_secs};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct DnsArgs {
@@ -169,11 +169,15 @@ pub enum DnsUpstreamsAction {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct DnsUpstreamAddArgs {
-    /// Resolver socket address (e.g. `1.1.1.1:53`, `1.1.1.1:853`, `[2606:4700:4700::1111]:853`)
+    /// Resolver socket address (e.g. 1.1.1.1:53, 1.1.1.1:853, [2606:4700:4700::1111]:853)
     pub addr: Option<String>,
 
-    /// Transport protocol (`udp`, `tls`, `quic`, `https`) - auto-inferred from port if omitted
+    /// Transport protocol (udp, tls, quic, https) - auto-inferred from port if omitted
     #[arg(short, long)]
     pub protocol: Option<UpstreamProtocol>,
 
@@ -203,10 +207,14 @@ pub struct DnsRewritesArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum DnsRewritesAction {
     /// List active DNS rewrite rules (default)
     List,
-    /// Add a DNS rewrite rule (supports IP, CNAME, `dev:<mac_or_host>`)
+    /// Add a DNS rewrite rule (supports IP, CNAME, dev:<mac_or_host>)
     Add(DnsRewriteAddArgs),
     /// Remove a rewrite rule by numerical ID or domain name
     Remove {
@@ -232,11 +240,15 @@ pub enum DnsRewritesAction {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct DnsRewriteAddArgs {
     /// Fully qualified domain name to rewrite (e.g. nas.lan, _minecraft._tcp.lan)
     pub domain: Option<String>,
 
-    /// Answer target (e.g. `192.168.1.50`, `fd00::50`, `dev:00:11:22:33:44:55`, target.lan)
+    /// Answer target (e.g. 192.168.1.50, fd00::50, dev:00:11:22:33:44:55, target.lan)
     pub answer: Option<String>,
 
     /// Explicit record type (A, AAAA, CNAME, Device) - auto-inferred if omitted
@@ -371,7 +383,7 @@ pub enum DnsAdblockGroupsAction {
         /// List source (name or URL) the group adds; repeatable
         #[arg(short, long = "list", value_name = "NAME|URL")]
         lists: Vec<String>,
-        /// Client the group applies to (`192.168.1.64/28`, `dev:<name|mac>`); repeatable
+        /// Client the group applies to (192.168.1.64/28, dev:<name|mac>); repeatable
         #[arg(short, long = "client", value_name = "SELECTOR")]
         clients: Vec<String>,
     },
@@ -399,7 +411,7 @@ pub struct DnsAdblockGroupMembersArgs {
     /// List source (name or URL); repeatable
     #[arg(short, long = "list", value_name = "NAME|URL")]
     pub lists: Vec<String>,
-    /// Client (`192.168.1.64/28`, `dev:<name|mac>`); repeatable
+    /// Client (192.168.1.64/28, dev:<name|mac>); repeatable
     #[arg(short, long = "client", value_name = "SELECTOR")]
     pub clients: Vec<String>,
 }
@@ -414,7 +426,7 @@ pub struct DnsAdblockBypassArgs {
 pub enum DnsAdblockBypassAction {
     /// List the bypassed clients (default)
     List,
-    /// Never filter these clients (`192.168.1.64/28`, `dev:<name|mac>`)
+    /// Never filter these clients (192.168.1.64/28, dev:<name|mac>)
     Add {
         #[arg(required = true, value_name = "SELECTOR")]
         clients: Vec<String>,
@@ -452,6 +464,10 @@ pub struct DnsReverseArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum DnsReverseAction {
     /// List configured reverse resolvers (default)
     List,
@@ -459,7 +475,7 @@ pub enum DnsReverseAction {
     Add {
         /// Subnet CIDR (e.g. 100.64.0.0/10, 10.0.0.0/8)
         subnet: Option<String>,
-        /// Upstream resolver URI (e.g. `udp://100.100.100.100:53`)
+        /// Upstream resolver URI (e.g. udp://100.100.100.100:53)
         resolver: Option<String>,
     },
     /// Remove a reverse resolver mapping
@@ -524,12 +540,7 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         }
     }
 
-    println!();
-    println!(
-        " {} {}",
-        printer.status_badge(true),
-        "DNS Resolver & Adblock Subsystem".bold().white()
-    );
+    printer.title(Tone::Plain, "DNS resolver and adblock", "");
 
     if let Ok(ref stats) = stats_res {
         let total = stats.total_requests;
@@ -633,7 +644,7 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         && !upstreams.upstreams.is_empty()
     {
         println!();
-        println!("  {}", "Configured Forwarding Upstreams:".bold());
+        printer.subheading("Configured forwarding upstreams");
         let mut table = printer.new_table();
         table.set_header(vec![
             "Target",
@@ -669,7 +680,16 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
 // 2. Analytics Dashboard
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+/// `count` as a percentage of `total`; a dash when the total is not known (an older daemon).
+#[allow(clippy::cast_precision_loss)]
+fn share_of(count: u64, total: u64) -> String {
+    if total == 0 {
+        return "—".to_string();
+    }
+    format!("{:.1}%", count as f64 / total as f64 * 100.0)
+}
+
+#[allow(clippy::too_many_lines)]
 async fn show_analytics(
     args: DnsAnalyticsArgs,
     client: &LanforgeClient,
@@ -683,59 +703,45 @@ async fn show_analytics(
         return printer.print_json(&analytics);
     }
 
-    println!();
-    println!(
-        " {} {} {}",
-        printer.status_badge(true),
-        "DNS Resolver Analytics".bold().white(),
-        args.client
-            .as_deref()
-            .map_or_else(String::new, |c| format!("(Filter: {c})")
-                .dimmed()
-                .to_string())
-    );
+    let filter = args
+        .client
+        .as_deref()
+        .map_or_else(String::new, |c| format!("filter: {c}"));
+    printer.title(Tone::Plain, "DNS resolver analytics", &filter);
 
     // Top Domains Table
-    let total_top_queries: u64 = analytics.top_domains.iter().map(|d| d.count).sum();
+    // With `--client` the domains are that client's, the total is not: no share then.
+    let domains_total = if args.client.is_none() {
+        analytics.total_queries
+    } else {
+        0
+    };
     if !analytics.top_domains.is_empty() {
         println!();
-        println!("  {}", "Top Queried Domains:".bold());
+        printer.subheading("Top queried domains");
         let mut table = printer.new_table();
         table.set_header(vec!["Domain", "Queries", "Share"]);
         for d in analytics.top_domains.iter().take(args.limit) {
-            let share = if total_top_queries > 0 {
-                format!(
-                    "{:.1}%",
-                    (d.count as f64 / total_top_queries as f64) * 100.0
-                )
-            } else {
-                "—".to_string()
-            };
-            table.add_row(vec![d.domain.clone(), d.count.to_string(), share]);
+            table.add_row(vec![
+                d.domain.clone(),
+                d.count.to_string(),
+                share_of(d.count, domains_total),
+            ]);
         }
         println!("{table}");
     }
 
     // Top Blocked Domains Table
-    let total_blocked_queries: u64 = analytics.top_blocked_domains.iter().map(|d| d.count).sum();
     if !analytics.top_blocked_domains.is_empty() {
         println!();
-        println!("  {}", "Top Blocked Domains:".bold());
+        printer.subheading("Top blocked domains");
         let mut table = printer.new_table();
         table.set_header(vec!["Domain", "Blocked Count", "Share"]);
         for d in analytics.top_blocked_domains.iter().take(args.limit) {
-            let share = if total_blocked_queries > 0 {
-                format!(
-                    "{:.1}%",
-                    (d.count as f64 / total_blocked_queries as f64) * 100.0
-                )
-            } else {
-                "—".to_string()
-            };
             table.add_row(vec![
                 d.domain.clone(),
                 d.count.to_string().red().to_string(),
-                share,
+                share_of(d.count, analytics.total_blocked),
             ]);
         }
         println!("{table}");
@@ -744,7 +750,7 @@ async fn show_analytics(
     // Top Active Clients Table
     if !analytics.top_clients.is_empty() {
         println!();
-        println!("  {}", "Top Active Clients:".bold());
+        printer.subheading("Top active clients");
         let mut table = printer.new_table();
         table.set_header(vec!["Client IP", "Hostname", "Queries", "Blocked"]);
         for c in analytics.top_clients.iter().take(args.limit) {
@@ -767,7 +773,7 @@ async fn show_analytics(
     // Record Types Table
     if !analytics.query_types.is_empty() {
         println!();
-        println!("  {}", "Query Record Types:".bold());
+        printer.subheading("Query record types");
         let mut table = printer.new_table();
         table.set_header(vec!["Type", "Queries"]);
         for q in &analytics.query_types {
@@ -779,7 +785,7 @@ async fn show_analytics(
     // Protocol Stats Table
     if !analytics.protocol_stats.is_empty() {
         println!();
-        println!("  {}", "Protocol Distribution:".bold());
+        printer.subheading("Protocol distribution");
         let mut table = printer.new_table();
         table.set_header(vec!["Protocol", "Queries", "Share"]);
         for p in &analytics.protocol_stats {
@@ -847,7 +853,6 @@ async fn execute_query(
         return printer.print_json(&resp);
     }
 
-    println!();
     let auth_str = if resp.authoritative {
         format!("Authoritative ({})", resp.result)
             .green()
@@ -859,11 +864,10 @@ async fn execute_query(
             .to_string()
     };
 
-    println!(
-        " {} Query for {} (Type: {:?})",
-        printer.status_badge(true),
-        final_name.bold().white(),
-        record_type.unwrap_or(DnsRecordType::A)
+    printer.title(
+        Tone::Plain,
+        &format!("Query for {final_name}"),
+        &format!("type {:?}", record_type.unwrap_or(DnsRecordType::A)),
     );
     println!(
         "    {:<18} {}ms  ·  {}",
@@ -1262,12 +1266,7 @@ async fn show_cache_status(client: &LanforgeClient, printer: &Printer) -> Result
         return printer.print_json(&ext);
     }
 
-    println!();
-    println!(
-        " {} {}",
-        printer.status_badge(true),
-        "DNS In-Memory Cache Telemetry".bold().white()
-    );
+    printer.title(Tone::Plain, "DNS cache", "");
     println!(
         "    {:<22} {}",
         "Total Entries:".dimmed(),
@@ -1286,7 +1285,7 @@ async fn show_cache_status(client: &LanforgeClient, printer: &Printer) -> Result
 
     if !ext.entries_by_type.is_empty() {
         println!();
-        println!("  {}", "Entries Cached by Record Type:".bold());
+        printer.subheading("Entries cached by record type");
         let mut table = printer.new_table();
         table.set_header(vec!["Record Type", "Count"]);
         for (rtype, count) in &ext.entries_by_type {
@@ -1317,11 +1316,10 @@ async fn dump_cache(
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} Cache Dump ({} total entries)",
-        printer.status_badge(true),
-        cache.total
+    printer.title(
+        Tone::Plain,
+        "DNS cache dump",
+        &format!("{} total entries", cache.total),
     );
 
     let mut table = printer.new_table();
@@ -1401,12 +1399,7 @@ async fn list_upstreams(client: &LanforgeClient, printer: &Printer) -> Result<()
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} {}",
-        printer.status_badge(true),
-        "DNS Forwarding Upstreams".bold().white()
-    );
+    printer.title(Tone::Plain, "DNS forwarding upstreams", "");
 
     let mut table = printer.new_table();
     table.set_header(vec![
@@ -1577,12 +1570,7 @@ async fn list_rewrites(client: &LanforgeClient, printer: &Printer) -> Result<()>
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} {}",
-        printer.status_badge(true),
-        "DNS Rewrites & Local Overrides".bold().white()
-    );
+    printer.title(Tone::Plain, "DNS rewrites and local overrides", "");
 
     let mut table = printer.new_table();
     table.set_header(vec!["ID", "Domain", "Type", "Target / Answer"]);
@@ -1791,12 +1779,7 @@ async fn show_adblock_status(client: &LanforgeClient, printer: &Printer) -> Resu
         return printer.print_json(&status);
     }
 
-    println!();
-    println!(
-        " {} {}",
-        printer.status_badge(true),
-        "DNS Adblock Engine Status".bold().white()
-    );
+    printer.title(Tone::Plain, "DNS adblock engine", "");
 
     let badge = if status.enabled {
         "[ENABLED]".green().bold().to_string()
@@ -1939,11 +1922,10 @@ async fn show_adblock_allowlist(
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} Custom DNS Allowlist{at} ({} entries)",
-        printer.status_badge(true),
-        resp.allowlist.len()
+    printer.title(
+        Tone::Plain,
+        &format!("Custom DNS allowlist{at}"),
+        &format!("{} entries", resp.allowlist.len()),
     );
 
     let mut table = printer.new_table();
@@ -1973,12 +1955,7 @@ async fn check_adblock_domain(
         return printer.print_json(&resp);
     }
 
-    println!();
-    println!(
-        " {} Filter Check for {}",
-        printer.status_badge(true),
-        domain.bold().white()
-    );
+    printer.title(Tone::Plain, &format!("Filter check for {domain}"), "");
     if let Some(ip) = client_ip {
         let layers = if resp.bypass {
             "bypass (never filtered)".to_string()
@@ -2026,7 +2003,7 @@ async fn check_adblock_domain(
 
         if !resp.source_matches.is_empty() {
             println!();
-            println!("  {}", "Matching Filter Sources:".bold());
+            printer.subheading("Matching filter sources");
             for sm in &resp.source_matches {
                 println!(
                     "    - [{}] {}",
@@ -2080,11 +2057,10 @@ async fn list_adblock_sources(client: &LanforgeClient, printer: &Printer) -> Res
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} Filter List Sources ({} total)",
-        printer.status_badge(true),
-        resp.sources.len()
+    printer.title(
+        Tone::Plain,
+        "Filter list sources",
+        &format!("{} total", resp.sources.len()),
     );
 
     let mut table = printer.new_table();
@@ -2206,8 +2182,7 @@ async fn execute_adblock_config(
                 "blocking_ip_v6": status.blocking_ip_v6,
             }));
         }
-        println!();
-        println!(" {} Adblock Configuration", printer.status_badge(true));
+        printer.title(Tone::Plain, "Adblock configuration", "");
         println!("    {:<20} {:?}", "Blocking Mode:", status.blocking_mode);
         if let Some(ip) = status.blocking_ip_v4 {
             println!("    {:<20} {ip}", "Sinkhole IPv4:");
@@ -2295,8 +2270,7 @@ async fn list_reverse_resolvers(client: &LanforgeClient, printer: &Printer) -> R
         return Ok(());
     }
 
-    println!();
-    println!(" {} Reverse Resolver Mappings", printer.status_badge(true));
+    printer.title(Tone::Plain, "Reverse resolver mappings", "");
 
     let mut table = printer.new_table();
     table.set_header(vec!["Subnet CIDR", "Resolver URI"]);
@@ -2504,14 +2478,14 @@ async fn list_adblock_groups(client: &LanforgeClient, printer: &Printer) -> Resu
         return printer.print_json(&resp);
     }
 
-    println!();
     if resp.groups.is_empty() {
+        println!();
         printer.info("No adblock groups: every client gets the global layer.");
     } else {
-        println!(
-            " {} Adblock Groups ({})",
-            printer.status_badge(true),
-            resp.groups.len()
+        printer.title(
+            Tone::Plain,
+            "Adblock groups",
+            &resp.groups.len().to_string(),
         );
         let mut table = printer.new_table();
         table.set_header(vec!["Group", "Lists", "Clients", "Allow", "Block"]);
@@ -2554,12 +2528,7 @@ async fn show_adblock_group(
         return printer.print_json(&serde_json::json!({ "group": group, "rules": rules.rules }));
     }
 
-    println!();
-    println!(
-        " {} Adblock Group {}",
-        printer.status_badge(true),
-        group.name.bold().white()
-    );
+    printer.title(Tone::Plain, &format!("Adblock group {}", group.name), "");
     let dash = || "-".dimmed().to_string();
     let lists = if group.lists.is_empty() {
         dash()
@@ -2619,11 +2588,10 @@ async fn execute_adblock_bypass(
                 printer.info("No client bypasses adblock.");
                 return Ok(());
             }
-            println!();
-            println!(
-                " {} Adblock Bypass ({} clients, never filtered)",
-                printer.status_badge(true),
-                resp.bypass.len()
+            printer.title(
+                Tone::Plain,
+                "Adblock bypass",
+                &format!("{} clients, never filtered", resp.bypass.len()),
             );
             for c in &resp.bypass {
                 println!("    {}", adblock_client_label(c));

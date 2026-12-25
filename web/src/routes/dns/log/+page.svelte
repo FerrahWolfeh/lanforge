@@ -14,7 +14,7 @@
 	import { dnsQueryLog, dnsLogSseUrl, openEventStream, type EventStream } from "$lib/api/client";
 	import type { DnsQueryLogEntry } from "$lib/api/types";
 	import PageHeader from "$lib/components/PageHeader.svelte";
-	import { createSequence } from "$lib/utils";
+	import { createSequence, formatNumber } from "$lib/utils";
 
 	// Child components
 	import DnsLogTable from "./components/DnsLogTable.svelte";
@@ -303,7 +303,7 @@
 						<span>Query History</span>
 						{#if historyTotal > 0}
 							<Badge variant="secondary" class="ml-1 px-1.5 py-0 text-xs font-mono">
-								{historyTotal.toLocaleString()}
+								{formatNumber(historyTotal)}
 							</Badge>
 						{/if}
 					</Tabs.Trigger>

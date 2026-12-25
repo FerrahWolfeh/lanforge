@@ -112,6 +112,8 @@ pub struct ServiceRuntime {
     pub firewall_tx: RwLock<Option<FirewallTransactionState>>,
     /// What a firewall that is not serving left in the kernel (`None` while a ruleset runs).
     pub firewall_left: RwLock<Option<FirewallStopAction>>,
+    /// When the running ruleset was applied (`None` while no ruleset runs).
+    pub firewall_applied: RwLock<Option<Instant>>,
     /// Lists a firewall table from the kernel; set by the firewall service.
     pub ruleset_lister: RwLock<Option<RulesetLister>>,
     pub status: RwLock<Option<SystemStatus>>,
@@ -168,6 +170,7 @@ impl ServiceRuntime {
             firewall_ports: RwLock::new(Vec::new()),
             firewall_tx: RwLock::new(None),
             firewall_left: RwLock::new(None),
+            firewall_applied: RwLock::new(None),
             ruleset_lister: RwLock::new(None),
             status: RwLock::new(None),
             last_db_flush: RwLock::new(None),

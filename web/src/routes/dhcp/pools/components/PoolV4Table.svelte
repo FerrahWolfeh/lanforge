@@ -98,7 +98,7 @@
 		<Table.Head class="w-[180px]">Scope Name</Table.Head>
 		<Table.Head>Dynamic IP Range</Table.Head>
 		<Table.Head>Gateway / Mask</Table.Head>
-		<Table.Head class="w-[220px]">Live Capacity &amp; Utilization</Table.Head>
+		<Table.Head class="w-[220px]">Usage</Table.Head>
 		<Table.Head>Lease Time</Table.Head>
 		<Table.Head class="text-right w-[110px]">Actions</Table.Head>
 	{/snippet}

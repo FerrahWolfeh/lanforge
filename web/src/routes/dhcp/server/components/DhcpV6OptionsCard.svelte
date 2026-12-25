@@ -28,7 +28,7 @@
 				<div>
 					<Card.Title class="text-base font-bold">IPv6 Network Parameters</Card.Title>
 					<Card.Description class="text-xs">
-						Global DHCPv6 options advertised to stateful clients (RFC 8415)
+						Sent to clients that get their address by DHCPv6.
 					</Card.Description>
 				</div>
 			</div>
@@ -91,7 +91,7 @@
 					class="font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					SNTP/NTP network time servers for IPv6.
+					Time servers offered to IPv6 clients.
 				</p>
 			</div>
 		</div>

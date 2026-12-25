@@ -45,21 +45,20 @@ impl State {
             mac,
             duid,
             iaid,
-            ips,
-            expires,
+            addrs,
         } = update;
         let m = if let Some(m) = mac {
             m
         } else if let Some(m) = self.indices.duid_index.get(&duid) {
             *m
         } else {
-            for ip in ips {
+            for (ip, expires) in addrs {
                 discovery.insert_orphan(ip, duid.clone(), iaid, expires);
             }
             return EventVec::new();
         };
 
-        self.mutate_device(m, |dev| dev.apply_v6_binding(&duid, iaid, &ips, expires))
+        self.mutate_device(m, |dev| dev.apply_v6_binding(&duid, iaid, &addrs))
     }
 
     #[allow(clippy::needless_pass_by_value)]

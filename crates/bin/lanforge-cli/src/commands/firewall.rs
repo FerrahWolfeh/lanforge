@@ -17,7 +17,7 @@ use lanforge_types::network::firewall::{
 };
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs};
+use crate::output::{Printer, Tone, format_duration_secs};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct FirewallArgs {
@@ -26,6 +26,10 @@ pub struct FirewallArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum FirewallSubcommand {
     /// Show active firewall status, modes, interfaces, zones, and rules (default)
     Status(FirewallStatusArgs),
@@ -51,7 +55,7 @@ pub enum FirewallSubcommand {
     /// Toggle DNS redirection bypass
     #[command(alias = "dns-bypass")]
     BypassDns(FirewallToggleArgs),
-    /// Toggle `VoWiFi` `IPsec` bypass
+    /// Toggle VoWiFi IPsec bypass
     #[command(alias = "vowifi-bypass")]
     BypassVowifi(FirewallToggleArgs),
     /// Pre-flight sanity validation and dry-run diff check without applying
@@ -135,11 +139,15 @@ pub struct FirewallDenyArgs {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct FirewallForwardArgs {
     #[command(subcommand)]
     pub subcommand: Option<FirewallForwardSubcommand>,
 
-    /// Shortcut specification: `EXT_PORT:TARGET_IP[:INT_PORT]` (e.g. 8080:192.168.1.50:80)
+    /// Shortcut specification: EXT_PORT:TARGET_IP[:INT_PORT] (e.g. 8080:192.168.1.50:80)
     #[arg(value_name = "SPEC")]
     pub direct_spec: Option<String>,
 
@@ -176,15 +184,19 @@ pub enum FirewallForwardSubcommand {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct FirewallForwardAddArgs {
-    /// Forward specification: `EXT_PORT:TARGET_IP[:INT_PORT]`
+    /// Forward specification: EXT_PORT:TARGET_IP[:INT_PORT]
     pub spec: Option<String>,
 
     /// Ingress source zone (default: 'external')
     #[arg(short = 'z', long = "src-zone", default_value = "external")]
     pub src_zone: String,
 
-    /// Target: an IP address, or a device as `dev:<name|mac>` (follows its current addresses)
+    /// Target: an IP address, or a device as dev:<name|mac> (follows its current addresses)
     #[arg(short = 'i', long = "to-ip")]
     pub internal_ip: Option<ForwardTarget>,
 
@@ -242,6 +254,10 @@ pub struct FirewallZoneArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum FirewallZoneSubcommand {
     /// List all configured firewall zones
     List,
@@ -281,7 +297,7 @@ pub enum FirewallZoneSubcommand {
         /// Zone name
         zone: String,
     },
-    /// Toggle TCP MSS clamping (`mtu_fix`) on zone traffic
+    /// Toggle TCP MSS clamping (mtu_fix) on zone traffic
     ToggleMtuFix {
         /// Zone name
         zone: String,
@@ -355,8 +371,12 @@ pub enum FirewallPolicySubcommand {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct FirewallModeArgs {
-    /// Operational mode: full (router firewall), minimal (`PPPoE` helper), disabled
+    /// Operational mode: full (router firewall), minimal (PPPoE helper), disabled
     pub mode: Option<String>,
 }
 
@@ -623,18 +643,14 @@ fn render_status_dashboard(
     args: &FirewallStatusArgs,
     printer: &Printer,
 ) {
-    println!();
-    let badge = if status.enabled {
-        "[ENABLED]".green().bold().to_string()
-    } else {
-        "[DISABLED]".yellow().bold().to_string()
-    };
-
-    println!(
-        " {} {}  {}",
-        printer.status_badge(status.enabled),
-        "Firewall (nftables)".bold().white(),
-        badge
+    printer.title(
+        Tone::enabled(status.enabled),
+        "Firewall",
+        if status.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
     );
 
     let mode_str = match status.mode {
@@ -683,7 +699,7 @@ fn render_status_dashboard(
     println!("    {:<22} {}", "Default WAN Ingress:".dimmed(), drop_str);
 
     let applied_str = status.last_applied_secs_ago.map_or_else(
-        || "never".to_string(),
+        || "no ruleset running".to_string(),
         |s| format!("{} ago", format_duration_secs(s)),
     );
     println!("    {:<22} {}", "Last Applied:".dimmed(), applied_str);
@@ -758,7 +774,7 @@ fn render_zones_table(config: &FirewallConfig, filter: Option<&str>, printer: &P
         ]);
     }
 
-    println!(" {}", "Logical Firewall Zones".bold().white());
+    printer.subheading("Logical firewall zones");
     println!("{zone_table}");
     println!();
 }
@@ -789,10 +805,7 @@ fn render_host_rules_table(config: &FirewallConfig, filter: Option<&str>, printe
     }
 
     if has_open_ports {
-        println!(
-            " {}",
-            "Host Service Rules (Inbound Port Openings)".bold().white()
-        );
+        printer.subheading("Host service rules");
         println!("{ports_table}");
         println!();
     }
@@ -834,10 +847,7 @@ fn render_port_forwards_table(config: &FirewallConfig, printer: &Printer) {
         ]);
     }
 
-    println!(
-        " {}",
-        "Port Forwarding (IPv4 DNAT & IPv6 Pinholes)".bold().white()
-    );
+    printer.subheading("Port forwards");
     println!("{fwd_table}");
     println!();
 }
@@ -858,7 +868,7 @@ fn render_inter_zone_table(config: &FirewallConfig, printer: &Printer) {
         ]);
     }
 
-    println!(" {}", "Inter-Zone Forwarding Permissions".bold().white());
+    printer.subheading("Inter-zone forwarding permissions");
     println!("{policy_table}");
     println!();
 }
@@ -1168,13 +1178,7 @@ async fn handle_forward_list(client: &LanforgeClient, printer: &Printer) -> Resu
         ]);
     }
 
-    println!();
-    println!(
-        " {}",
-        "Port Forwarding Rules (DNAT & IPv6 Pinholes)"
-            .bold()
-            .white()
-    );
+    printer.title(Tone::Plain, "Port forwards", "");
     println!("{table}");
     println!();
     Ok(())
@@ -1495,8 +1499,7 @@ async fn handle_zone(
                 return printer.print_json(z);
             }
 
-            println!();
-            println!(" Zone: {}", z.name.bold().white());
+            printer.title(Tone::Plain, &format!("Firewall zone {}", z.name), "");
             let iface_display = if z.interfaces.is_empty() {
                 "none".to_string()
             } else {
@@ -1758,11 +1761,7 @@ async fn handle_policy(
                 ]);
             }
 
-            println!();
-            println!(
-                " {}",
-                "Permitted Inter-Zone Forwarding Paths".bold().white()
-            );
+            printer.title(Tone::Plain, "Permitted inter-zone forwarding paths", "");
             println!("{table}");
             println!();
             Ok(())
@@ -2176,23 +2175,14 @@ async fn apply_firewall_candidate(
     Ok(())
 }
 
-fn render_validation_report(report: &FirewallValidationReport, _printer: &Printer) {
-    println!();
+fn render_validation_report(report: &FirewallValidationReport, printer: &Printer) {
     if report.valid {
-        println!(
-            " {} {}",
-            "✔".green().bold(),
-            "Firewall Candidate Validation Passed".bold().green()
-        );
+        printer.title(Tone::Up, "Firewall candidate validation", "passed");
         if let Some(ref tx) = report.tx_id {
             println!("   {:<20} {}", "Staged Tx ID:".dimmed(), tx.cyan());
         }
     } else {
-        println!(
-            " {} {}",
-            "✘".red().bold(),
-            "Firewall Candidate Validation Failed".bold().red()
-        );
+        printer.title(Tone::Down, "Firewall candidate validation", "failed");
     }
 
     if !report.diff_summary.is_empty() {

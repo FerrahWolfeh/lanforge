@@ -1,12 +1,16 @@
 use crate::commands::{
-    AuthArgs, ConfigArgs, DbArgs, DevicesArgs, DhcpArgs, DnsArgs, FirewallArgs, HostArgs, LogArgs,
-    LoginArgs, PppoeArgs, RaArgs, ReloadArgs, ServiceArgs, SetupArgs, ShutdownArgs, StatusArgs,
-    TrafficArgs, UserArgs, WatchArgs, WolArgs,
+    AuthArgs, ConfigArgs, DbArgs, DevicesArgs, DhcpArgs, DnsArgs, FirewallArgs, HostArgs, Ipv6Args,
+    LogArgs, LoginArgs, PppoeArgs, RaArgs, ReloadArgs, ServiceArgs, SetupArgs, ShutdownArgs,
+    StatusArgs, TrafficArgs, UserArgs, WatchArgs, WolArgs,
 };
 use clap::{Parser, Subcommand};
 use std::env;
 
 #[derive(Parser, Debug, Clone)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 #[command(
     name = "lanforge",
     version = env!("LANFORGE_BUILD"),
@@ -42,7 +46,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Disable ANSI colors (also when `NO_COLOR` is set to any non-empty value).
+    /// Disable ANSI colors (also when NO_COLOR is set to any non-empty value).
     #[arg(long, global = true)]
     pub no_color: bool,
 
@@ -65,12 +69,16 @@ impl Cli {
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum Command {
     /// Router health, resources, and general overview dashboard
     Status(StatusArgs),
     /// Manage daemon background services (start, stop, restart, list, show)
     Service(ServiceArgs),
-    /// Stream live daemon events in real-time (devices, DHCP, DNS, firewall, `PPPoE`)
+    /// Stream live daemon events in real-time (devices, DHCP, DNS, firewall, PPPoE)
     #[command(alias = "events")]
     Watch(WatchArgs),
     /// Inspect and manage connected and discovered network devices (list, show, purge)
@@ -87,8 +95,10 @@ pub enum Command {
     /// Show or change what the daemon logs (debug, debug-all, trace with --for, --reset)
     #[command(alias = "log-level")]
     Log(LogArgs),
-    /// Manage `PPPoE` WAN session (status, reconnect, disconnect)
+    /// Manage PPPoE WAN session (status, reconnect, disconnect)
     Pppoe(PppoeArgs),
+    /// Show the IPv6 prefix the ISP delegated and the LAN address made from it
+    Ipv6(Ipv6Args),
     /// Manage IPv6 Router Advertisement daemon (status, trigger, config, prefixes, RDNSS, DNSSL)
     Ra(RaArgs),
     /// Manage DNS resolver, cache, and adblock filter rules
@@ -97,7 +107,7 @@ pub enum Command {
     Dhcp(DhcpArgs),
     /// Manage nftables firewall and NAT orchestrator (status, reload)
     Firewall(FirewallArgs),
-    /// Manage network traffic shaping (`SQM` / `CAKE`), `NIC` hardware tuning, and live rates
+    /// Manage network traffic shaping (SQM / CAKE), NIC hardware tuning, and live rates
     #[command(alias = "qos")]
     Traffic(TrafficArgs),
     /// Embedded database maintenance (prune, clean)

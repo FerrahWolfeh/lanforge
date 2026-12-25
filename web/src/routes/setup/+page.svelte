@@ -398,7 +398,7 @@
 				</div>
 				<h2 class="text-2xl font-bold text-foreground">Lanforge is Operational</h2>
 				<p class="mt-2 text-sm text-muted-foreground max-w-md mx-auto">
-					This instance has already been provisioned and configured. The onboarding setup wizard is permanently locked to prevent unauthorized changes.
+					Setup has already been completed, so this wizard is locked.
 				</p>
 				<div class="mt-6 flex justify-center gap-4">
 					<Button onclick={() => goto("/")} class="gap-2">

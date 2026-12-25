@@ -134,6 +134,13 @@ lanforge pppoe reconnect               # Terminate active session (PADT) and ren
 lanforge pppoe disconnect              # Tear down WAN PPPoE session
 ```
 
+### `ipv6`
+Shows the IPv6 prefix the ISP delegated to lanforge's own client (`[ipv6_pd]`), when it expires, and the LAN address
+made from it.
+```bash
+lanforge ipv6
+```
+
 ### `ra`
 Manages the IPv6 Router Advertisement (RFC 4861) engine.
 ```bash

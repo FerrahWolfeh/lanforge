@@ -46,7 +46,7 @@
 					Prune Zombie Devices
 				</Card.Title>
 				<Card.Description class="text-xs leading-relaxed mt-1">
-					Scans and purges dynamic devices that do not have hostnames, active leases, nor recent network activity.
+					Removes dynamic devices with no hostname, no active lease and no recent activity.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="pt-0 space-y-3">
@@ -77,7 +77,7 @@
 					Clear Log Buffers
 				</Card.Title>
 				<Card.Description class="text-xs leading-relaxed mt-1">
-					Truncates temporary DNS query records and system lifecycle event log buffers.
+					Erases the DNS query log and the system event log.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="pt-0 space-y-3">
@@ -109,7 +109,7 @@
 				Danger Zone: Storage Reset
 			</Card.Title>
 			<Card.Description class="text-xs text-muted-foreground leading-relaxed mt-1">
-				Permanently clear all persistent data cascades (hosts, leases, custom rewrites, DHCP pools, and token tables). This action is irreversible.
+				Permanently deletes all stored data (hosts, leases, custom rewrites, DHCP pools and tokens). This cannot be undone.
 			</Card.Description>
 		</Card.Header>
 		<Card.Content class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-0">

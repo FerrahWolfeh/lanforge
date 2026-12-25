@@ -1,5 +1,5 @@
 <script lang="ts">
-import { errorMessage } from "$lib/utils";
+import { errorMessage, formatNumber } from "$lib/utils";
 	import * as Dialog from "$lib/components/ui/dialog";
 	import { Button } from "$lib/components/ui/button";
 	import { Badge } from "$lib/components/ui/badge";
@@ -119,7 +119,7 @@ import { errorMessage } from "$lib/utils";
 				<span>DNS Resolver Tuning & Maintenance</span>
 			</Dialog.Title>
 			<Dialog.Description>
-				Configure recursive query forwarding strategies and cache memory lifecycle
+				How queries are forwarded upstream, and the cache
 			</Dialog.Description>
 		</Dialog.Header>
 
@@ -176,19 +176,19 @@ import { errorMessage } from "$lib/utils";
 					<div class="rounded-lg border border-border/60 bg-muted/20 p-2">
 						<span class="text-xs text-muted-foreground">Cached Records</span>
 						<p class="text-base font-bold font-mono text-foreground mt-0.5">
-							{statsData?.cache_entries?.toLocaleString() ?? "—"}
+							{statsData?.cache_entries != null ? formatNumber(statsData.cache_entries) : "—"}
 						</p>
 					</div>
 					<div class="rounded-lg border border-border/60 bg-muted/20 p-2">
 						<span class="text-xs text-muted-foreground">Capacity</span>
 						<p class="text-base font-bold font-mono text-foreground mt-0.5">
-							{statsData?.cache_capacity?.toLocaleString() ?? "5,000"}
+							{statsData?.cache_capacity != null ? formatNumber(statsData.cache_capacity) : "5,000"}
 						</p>
 					</div>
 					<div class="rounded-lg border border-border/60 bg-muted/20 p-2">
 						<span class="text-xs text-muted-foreground">Evictions</span>
 						<p class="text-base font-bold font-mono text-foreground mt-0.5">
-							{statsData?.cache_evictions?.toLocaleString() ?? "0"}
+							{statsData?.cache_evictions != null ? formatNumber(statsData.cache_evictions) : "0"}
 						</p>
 					</div>
 				</div>
@@ -197,7 +197,7 @@ import { errorMessage } from "$lib/utils";
 					<div class="flex flex-col gap-0.5">
 						<span class="text-xs font-semibold text-foreground">Flush In-Memory Cache</span>
 						<span class="text-xs text-muted-foreground">
-							Purges all cached query responses, forcing next queries to resolve upstream.
+							Empties the cache; the next queries go upstream.
 						</span>
 					</div>
 					<Button

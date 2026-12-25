@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Dialog from "$lib/components/ui/dialog";
 	import { Button } from "$lib/components/ui/button";
 	import { Label } from "$lib/components/ui/label";
@@ -30,10 +31,10 @@
 	});
 
 	function summary(r: RulesImport): string {
-		const parts = [`${r.added.toLocaleString()} added`];
-		if (r.unchanged) parts.push(`${r.unchanged.toLocaleString()} already present`);
-		if (r.conflicts) parts.push(`${r.conflicts.toLocaleString()} kept as opposite rule`);
-		if (r.rejected_total) parts.push(`${r.rejected_total.toLocaleString()} rejected`);
+		const parts = [`${formatNumber(r.added)} added`];
+		if (r.unchanged) parts.push(`${formatNumber(r.unchanged)} already present`);
+		if (r.conflicts) parts.push(`${formatNumber(r.conflicts)} kept as opposite rule`);
+		if (r.rejected_total) parts.push(`${formatNumber(r.rejected_total)} rejected`);
 		return parts.join(", ");
 	}
 
@@ -111,7 +112,7 @@
 						</ul>
 						{#if report.rejected_total > report.rejected.length}
 							<p class="text-muted-foreground">
-								…and {(report.rejected_total - report.rejected.length).toLocaleString()} more
+								…and {formatNumber(report.rejected_total - report.rejected.length)} more
 							</p>
 						{/if}
 					{/if}

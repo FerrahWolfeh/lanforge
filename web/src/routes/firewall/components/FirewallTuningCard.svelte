@@ -33,27 +33,27 @@
 					<div class="flex items-center gap-2">
 						<h3 class="text-base font-semibold text-foreground">Kernel Flowtable Offload</h3>
 						<HelpPopover
-							title="Flowtable Dataplane Acceleration"
-							description="Kernel fast-path for established network connection flows."
+							title="Flow offload"
+							description="The kernel forwards established connections on a shortcut."
 						>
 							<div class="flex flex-col gap-2 text-xs text-muted-foreground leading-relaxed">
 								<p>
-									<strong class="text-foreground">How it works:</strong> Once a TCP/UDP connection handshake is completed, subsequent packets are processed directly at the driver/NIC layer, skipping redundant iptables/nftables rules.
+									<strong class="text-foreground">How it works:</strong> After a TCP or UDP connection is set up, its later packets are forwarded through the kernel flowtable and skip the firewall rules.
 								</p>
 								<p>
-									<strong class="text-foreground">SBC Performance:</strong> Significantly lowers CPU utilization on Raspberry Pi and homelab SBCs during heavy gigabit traffic.
+									<strong class="text-foreground">Effect:</strong> Lowers CPU use during heavy traffic.
 								</p>
 								<p>
-									<strong class="text-warning font-semibold">When to disable:</strong> If you use CAKE SQM or bufferbloat traffic shapers, disable flow offload so all packets can be metered by your queues.
+									<strong class="text-warning font-semibold">When to disable:</strong> With CAKE SQM on, flow offload must be off so every packet goes through the queues.
 								</p>
 							</div>
 						</HelpPopover>
 						<Badge variant={suspended ? "outline" : flowOffload ? "default" : "secondary"} class="text-xs {suspended ? 'border-warning/40 text-warning font-medium' : ''}">
-							{suspended ? "Suspended by SQM" : flowOffload ? "Fast-Path Active" : "Disabled"}
+							{suspended ? "Suspended by SQM" : flowOffload ? "Active" : "Disabled"}
 						</Badge>
 					</div>
 					<p class="text-xs text-muted-foreground leading-relaxed max-w-2xl">
-						Bypasses standard routing lookups for established flows, processing packets at wire speed directly in the kernel dataplane.
+						Established connections skip routing and firewall rules, which saves CPU.
 					</p>
 					{#if suspended}
 						<div class="mt-2 flex items-center gap-2 rounded-lg bg-warning/10 border border-warning/20 px-3 py-1.5 text-xs text-warning">
@@ -106,7 +106,7 @@
 				<Badge variant="outline" class="text-xs font-mono">Full Cone SNAT</Badge>
 			</div>
 			<p class="text-xs text-muted-foreground leading-relaxed">
-				Rewrites source IPs for outbound Internet egress traffic across WAN, PPPoE interfaces, and dynamic public uplink addresses.
+				Rewrites the source address of outbound traffic on WAN and PPPoE interfaces.
 			</p>
 			<div class="mt-3 flex items-center gap-1.5 text-xs text-success font-medium">
 				<CheckIcon class="size-3.5" />
@@ -124,7 +124,7 @@
 				<Badge variant="outline" class="text-xs font-mono">DNS & IPsec</Badge>
 			</div>
 			<p class="text-xs text-muted-foreground leading-relaxed">
-				Guarantees router-local DNS (port 53) and Wi-Fi calling tunnels (VoWiFi / IPsec ESP) bypass offload tables to preserve state tracking.
+				DNS to the router (port 53) and Wi-Fi calling (VoWiFi, IPsec ESP) are never offloaded.
 			</p>
 			<div class="mt-3 flex items-center gap-1.5 text-xs text-success font-medium">
 				<CheckIcon class="size-3.5" />

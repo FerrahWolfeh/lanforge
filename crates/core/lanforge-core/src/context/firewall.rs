@@ -31,9 +31,20 @@ impl LanforgeContext {
     }
 
     /// Records what the firewall left in the kernel when it stopped serving (lockdown table or
-    /// no table); `None` once a full ruleset runs again. Shown in the firewall's status line.
+    /// no table); `None` each time a full ruleset is applied. Shown in the firewall's status.
     pub fn set_firewall_left(&self, left: Option<FirewallStopAction>) {
+        *self.inner.runtime.firewall_applied.write() = left.is_none().then(Instant::now);
         *self.inner.runtime.firewall_left.write() = left;
+    }
+
+    /// How long ago the running ruleset was applied; `None` when no ruleset runs.
+    #[must_use]
+    pub fn firewall_applied_ago(&self) -> Option<Duration> {
+        self.inner
+            .runtime
+            .firewall_applied
+            .read()
+            .map(|at| at.elapsed())
     }
 
     /// What a firewall that is not serving left in the kernel, if it recorded it.

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import GlobeIcon from "@lucide/svelte/icons/globe";
 	import PencilIcon from "@lucide/svelte/icons/pencil";
 	import { Button } from "$lib/components/ui/button";
@@ -33,7 +34,7 @@
 			<li class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
 				<a href={`/dns/domains/${encodeURIComponent(row.domain)}`} class="truncate font-mono text-xs hover:underline" title={row.domain}>{row.domain}</a>
 				<span class="flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
-					{row.count.toLocaleString()}
+					{formatNumber(row.count)}
 					{#if onRule}
 						<Button
 							variant="ghost"

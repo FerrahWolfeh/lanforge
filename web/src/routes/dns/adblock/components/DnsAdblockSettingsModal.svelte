@@ -144,7 +144,7 @@ import { errorMessage } from "$lib/utils";
 				Adblock & Sinkhole Settings
 			</Dialog.Title>
 			<Dialog.Description class="text-xs">
-				Configure response modes for blocked domains, custom sinkhole servers, and background refresh schedules.
+				How blocked domains are answered, and when lists refresh.
 			</Dialog.Description>
 		</Dialog.Header>
 

@@ -4,6 +4,16 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// mode-watcher stores "system" as soon as it loads, ignoring its defaultMode, and no
+			// control here offers "system": make dark the stored choice before it runs.
+			try {
+				if (localStorage.getItem("mode-watcher-mode") !== "light") {
+					localStorage.setItem("mode-watcher-mode", "dark");
+					document.documentElement.classList.add("dark");
+				}
+			} catch {}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-code="hover">

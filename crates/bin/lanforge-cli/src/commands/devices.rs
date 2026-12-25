@@ -13,9 +13,13 @@ use lanforge_types::identifiers::MacAddr;
 use serde::Serialize;
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs, format_time_ago};
+use crate::output::{Printer, Tone, fit_columns, format_duration_secs, format_time_ago};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct DevicesArgs {
     #[command(subcommand)]
     pub subcommand: Option<DevicesSubcommand>,
@@ -32,7 +36,7 @@ pub struct DevicesArgs {
     #[arg(short, long)]
     pub all: bool,
 
-    /// Sort devices by: `last_seen` (default), ip, mac, hostname, or online
+    /// Sort devices by: last_seen (default), ip, mac, hostname, or online
     #[arg(long)]
     pub sort: Option<String>,
 
@@ -58,7 +62,7 @@ pub enum DevicesSubcommand {
     /// Show or change the adblock groups a device is in, and whether adblock bypasses it
     Adblock(DeviceAdblockArgs),
     /// Link addresses the device uses outside the LAN (its tailnet address): DNS stats and
-    /// `dev:` adblock groups count them as the device
+    /// dev: adblock groups count them as the device
     Link(DeviceLinkArgs),
     /// Unlink addresses from a device
     Unlink(DeviceLinkArgs),
@@ -77,7 +81,7 @@ pub struct DeviceLinkArgs {
 pub struct DeviceAdblockArgs {
     /// MAC address, IP address or hostname of the device
     pub target: String,
-    /// Put the device in this adblock group (as `dev:<name>`); repeatable
+    /// Put the device in this adblock group (as dev:<name>); repeatable
     #[arg(long, value_name = "GROUP")]
     pub join: Vec<String>,
     /// Take the device out of this adblock group; repeatable
@@ -101,6 +105,10 @@ struct DeviceAdblock {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct ListArgs {
     /// Filter devices by hostname, MAC, or IP
     #[arg(short, long)]
@@ -114,7 +122,7 @@ pub struct ListArgs {
     #[arg(short, long)]
     pub all: bool,
 
-    /// Sort devices by: `last_seen` (default), ip, mac, hostname, or online
+    /// Sort devices by: last_seen (default), ip, mac, hostname, or online
     #[arg(long)]
     pub sort: Option<String>,
 
@@ -194,15 +202,11 @@ fn sort_devices(devices: &mut [DeviceEntry], sort_key: &str) {
 }
 
 pub fn render_devices_table(resp: &DevicesResponse, printer: &Printer) {
-    println!();
-    let title = format!(
-        "{} {} ({} online · {} total)",
-        printer.status_badge(true),
-        "Connected & Discovered Devices".bold().white(),
-        resp.meta.online.to_string().green(),
-        resp.meta.total
+    printer.title(
+        Tone::Plain,
+        "Connected and discovered devices",
+        &format!("{} online, {} total", resp.meta.online, resp.meta.total),
     );
-    println!(" {title}");
 
     if resp.devices.is_empty() {
         println!("    No devices found matching query.");
@@ -278,6 +282,10 @@ pub fn render_devices_table(resp: &DevicesResponse, printer: &Printer) {
         table.add_row(row);
     }
 
+    // Narrow terminals lose the IPv6 address first, then the type.
+    let type_column = if show_iface { 7 } else { 6 };
+    fit_columns(&mut table, &[0, 2, 4, 3], &[3, type_column]);
+
     println!("{table}");
     println!();
 }
@@ -296,20 +304,15 @@ async fn show_device(client: &LanforgeClient, printer: &Printer, target: String)
 fn render_device_details(whois: &WhoisResponse, printer: &Printer) {
     let dev = &whois.entry;
 
-    println!();
-    let badge = if dev.online {
-        "[ONLINE]".green().bold().to_string()
+    let state = if dev.online {
+        "online".to_string()
     } else {
-        format!("[{}]", dev.status.as_str().to_uppercase())
-            .dimmed()
-            .to_string()
+        dev.status.as_str().to_lowercase()
     };
-
-    println!(
-        " {} {}  {}",
-        printer.status_badge(dev.online),
-        format!("Device {}", dev.mac).bold().white(),
-        badge
+    printer.title(
+        Tone::enabled(dev.online),
+        &format!("Device {}", dev.mac),
+        &state,
     );
 
     let host_str = if dev.hostname.is_empty() || dev.hostname == "?" {
@@ -329,8 +332,13 @@ fn render_device_details(whois: &WhoisResponse, printer: &Printer) {
             dev.v4.as_ref().map_or_else(
                 || ip.to_string().bold().yellow().to_string(),
                 |v4_lease| {
-                    if v4_lease.expires == 0 {
+                    if v4_lease.expires == 0 && v4_lease.reserved {
                         format!("{} (static reservation)", ip.to_string().bold().yellow())
+                    } else if v4_lease.expires == 0 {
+                        format!(
+                            "{} (seen on the LAN, no lease)",
+                            ip.to_string().bold().yellow()
+                        )
                     } else {
                         let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
                         let rem = v4_lease.expires.saturating_sub(now);
@@ -502,17 +510,12 @@ async fn device_adblock(
         return printer.print_json(&status);
     }
 
-    println!();
     let label = if status.name.is_empty() {
         mac.to_string()
     } else {
         format!("{} ({mac})", status.name)
     };
-    println!(
-        " {} Adblock for {}",
-        printer.status_badge(true),
-        label.bold().white()
-    );
+    printer.title(Tone::Plain, &format!("Adblock for {label}"), "");
     let groups = if status.groups.is_empty() {
         "none (global layer only)".dimmed().to_string()
     } else {

@@ -71,7 +71,7 @@
 				<Badge variant={firewallMode === 'minimal' ? 'default' : 'outline'} class="text-xs">firewalld / ufw</Badge>
 			</div>
 			<p class="text-xs text-muted-foreground leading-relaxed">
-				Creates a non-interfering helper table with default accept. Manages PPPoE Flowtable hardware acceleration, TCP MSS clamping, and masquerade, while delegating general filtering to your existing system firewall.
+				Creates a helper table that accepts by default. Handles PPPoE flow offload, TCP MSS clamping and masquerade; your system firewall does the filtering.
 			</p>
 		</button>
 
@@ -104,7 +104,7 @@
 					<h5 class="text-sm font-medium text-foreground">Flowtable Fast-Path Offload</h5>
 				</div>
 				<p class="text-xs text-muted-foreground">
-					Accelerate established TCP and UDP forward flows directly in the kernel dataplane to reduce CPU overhead and achieve line-rate throughput.
+					The kernel forwards established TCP and UDP connections on a shortcut, which saves CPU.
 				</p>
 			</div>
 			<Switch bind:checked={firewallFlowOffload} />

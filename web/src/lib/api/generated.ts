@@ -757,7 +757,15 @@ export type DnsAllowlistResponse = { allowlist: Array<AllowlistEntry>, };
 /**
  * Response containing aggregated DNS analytics.
  */
-export type DnsAnalyticsResponse = { top_domains: Array<TopDomainEntry>, query_types: Array<QueryTypeEntry>, query_rate: Array<QueryRateEntry>, top_clients: Array<TopClientEntry>, protocol_stats: Array<ProtocolStatEntry>, top_blocked_domains: Array<TopDomainEntry>, top_blocked_clients: Array<TopClientEntry>, blocked_query_rate: Array<QueryRateEntry>, };
+export type DnsAnalyticsResponse = { top_domains: Array<TopDomainEntry>, query_types: Array<QueryTypeEntry>, query_rate: Array<QueryRateEntry>, top_clients: Array<TopClientEntry>, protocol_stats: Array<ProtocolStatEntry>, top_blocked_domains: Array<TopDomainEntry>, top_blocked_clients: Array<TopClientEntry>, blocked_query_rate: Array<QueryRateEntry>, 
+/**
+ * Queries of every client over the window the top lists cover, listed there or not.
+ */
+total_queries: number, 
+/**
+ * The blocked ones among `total_queries`.
+ */
+total_blocked: number, };
 
 export type DnsCacheEntry = { name: string, kind: DnsRecordType, data: string, expires_in_secs: number, };
 
@@ -1331,7 +1339,8 @@ address: string,
  */
 kind: LeaseKind, 
 /**
- * Expiration timestamp in seconds since epoch.
+ * Expiration timestamp in seconds since epoch; `u32::MAX` never expires (a static host's
+ * ULA).
  */
 expires: number, 
 /**

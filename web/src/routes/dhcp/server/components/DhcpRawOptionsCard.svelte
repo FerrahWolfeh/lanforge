@@ -75,7 +75,7 @@
 			<div>
 				<Card.Title class="text-base font-bold">Custom Raw DHCP Options</Card.Title>
 				<Card.Description class="text-xs">
-					Inject arbitrary RFC or vendor-specific option code payloads into DHCP packets
+					Send any other option by its code, including vendor options.
 				</Card.Description>
 			</div>
 		</div>

@@ -92,6 +92,9 @@ async fn run(cli: Cli, no_color: bool) -> Result<()> {
         Some(Command::Pppoe(args)) => {
             args.execute(&client, &printer).await?;
         }
+        Some(Command::Ipv6(args)) => {
+            args.execute(&client, &printer).await?;
+        }
         Some(Command::Ra(args)) => {
             args.execute(&client, &printer).await?;
         }

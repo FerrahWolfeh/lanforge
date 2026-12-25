@@ -21,6 +21,10 @@ pub struct AuthArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum AuthSubcommand {
     /// List all configured API tokens (default)
     #[command(alias = "ls", alias = "tokens")]
@@ -30,7 +34,7 @@ pub enum AuthSubcommand {
     Generate {
         /// Human-readable label or service name (e.g. 'homeassistant', 'prometheus')
         name: Option<String>,
-        /// Comma-separated list of capabilities/scopes (`admin`, `monitoring`, `upstream_write`, `dns_query`, `device_write`, `config_write`)
+        /// Comma-separated list of capabilities/scopes (admin, monitoring, upstream_write, dns_query, device_write, config_write)
         #[arg(long)]
         scopes: Option<String>,
         /// Token expiration duration (e.g. '30d', '24h', '1y', 'never')

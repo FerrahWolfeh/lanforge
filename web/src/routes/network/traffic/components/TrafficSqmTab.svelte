@@ -16,7 +16,7 @@
 	import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
 	import ArrowDownIcon from "@lucide/svelte/icons/arrow-down";
 	import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
-	import { formatBytes } from "$lib/utils";
+	import { formatBytes, formatNumber } from "$lib/utils";
 
 	import type { SqmOverhead, SqmDiffserv, NetworkInterfaceInfo, TrafficTelemetryResponse, CakeTinStats } from "$lib/api/types";
 
@@ -90,20 +90,20 @@
 							<Card.Title class="text-sm sm:text-base font-semibold">Smart Queue Management (CAKE)</Card.Title>
 							<HelpPopover
 								title="Bufferbloat & Active Queue Management"
-								description="CAKE (Common Applications Kept Enhanced) manages network buffer latency in the Linux kernel."
+								description="CAKE is the Linux queue manager that prevents bufferbloat."
 							>
 								<div class="flex flex-col gap-2 text-xs text-muted-foreground leading-relaxed">
 									<p>
 										<strong class="text-foreground">Why it matters:</strong> Without queue management, ISP modems buffer packets when your connection is maxed out, causing ping in games and video calls to spike from 15ms to 500ms+.
 									</p>
 									<p>
-										<strong class="text-foreground">How CAKE works:</strong> It bounds upload and download rates slightly below your physical link speed and uses active queue management (CoDel) to pace traffic, ensuring interactive packets are delivered with minimal latency.
+										<strong class="text-foreground">How CAKE works:</strong> It keeps upload and download slightly below your line speed and manages the queue, so small interactive packets do not wait behind downloads.
 									</p>
 								</div>
 							</HelpPopover>
 						</div>
 						<p class="text-xs text-muted-foreground mt-0.5">
-							Maintains low latency and prevents bufferbloat lag spikes during intensive uploads or downloads.
+							Keeps latency low during heavy uploads and downloads.
 						</p>
 					</div>
 				</div>
@@ -142,7 +142,7 @@
 					</Badge>
 				</div>
 				<Card.Description class="text-xs text-muted-foreground/90 mt-0.5 leading-relaxed w-full">
-					Real-time buffer latency, ECN marks, packet pacing, and DiffServ flow isolation measured directly from the Linux kernel.
+					Latency, drops, ECN marks and tins, as reported by the kernel.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="p-5 sm:p-6 flex flex-col gap-5">
@@ -176,7 +176,7 @@
 								<div class="flex flex-col gap-0.5">
 									<span class="text-xs text-muted-foreground font-sans">Drops / ECN Marks</span>
 									<span class="text-foreground font-semibold">
-										<span class={ing.drops > 0 ? "text-warning" : "text-success"}>{ing.drops.toLocaleString()} drops</span>
+										<span class={ing.drops > 0 ? "text-warning" : "text-success"}>{formatNumber(ing.drops)} drops</span>
 										<span class="text-muted-foreground font-normal text-xs"> / {totalEcn} ECN</span>
 									</span>
 								</div>
@@ -189,7 +189,7 @@
 								<div class="flex flex-col gap-0.5">
 									<span class="text-xs text-muted-foreground font-sans">Packets / Volume</span>
 									<span class="text-muted-foreground">
-										{ing.packets.toLocaleString()} pkts ({formatBytes(ing.bytes)})
+										{formatNumber(ing.packets)} pkts ({formatBytes(ing.bytes)})
 									</span>
 								</div>
 							</div>
@@ -224,7 +224,7 @@
 								<div class="flex flex-col gap-0.5">
 									<span class="text-xs text-muted-foreground font-sans">Drops / ECN Marks</span>
 									<span class="text-foreground font-semibold">
-										<span class={eg.drops > 0 ? "text-warning" : "text-success"}>{eg.drops.toLocaleString()} drops</span>
+										<span class={eg.drops > 0 ? "text-warning" : "text-success"}>{formatNumber(eg.drops)} drops</span>
 										<span class="text-muted-foreground font-normal text-xs"> / {totalEcn} ECN</span>
 									</span>
 								</div>
@@ -237,7 +237,7 @@
 								<div class="flex flex-col gap-0.5">
 									<span class="text-xs text-muted-foreground font-sans">Packets / Volume</span>
 									<span class="text-muted-foreground">
-										{eg.packets.toLocaleString()} pkts ({formatBytes(eg.bytes)})
+										{formatNumber(eg.packets)} pkts ({formatBytes(eg.bytes)})
 									</span>
 								</div>
 							</div>
@@ -250,7 +250,7 @@
 					{@const displayQdisc = telemetry.sqm.egress ?? telemetry.sqm.ingress}
 					<div class="flex flex-col gap-2 pt-1">
 						<div class="flex items-center justify-between">
-							<span class="text-xs font-semibold text-foreground">DiffServ Tins Bufferbloat Latency Gauge</span>
+							<span class="text-xs font-semibold text-foreground">Latency per DiffServ tin</span>
 							<span class="text-xs text-muted-foreground font-mono">Target Delay: 5,000 µs (5 ms)</span>
 						</div>
 						<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -302,7 +302,7 @@
 							<td class="py-2 px-3 text-center">
 								<Badge variant="outline" class="text-xs px-1 py-0 border-border text-muted-foreground font-sans">{direction}</Badge>
 							</td>
-							<td class="py-2 px-3 text-right">{tin.sent_packets.toLocaleString()}</td>
+							<td class="py-2 px-3 text-right">{formatNumber(tin.sent_packets)}</td>
 							<td class="py-2 px-3 text-right">{formatBytes(tin.sent_bytes)}</td>
 							<td class="py-2 px-3 text-right">{tin.peak_delay_us} µs <span class="text-muted-foreground">({tin.avg_delay_us} µs)</span></td>
 							<td class="py-2 px-3 text-right">
@@ -357,7 +357,7 @@
 			<Card.Header class="pt-5 sm:pt-6 !pb-4 sm:!pb-5 px-4 sm:px-6 border-b border-border/50">
 				<Card.Title class="text-base font-semibold">Bandwidth Limits & Target WAN</Card.Title>
 				<Card.Description class="text-xs text-muted-foreground/90 mt-0.5">
-					Set bandwidth shaping limits to 90–95% of your measured connection speed to maintain queue authority.
+					Set bandwidth shaping limits to 90–95% of your measured connection speed so the queue forms in the router and not in the modem.
 				</Card.Description>
 			</Card.Header>
 			<Card.Content class="p-5 sm:p-6 flex flex-col gap-5">
@@ -531,7 +531,7 @@
 						<div class="flex flex-col gap-0.5">
 							<span class="text-xs font-semibold text-foreground">Per-Host Fair Bandwidth Sharing</span>
 							<p class="text-xs text-muted-foreground leading-relaxed max-w-xl">
-								Enables <code>nat dual-srchost / dual-dsthost</code> tracking. Ensures heavy downloads on one computer do not starve other family or homelab devices on your LAN.
+								Enables <code>nat dual-srchost / dual-dsthost</code> tracking. Ensures heavy downloads on one computer do not starve other devices on your LAN.
 							</p>
 						</div>
 					</div>
@@ -612,7 +612,7 @@
 	{:else}
 		<div class="p-8 text-center text-muted-foreground text-xs flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border/70 bg-muted/10">
 			<GaugeIcon class="size-8 text-muted-foreground/40" />
-			<span class="max-w-md">Smart Queue Management is currently disabled. Toggle the switch above to activate CAKE bufferbloat mitigation, configure bandwidth bounds, and view live queue latency telemetry.</span>
+			<span class="max-w-md">SQM is off. Turn it on to set the bandwidth limits and see queue statistics.</span>
 		</div>
 	{/if}
 </div>

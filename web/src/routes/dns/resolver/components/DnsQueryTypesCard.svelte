@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import { Badge } from "$lib/components/ui/badge";
@@ -111,7 +112,7 @@
 				<!-- Center Label -->
 				<div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
 					<span class="text-xl font-bold font-mono tracking-tight text-foreground">
-						{totalQueries.toLocaleString()}
+						{formatNumber(totalQueries)}
 					</span>
 					<span class="text-xs font-medium text-muted-foreground">
 						Queries
@@ -128,7 +129,7 @@
 							<span class="text-foreground font-semibold font-sans">{item.qtype}</span>
 						</div>
 						<div class="flex items-center gap-2">
-							<span class="text-muted-foreground">{item.count.toLocaleString()}</span>
+							<span class="text-muted-foreground">{formatNumber(item.count)}</span>
 							<Badge variant="secondary" class="font-mono text-xs px-1.5 py-0">
 								{item.pct}%
 							</Badge>

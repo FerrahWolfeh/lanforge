@@ -95,14 +95,14 @@
 		<Card.Header class="pb-3 border-b border-border/50">
 			<div class="flex items-center justify-between">
 				<div class="flex items-center gap-2">
-					<Card.Title class="text-base font-semibold">Hardware & NIC Optimization</Card.Title>
+					<Card.Title class="text-base font-semibold">NIC Tuning</Card.Title>
 					<HelpPopover
-						title="Kernel-level Network Optimization"
+						title="NIC tuning"
 						description="Configures CPU packet distribution and interface hardware buffers directly through sysfs and ethtool."
 					>
 						<div class="flex flex-col gap-2 text-xs text-muted-foreground leading-relaxed">
 							<p>
-								<strong class="text-foreground">RPS & RFS:</strong> Directs incoming packet processing across multiple CPU cores rather than bottling on core 0.
+								<strong class="text-foreground">RPS & RFS:</strong> Directs incoming packet processing across multiple CPU cores instead of only core 0.
 							</p>
 							<p>
 								<strong class="text-foreground">Ring Buffers:</strong> Sets reception and transmission DMA buffers to the hardware maximum to absorb sudden packet bursts.
@@ -118,7 +118,7 @@
 				</Badge>
 			</div>
 			<Card.Description class="text-xs">
-				Low-level kernel tuning to maximize router packet forwarding throughput and minimize packet jitter.
+				Spreads packet processing over the CPU cores and sets network card options.
 			</Card.Description>
 		</Card.Header>
 		<Card.Content class="p-4 flex flex-col gap-5">
@@ -149,7 +149,7 @@
 							description="Physical Ethernet ports that receive hardware tuning."
 						>
 							<p class="text-xs text-muted-foreground leading-relaxed">
-								If the list is left empty, Lanforge automatically optimizes your active LAN and WAN ports. You can also explicitly specify which interfaces to tune.
+								If the list is left empty, Lanforge tunes the active LAN and WAN ports. You can also explicitly specify which interfaces to tune.
 							</p>
 						</HelpPopover>
 					</div>

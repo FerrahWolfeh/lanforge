@@ -1,6 +1,5 @@
 <script lang="ts">
 	import * as Card from "$lib/components/ui/card";
-	import { Badge } from "$lib/components/ui/badge";
 	import { Button } from "$lib/components/ui/button";
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
@@ -32,7 +31,7 @@
 	} = $props();
 
 	const BLOCK_SIZE_PRESETS = [
-		{ label: "512 B (RFC Standard)", value: 512 },
+		{ label: "512 B (default)", value: 512 },
 		{ label: "1024 B", value: 1024 },
 		{ label: "1456 B (Ethernet Optimal)", value: 1456 },
 		{ label: "4096 B", value: 4096 },
@@ -47,10 +46,9 @@
 				<HardDriveDownloadIcon class="size-4 text-muted-foreground" />
 				<Card.Title class="text-base">Server Parameters</Card.Title>
 			</div>
-			<Badge variant="outline" class="font-mono text-xs">RFC 1350 / 2348</Badge>
 		</div>
 		<Card.Description>
-			Configure daemon listening socket, filesystem root, and transmission block sizes
+			Listen address, boot file folder and block size
 		</Card.Description>
 	</Card.Header>
 

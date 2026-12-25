@@ -101,7 +101,8 @@ impl BuildInfo {
                 Ordering::Greater => BuildOrder::Newer,
                 Ordering::Equal => BuildOrder::Different,
             },
-            _ if self.version == other.version && self.commit == other.commit => BuildOrder::Same,
+            // A side without a commit (built outside a checkout) only has its version to compare.
+            _ if self.version == other.version => BuildOrder::Same,
             _ => BuildOrder::Different,
         }
     }
@@ -199,7 +200,7 @@ mod tests {
         );
         assert_eq!(
             build("0.40.0").order_of(&build("0.40.0+aaaa.1.0.1.0")),
-            BuildOrder::Different
+            BuildOrder::Same
         );
     }
 }

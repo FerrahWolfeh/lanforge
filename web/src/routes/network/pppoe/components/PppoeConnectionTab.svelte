@@ -74,7 +74,7 @@
 				<div class="flex flex-col gap-0.5">
 					<Label class="text-xs font-semibold">Enable PPPoE Client Service</Label>
 					<p class="text-xs text-muted-foreground">
-						When enabled, Lanforge actively negotiates and maintains the PPPoE session on the physical WAN interface.
+						Lanforge connects and keeps the PPPoE session on the WAN interface.
 					</p>
 				</div>
 				<Switch bind:checked={formEnabled} />
@@ -163,7 +163,7 @@
 					<Input
 						id="username"
 						bind:value={formUsername}
-						placeholder="cliente@provedor.com.br"
+						placeholder="user@isp.example"
 						class="h-9 text-xs font-mono"
 					/>
 				</div>
@@ -361,7 +361,7 @@
 						<Input
 							id="probe_sender_ip"
 							bind:value={formProbeSenderIp}
-							placeholder="0.0.0.0 (RFC 5227 Probe)"
+							placeholder="0.0.0.0"
 							class="h-9 font-mono text-xs"
 						/>
 						<p class="text-xs text-muted-foreground">

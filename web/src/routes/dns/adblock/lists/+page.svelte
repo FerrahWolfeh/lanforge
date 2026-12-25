@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { copyToClipboard, toMillis, createTimers, errorMessage } from "$lib/utils";
+	import { copyToClipboard, toMillis, createTimers, errorMessage, formatNumber } from "$lib/utils";
 	import { auth } from "$lib/stores/auth.svelte";
 	import { onDestroy, onMount } from "svelte";
 	import * as Card from "$lib/components/ui/card";
@@ -250,7 +250,7 @@
 						</Card.Title>
 					</div>
 					<Card.Description class="text-xs">
-						Remote lists fetched periodically with HTTP caching and compiled into your zero-copy FST blocklist.
+						Lists downloaded on a schedule and merged into the blocklist.
 					</Card.Description>
 				</div>
 
@@ -410,21 +410,21 @@
 											</span>
 										{:else if source.kind === "allowlist"}
 											<span class="font-mono font-medium text-success">
-												{source.rules_count.toLocaleString()} allowed
+												{formatNumber(source.rules_count)} allowed
 											</span>
 										{:else}
 											<span class="font-mono font-medium text-foreground">
-												{source.rules_count.toLocaleString()} blocked
+												{formatNumber(source.rules_count)} blocked
 											</span>
 										{/if}
 										{#if source.exceptions_count > 0}
 											<span class="text-xs font-mono text-success">
-												+{source.exceptions_count.toLocaleString()} exceptions
+												+{formatNumber(source.exceptions_count)} exceptions
 											</span>
 										{/if}
 										{#if source.unsupported_count > 0}
 											<span class="text-xs font-mono text-warning" title="{source.unsupported_count} unsupported modifiers/syntax rules ignored">
-												{source.unsupported_count.toLocaleString()} unsupported
+												{formatNumber(source.unsupported_count)} unsupported
 											</span>
 										{/if}
 									</div>

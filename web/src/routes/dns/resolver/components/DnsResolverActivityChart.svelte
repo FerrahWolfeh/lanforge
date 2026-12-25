@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { toMillis } from "$lib/utils";
+	import { toMillis, formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import * as Chart from "$lib/components/ui/chart/index.js";
@@ -284,7 +284,7 @@
 								tickSpacing: 80,
 							},
 							yAxis: {
-								format: (v: number) => v.toLocaleString(),
+								format: (v: number) => formatNumber(v),
 							},
 							area: {
 								fillOpacity: 0.35,
@@ -318,7 +318,7 @@
 								tickSpacing: 60,
 							},
 							yAxis: {
-								format: (v: number) => v.toLocaleString(),
+								format: (v: number) => formatNumber(v),
 							},
 						}}
 					>
@@ -336,24 +336,24 @@
 		<div class="grid grid-cols-2 gap-4 sm:grid-cols-4 w-full text-xs font-mono">
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">24h Queries</span>
-				<span class="text-foreground font-bold tabular-nums text-sm">{chartSummary.total.toLocaleString()}</span>
+				<span class="text-foreground font-bold tabular-nums text-sm">{formatNumber(chartSummary.total)}</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Cache Hits</span>
 				<span class="text-foreground font-bold tabular-nums text-sm">
-					{chartSummary.cached.toLocaleString()} <span class="text-xs font-normal text-muted-foreground">({chartSummary.cachedPct}%)</span>
+					{formatNumber(chartSummary.cached)} <span class="text-xs font-normal text-muted-foreground">({chartSummary.cachedPct}%)</span>
 				</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Forwarded</span>
 				<span class="text-foreground font-bold tabular-nums text-sm">
-					{chartSummary.forwarded.toLocaleString()} <span class="text-xs font-normal text-muted-foreground">({chartSummary.forwardedPct}%)</span>
+					{formatNumber(chartSummary.forwarded)} <span class="text-xs font-normal text-muted-foreground">({chartSummary.forwardedPct}%)</span>
 				</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Blocked (Adblock)</span>
 				<span class="text-danger font-bold tabular-nums text-sm">
-					{chartSummary.blocked.toLocaleString()} <span class="text-xs font-normal text-muted-foreground">({chartSummary.blockedPct}%)</span>
+					{formatNumber(chartSummary.blocked)} <span class="text-xs font-normal text-muted-foreground">({chartSummary.blockedPct}%)</span>
 				</span>
 			</div>
 		</div>

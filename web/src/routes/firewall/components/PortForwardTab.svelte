@@ -99,7 +99,7 @@
 					<strong class="text-foreground">IPv4 DNAT (Port Forward):</strong> Translates an external WAN IP port to a private LAN IPv4 address (e.g. 192.168.0.128:8080).
 				</p>
 				<p>
-					<strong class="text-foreground">IPv6 Pinholes:</strong> Direct routed hole punching for globally-routable IPv6 addresses without NAT rewriting (e.g. qBittorrent on 6881).
+					<strong class="text-foreground">IPv6 Pinholes:</strong> Opens a port to a device's global IPv6 address, without NAT (e.g. qBittorrent on 6881).
 				</p>
 				<p>
 					<strong class="text-foreground">Dual-Stack & Device Pinning:</strong> When selecting a recognized device from the network table, Lanforge can open both IPv4 and IPv6 ports simultaneously using its tracked static leases or pinned suffixes.

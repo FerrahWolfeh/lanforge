@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { page } from "$app/state";
 	import { dev } from "$app/environment";
 	import { sidebarState } from "$lib/stores/sidebar.svelte";
 	import * as Sheet from "$lib/components/ui/sheet";
@@ -16,52 +15,6 @@
 
 	let { uptime = 0 }: { uptime?: number } = $props();
 	let isMobileOpen = $state(false);
-
-	const titleMap: Record<string, string> = {
-		"/": "Dashboard",
-		"/network/devices": "Devices",
-		"/network/hosts": "Static Hosts",
-		"/network/traffic": "Traffic & SQM",
-		"/network/traffic/sqm": "Bufferbloat (CAKE)",
-		"/network/traffic/tuning": "NIC Tuning",
-		"/firewall": "Firewall",
-		"/network/ra": "IPv6 Router Advertisements",
-		"/network/pppoe": "PPPoE WAN",
-		"/network/ipv6": "IPv6 Prefix",
-		"/dns/resolver": "DNS Resolver",
-		"/dns/log": "DNS Query Log",
-		"/dns/rewrites": "DNS Rewrites",
-		"/dns/cache": "DNS Cache",
-		"/dns/adblock": "Adblock",
-		"/dns/adblock/lists": "Adblock Lists",
-		"/dns/adblock/rules": "Adblock Custom Rules",
-		"/dns/adblock/settings": "Adblock Settings",
-		"/dhcp": "DHCP Server",
-		"/dhcp/leases": "DHCP Leases",
-		"/dhcp/pools": "DHCP Pools",
-		"/dhcp/server": "DHCP Server Options",
-		"/tftp": "TFTP Server",
-		"/system": "Status & Services",
-		"/system/services": "Services",
-		"/system/database": "Database",
-		"/system/database/maintenance": "Database Maintenance",
-		"/system/database/backup": "Database Backup & Restore",
-		"/system/users": "Users & Tokens",
-		"/system/keys": "API Tokens",
-	};
-
-	const currentTitle = $derived(
-		titleMap[page.url.pathname] ??
-		(page.url.pathname.startsWith("/dhcp")
-			? "DHCP Server"
-			: page.url.pathname.startsWith("/dns")
-			? "DNS"
-			: page.url.pathname.startsWith("/network")
-			? "Network"
-			: page.url.pathname.startsWith("/system")
-			? "System"
-			: "Lanforge")
-	);
 </script>
 
 <header
@@ -104,14 +57,6 @@
 				</Sheet.Content>
 			</Sheet.Root>
 		</div>
-
-		<!-- Visual Separator for Desktop -->
-		<div class="hidden lg:block h-4 w-px bg-border/70"></div>
-
-		<!-- Current Page Title -->
-		<h1 class="text-base font-semibold tracking-tight text-foreground lg:text-lg font-sans truncate">
-			{currentTitle}
-		</h1>
 	</div>
 
 	<!-- Right Controls: Status indicator, Uptime, ModeToggle -->

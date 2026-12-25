@@ -42,7 +42,7 @@
 					<span>Reverse DNS (PTR) Resolvers</span>
 				</Card.Title>
 				<p class="text-muted-foreground text-xs font-normal">
-					Targeted PTR reverse lookup servers for specific LAN subnets
+					Servers asked for reverse (PTR) lookups in a subnet
 				</p>
 			</div>
 			{#if canEdit}

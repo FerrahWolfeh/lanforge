@@ -15,7 +15,7 @@ use lanforge_types::network::dns::AdblockUrlEntry;
 use lanforge_types::network::dns::adblock::{AdblockSourceFormat, AdblockUrlKind};
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetupArgs {
@@ -35,8 +35,12 @@ pub enum SetupSubcommand {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct SetupApplyArgs {
-    /// Read full `SetupPayload` from a JSON configuration file
+    /// Read full SetupPayload from a JSON configuration file
     #[arg(short = 'f', long = "file")]
     pub file: Option<String>,
     /// Administrator username
@@ -54,10 +58,10 @@ pub struct SetupApplyArgs {
     /// LAN subnet mask
     #[arg(long, default_value = "255.255.255.0")]
     pub subnet_mask: Ipv4Addr,
-    /// Primary `DHCPv4` pool start IP
+    /// Primary DHCPv4 pool start IP
     #[arg(long, default_value = "192.168.1.100")]
     pub dhcp_start: Ipv4Addr,
-    /// Primary `DHCPv4` pool end IP
+    /// Primary DHCPv4 pool end IP
     #[arg(long, default_value = "192.168.1.240")]
     pub dhcp_end: Ipv4Addr,
     /// Local search domain name
@@ -72,16 +76,16 @@ pub struct SetupApplyArgs {
     /// Upstream default gateway IP (for gateway WAN mode)
     #[arg(long)]
     pub gateway_ip: Option<Ipv4Addr>,
-    /// `PPPoE` WAN interface name (for pppoe WAN mode)
+    /// PPPoE WAN interface name (for pppoe WAN mode)
     #[arg(long)]
     pub pppoe_iface: Option<String>,
-    /// `PPPoE` username
+    /// PPPoE username
     #[arg(long)]
     pub pppoe_user: Option<String>,
-    /// `PPPoE` password
+    /// PPPoE password
     #[arg(long)]
     pub pppoe_password: Option<String>,
-    /// `PPPoE` 802.1Q VLAN tag ID
+    /// PPPoE 802.1Q VLAN tag ID
     #[arg(long)]
     pub pppoe_vlan: Option<u16>,
 }
@@ -112,25 +116,12 @@ async fn show_setup_status(client: &LanforgeClient, printer: &Printer) -> Result
 }
 
 fn render_setup_status(status: &SetupStatusResponse, printer: &Printer) {
-    println!();
-    let prov_badge = if status.is_provisioned {
-        if printer.no_color {
-            "[PROVISIONED]".to_string()
-        } else {
-            "[PROVISIONED]".green().bold().to_string()
-        }
-    } else if printer.no_color {
-        "[FIRST RUN - UNPROVISIONED]".to_string()
+    let provisioned = if status.is_provisioned {
+        "provisioned"
     } else {
-        "[FIRST RUN - UNPROVISIONED]".yellow().bold().to_string()
+        "first run, unprovisioned"
     };
-
-    println!(
-        " {} {}",
-        "Lanforge System Onboarding Status:".bold().white(),
-        prov_badge
-    );
-    println!(" ─────────────────────────────────────────────────────────────");
+    printer.title(Tone::Plain, "System onboarding status", provisioned);
 
     let detected_lan = if status.detected_lan_iface.is_empty() {
         "None".bright_black().to_string()
@@ -157,7 +148,8 @@ fn render_setup_status(status: &SetupStatusResponse, printer: &Printer) {
         status.detected_ula_prefix.cyan()
     );
 
-    println!("\n  {}", "Discovered Network Interfaces:".bold().white());
+    println!();
+    printer.subheading("Discovered network interfaces");
     render_interfaces_table(&status.interfaces, printer);
     println!();
 }
@@ -230,16 +222,8 @@ fn render_interfaces_table(interfaces: &[NetworkInterfaceInfo], printer: &Printe
 
 #[allow(clippy::too_many_lines)]
 async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
-    println!(
-        "{}",
-        "\n  ⚡ Lanforge — Router & Network First-Run Setup Wizard"
-            .bold()
-            .cyan()
-    );
-    println!(
-        "  {}\n",
-        "─────────────────────────────────────────────────────────────".dimmed()
-    );
+    printer.title(Tone::Plain, "First-run setup wizard", "");
+    println!();
 
     let status = client.system_setup_status().await?;
 
@@ -446,8 +430,8 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
     };
 
     // 5. Review & Confirmation
-    println!("\n  {}", "Review First-Run Configuration:".bold().white());
-    println!("  ─────────────────────────────────────────────────────────────");
+    println!();
+    printer.subheading("Review first-run configuration");
     println!("   {:<22} {admin_username}", "Admin User:".bold());
     println!("   {:<22} {lan_iface}", "LAN Interface:".bold());
     println!(

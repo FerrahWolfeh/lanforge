@@ -693,18 +693,18 @@ fn apply_learned_state(
                 })
             });
             if let Some(duid) = duid {
-                // The binding lives until its longest-lived address expires.
-                let valid = assigned_ip_addrs
-                    .iter()
-                    .map(|ip| server.valid_lifetime_for(*ip, &duid, opt_mac))
-                    .max()
-                    .unwrap_or(0);
+                let addrs = assigned_ip_addrs
+                    .into_iter()
+                    .map(|ip| {
+                        let valid = server.valid_lifetime_for(ip, &duid, opt_mac);
+                        (ip, expires_after(valid))
+                    })
+                    .collect();
                 updates.push(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
                     mac: opt_mac,
-                    expires: expires_after(valid),
                     duid,
                     iaid,
-                    ips: assigned_ip_addrs.into_iter().collect(),
+                    addrs,
                 })));
             }
         }
@@ -763,31 +763,33 @@ fn released_na_updates(
 ) {
     for &iaid in &released_ias.na {
         let (kept, known_duid) = ctx.with_state(|state| {
-            state.devices.get(&mac).map_or((Vec::new(), None), |dev| {
-                let kept: Vec<(Ipv6Addr, u32)> = dev
-                    .v6
-                    .iter()
-                    .filter_map(|s| match s {
-                        IPv6State::Dynamic(l)
-                            if l.iaid == iaid && !released_ias.released_addrs.contains(&l.ip) =>
-                        {
-                            Some((l.ip, l.expires))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                (kept, dev.duid.clone())
-            })
+            state.devices.get(&mac).map_or_else(
+                || (SmallVec::new(), None),
+                |dev| {
+                    let kept: SmallVec<[(Ipv6Addr, SystemTime); 2]> = dev
+                        .v6
+                        .iter()
+                        .filter_map(|s| match s {
+                            IPv6State::Dynamic(l)
+                                if l.iaid == iaid
+                                    && !released_ias.released_addrs.contains(&l.ip) =>
+                            {
+                                Some((l.ip, l.expires_system_time()))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    (kept, dev.duid.clone())
+                },
+            )
         });
-        let expires = kept.iter().map(|&(_, e)| e).max();
-        match (expires, learned_duid.cloned().or(known_duid)) {
-            (Some(expires), Some(duid)) => {
+        match learned_duid.cloned().or(known_duid) {
+            Some(duid) if !kept.is_empty() => {
                 updates.push(DeviceUpdate::V6LeaseGranted(Box::new(V6LeaseUpdate {
                     mac: Some(mac),
-                    expires: SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(expires)),
                     duid,
                     iaid,
-                    ips: kept.into_iter().map(|(ip, _)| ip).collect(),
+                    addrs: kept,
                 })));
             }
             _ => updates.push(DeviceUpdate::LeaseReleased {

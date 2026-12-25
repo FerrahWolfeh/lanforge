@@ -227,7 +227,7 @@
 						<div class="flex flex-col gap-0.5">
 							<Label class="text-xs font-semibold">Service Enabled</Label>
 							<p class="text-xs text-muted-foreground">
-								ICMPv6 listener and periodic broadcast engine.
+								Answers router solicitations and sends periodic advertisements.
 							</p>
 						</div>
 						<Switch bind:checked={formEnabled} />
@@ -288,7 +288,7 @@
 						</div>
 
 						<div class="flex flex-col gap-1.5">
-							<Label class="text-xs font-semibold">Router Priority (RFC 4191)</Label>
+							<Label class="text-xs font-semibold">Router Priority</Label>
 							<Select.Root
 								type="single"
 								value={formPriority}
@@ -319,7 +319,7 @@
 								<Label class="text-xs font-semibold">Managed (M-Flag)</Label>
 								<InfoPopover
 									title="M-Flag (Managed Address Configuration)"
-									text="RFC 4861. Instructs hosts to use stateful DHCPv6 for acquiring IPv6 addresses rather than autonomous SLAAC."
+									text="Instructs hosts to use stateful DHCPv6 for acquiring IPv6 addresses rather than autonomous SLAAC."
 								/>
 							</div>
 							<Switch bind:checked={formManaged} />
@@ -330,7 +330,7 @@
 								<Label class="text-xs font-semibold">Other Config (O-Flag)</Label>
 								<InfoPopover
 									title="O-Flag (Other Stateful Configuration)"
-									text="RFC 4861. Instructs hosts to use stateless DHCPv6 for other configuration information, such as DNS and NTP servers."
+									text="Instructs hosts to use stateless DHCPv6 for other configuration information, such as DNS and NTP servers."
 								/>
 							</div>
 							<Switch bind:checked={formOtherConfig} />
@@ -340,7 +340,7 @@
 							<div class="flex items-center gap-1.5 min-w-0">
 								<Label class="text-xs font-semibold">Deprecate on Renumber</Label>
 								<InfoPopover
-									title="Deprecate Obsolete Prefixes (RFC 4862 §5.5.3e)"
+									title="Deprecate Obsolete Prefixes"
 									text="When WAN IPv6 prefix changes, announces old prefix with preferred lifetime 0 and capped valid lifetime to trigger fast client renumbering."
 								/>
 							</div>
@@ -381,7 +381,7 @@
 									<Label for="auto-slaac" class="text-xs">SLAAC (A)</Label>
 									<InfoPopover
 										title="Autonomous Address (A-Flag)"
-										text="RFC 4861. Allows clients to autonomously generate IPv6 addresses using this prefix."
+										text="Allows clients to autonomously generate IPv6 addresses using this prefix."
 									/>
 								</div>
 								<div class="flex items-center gap-1.5">
@@ -389,7 +389,7 @@
 									<Label for="on-link" class="text-xs">On-link (L)</Label>
 									<InfoPopover
 										title="On-Link (L-Flag)"
-										text="RFC 4861. Indicates that this prefix can be used for on-link determination."
+										text="Indicates that this prefix can be used for on-link determination."
 									/>
 								</div>
 							</div>
@@ -570,7 +570,7 @@
 				<Card.Header class="pb-3 border-b border-border/50">
 					<Card.Title class="text-base font-semibold">Recursive DNS (RDNSS)</Card.Title>
 					<Card.Description class="text-xs">
-						IPv6 DNS nameservers advertised directly via RA.
+						IPv6 DNS servers sent in RAs.
 					</Card.Description>
 				</Card.Header>
 				<Card.Content class="p-4 flex flex-col gap-3">

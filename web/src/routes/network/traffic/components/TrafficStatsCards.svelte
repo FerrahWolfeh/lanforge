@@ -12,7 +12,7 @@
 	import StatCardFooterItem from "$lib/components/StatCardFooterItem.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import StatusDot from "$lib/components/StatusDot.svelte";
-	import { formatBytes, formatBps } from "$lib/utils";
+	import { formatBytes, formatBps, formatNumber } from "$lib/utils";
 	import { IsMobile } from "$lib/hooks/is-mobile.svelte";
 
 	import type { TrafficStatusResponse, TrafficTelemetryResponse } from "$lib/api/types";
@@ -200,7 +200,7 @@
 										<span>{formatBytes(iface.tx_bytes)}</span>
 									</td>
 									<td class="py-2.5 px-4 text-right text-muted-foreground">
-										{(iface.rx_packets + iface.tx_packets).toLocaleString()}
+										{formatNumber(iface.rx_packets + iface.tx_packets)}
 									</td>
 									<td class="py-2.5 px-4 text-center">
 										{#if iface.rx_dropped + iface.tx_dropped + iface.rx_errors + iface.tx_errors === 0}

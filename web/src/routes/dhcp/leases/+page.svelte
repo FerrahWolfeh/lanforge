@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { leaseTarget } from "./lease-target";
 	import { auth } from "$lib/stores/auth.svelte";
-	import { Button } from "$lib/components/ui/button";
 	import { toast } from "svelte-sonner";
 	import { onMount, onDestroy } from "svelte";
 	import {
@@ -15,7 +14,6 @@
 	import type { LeaseEntry } from "$lib/api/types";
 	import { createDebounce, errorMessage } from "$lib/utils";
 
-	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 	import LeaseTable from "./components/LeaseTable.svelte";
 	import LeasePromoteModal from "./components/LeasePromoteModal.svelte";
 	import LeaseReleaseModal from "./components/LeaseReleaseModal.svelte";
@@ -133,26 +131,6 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<!-- Page Actions Toolbar -->
-	<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-		<p class="text-muted-foreground text-xs sm:text-sm">
-			Live dynamic IP lease tracking for IPv4 clients, DHCPv6, and prefix delegations.
-		</p>
-		<div class="flex items-center gap-2 shrink-0">
-			<Button
-				variant="outline"
-				size="sm"
-				onclick={() => loadLeasesData(false)}
-				disabled={loading || isRefreshing}
-				class="h-8 text-xs gap-1.5"
-			>
-				<RefreshCwIcon class="size-3.5 {isRefreshing ? 'animate-spin' : ''}" />
-				<span>Refresh</span>
-			</Button>
-		</div>
-	</div>
-
-
 	<!-- Main Leases Table -->
 	<LeaseTable
 		leases={allLeases}
@@ -162,6 +140,8 @@
 		onPromote={openPromote}
 		onWol={handleWol}
 		canEdit={auth.can("device_write")}
+		onRefresh={() => loadLeasesData(false)}
+		refreshing={isRefreshing}
 	/>
 </div>
 

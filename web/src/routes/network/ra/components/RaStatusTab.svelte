@@ -48,7 +48,7 @@
 				</Badge>
 			</Card.Title>
 			<Card.Description class="text-xs">
-				Autonomous SLAAC prefixes and on-link routing prefixes broadcast to LAN hosts.
+				Prefixes announced to devices on the LAN.
 			</Card.Description>
 		</Card.Header>
 
@@ -147,10 +147,10 @@
 				<div class="m-4 p-3 rounded-lg bg-warning/10 border border-warning/20 flex flex-col gap-1.5">
 					<div class="flex items-center gap-2 text-warning font-semibold text-xs">
 						<AlertCircleIcon class="size-4" />
-						<span>Deprecated Prefixes (RFC 9096 Graceful Invalidation)</span>
+						<span>Deprecated Prefixes</span>
 					</div>
 					<p class="text-xs text-warning">
-						Obsolete prefixes broadcast with Preferred Lifetime = 0 to rapidly revoke them from client routing tables:
+						Old prefixes announced with preferred lifetime 0 so devices stop using them:
 					</p>
 					<div class="flex flex-wrap gap-1.5 pt-1">
 						{#each status?.deprecated_prefixes ?? [] as [pfx, remaining], i (`deprecated-${i}-${pfx}`)}
@@ -171,10 +171,10 @@
 			<Card.Header class="pb-3 border-b border-border/50">
 				<Card.Title class="text-base flex items-center gap-2">
 					<ServerIcon class="size-4 text-primary" />
-					DNS Options Announced (RFC 8106)
+					DNS Options Announced
 				</Card.Title>
 				<Card.Description class="text-xs">
-					Recursive DNS servers (RDNSS) and search lists (DNSSL) distributed in RA packets.
+					DNS servers (RDNSS) and search domains (DNSSL) sent in RAs.
 				</Card.Description>
 			</Card.Header>
 
@@ -227,7 +227,7 @@
 					Protocol Parameters
 				</Card.Title>
 				<Card.Description class="text-xs">
-					Timing intervals, hop limit, and router priority currently enforced by daemon.
+					Intervals, hop limit and router priority in use.
 				</Card.Description>
 			</Card.Header>
 

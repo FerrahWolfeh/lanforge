@@ -442,6 +442,7 @@ async fn test_firewall_cleanup_leaves_what_on_stop_says() {
     service.init(&ctx).await.expect("Init must succeed");
     let _ = wait_for_ruleset_applied(&mut fw_sub).await;
     assert_eq!(ctx.firewall_left(), None, "a running ruleset");
+    assert!(ctx.firewall_applied_ago().is_some());
 
     service.cleanup(&ctx).await.expect("Cleanup must succeed");
     assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Lockdown));
@@ -459,6 +460,7 @@ async fn test_firewall_cleanup_leaves_what_on_stop_says() {
     ctx.update_firewall_config(cfg);
     service.cleanup(&ctx).await.expect("Cleanup must succeed");
     assert_eq!(ctx.firewall_left(), Some(FirewallStopAction::Remove));
+    assert_eq!(ctx.firewall_applied_ago(), None, "no ruleset runs");
     assert!(
         service.last_applied_payload().is_none(),
         "remove must leave no ruleset behind"

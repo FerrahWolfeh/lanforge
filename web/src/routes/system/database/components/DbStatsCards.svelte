@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
 	import ActivityIcon from "@lucide/svelte/icons/activity";
 	import StatStrip from "$lib/components/StatStrip.svelte";
@@ -31,13 +32,13 @@
 			icon: HardDriveIcon,
 			tone: isInMemory ? "warning" : undefined,
 		},
-		{ label: "devices stored", value: (metrics?.devices_written ?? 0).toLocaleString() },
+		{ label: "devices stored", value: formatNumber(metrics?.devices_written ?? 0) },
 		{ label: "writes", value: isHealthy ? "OK" : "Failing", tone: isHealthy ? undefined : "danger" },
 		{
 			label: "last write",
 			value: loading && !metrics ? null : systemStatus?.db ? formatTimeAgo(Math.floor(Date.now() / 1000) - systemStatus.db.last_flush_secs_ago) : "—",
 			icon: ActivityIcon,
 		},
-		{ label: "writes since start", value: (metrics?.flush_count ?? 0).toLocaleString() },
+		{ label: "writes since start", value: formatNumber(metrics?.flush_count ?? 0) },
 	]}
 />

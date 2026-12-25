@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lanforge_types::device::state::system_time_to_epoch_u32;
 use lanforge_types::device::{DeviceStatus, IPv4State, IPv6State};
 use lanforge_types::network::dns::{DnsRequest, DnsResponse};
 use lanforge_types::network::firewall::FirewallStopAction;
@@ -43,15 +44,20 @@ impl ClientContext {
     async fn service_summary(&self, id: ServiceId) -> Option<String> {
         match id {
             ServiceId::Dhcp4 => {
+                let now = system_time_to_epoch_u32(SystemTime::now());
                 let leases = self.ctx.with_state(|s| {
                     s.devices
                         .values()
-                        .filter(|d| matches!(d.v4, IPv4State::Dynamic(_)))
+                        .filter(|d| matches!(&d.v4, IPv4State::Dynamic(l) if !l.is_expired(now)))
                         .count()
                 });
                 let word = if leases == 1 { "lease" } else { "leases" };
                 Some(match self.ctx.dhcp_v4_pool_stats() {
-                    Some(pool) => format!("{leases} active {word} · {} free", pool.available),
+                    // In use: leases, reservations and other addresses seen on the LAN.
+                    Some(pool) => format!(
+                        "{leases} active {word} · {} of {} addresses in use",
+                        pool.used, pool.total
+                    ),
                     None => format!("{leases} active {word}"),
                 })
             }

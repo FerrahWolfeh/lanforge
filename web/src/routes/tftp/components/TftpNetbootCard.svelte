@@ -67,7 +67,7 @@
 			<Badge variant="outline" class="font-mono text-xs">Option 66 / 67</Badge>
 		</div>
 		<Card.Description>
-			Synchronize DHCP announcements so PXE/UEFI clients automatically bootstrap from this TFTP server
+			Tell network-booting devices to use this TFTP server
 		</Card.Description>
 	</Card.Header>
 
@@ -128,7 +128,7 @@
 					<Label class="text-xs font-medium">
 						DHCPv6 Boot URL / Filename (Option 59)
 					</Label>
-					<Badge variant="outline" class="text-xs font-mono">IPv6 RFC 5970</Badge>
+					<Badge variant="outline" class="text-xs font-mono">IPv6</Badge>
 				</div>
 				<Input
 					bind:value={dhcpV6BootFile}

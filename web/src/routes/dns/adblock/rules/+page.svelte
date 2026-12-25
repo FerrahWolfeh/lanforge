@@ -139,17 +139,17 @@
 
 	const TAB_VIEWS = {
 		allow: {
-			title: "Explicit Whitelist Exceptions",
-			description: "Domains on the allowlist always bypass blocklists, regex rules, and sinkhole policies.",
+			title: "Allowed domains",
+			description: "Domains here are never blocked.",
 			emptySearch: "No allowlist entries match your search.",
-			empty: "No whitelist exceptions added yet.",
+			empty: "No allowed domains yet.",
 			enabledLabel: "Allowed",
 			enabledClass: "bg-success/10 text-success border-success/20 hover:bg-success/20",
 			removeTitle: "Remove from allowlist",
 		},
 		block: {
-			title: "Custom Domain Blacklist",
-			description: "User-defined domain blocks enforced alongside remote list subscriptions.",
+			title: "Blocked domains",
+			description: "Domains you block yourself, in addition to the lists.",
 			emptySearch: "No custom blocks match your search.",
 			empty: "No manual domain blocks added yet.",
 			enabledLabel: "Blocked",

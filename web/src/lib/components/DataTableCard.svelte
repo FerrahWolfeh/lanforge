@@ -5,7 +5,7 @@
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import SearchIcon from "@lucide/svelte/icons/search";
 	import DataTablePagination from "$lib/components/DataTablePagination.svelte";
-	import { cn } from "$lib/utils";
+	import { cn, formatNumber } from "$lib/utils";
 	import { IsMobile } from "$lib/hooks/is-mobile.svelte";
 	import type { Snippet, Component } from "svelte";
 
@@ -106,9 +106,9 @@
 	const endItem = $derived(Math.min((pageIndex + 1) * pageSize, total));
 	const autoDescription = $derived(
 		showPagination
-			? `Showing ${startItem}–${endItem} of ${total.toLocaleString()} ${itemName}`
+			? `Showing ${startItem}–${endItem} of ${formatNumber(total)} ${itemName}`
 			: total > 0
-				? `${total.toLocaleString()} ${itemName}`
+				? `${formatNumber(total)} ${itemName}`
 				: ""
 	);
 	const displayDescription = $derived(

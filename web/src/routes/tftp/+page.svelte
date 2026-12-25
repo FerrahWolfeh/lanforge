@@ -247,7 +247,7 @@
 			/>
 			<HelpPopover
 				title="TFTP Netboot Setup"
-				description="TFTP (Trivial File Transfer Protocol) server for PXE/UEFI network boot and automated operating system provisioning."
+				description="Serves boot files to devices that start from the network (PXE or UEFI)."
 			>
 				{#snippet children()}
 					<div class="flex flex-col gap-2.5 text-xs text-muted-foreground">

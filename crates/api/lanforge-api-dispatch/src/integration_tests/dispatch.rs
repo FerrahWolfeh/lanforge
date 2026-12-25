@@ -1753,31 +1753,37 @@ async fn a_fresh_query_is_in_the_log_at_once() {
     // The periodic flush ticks once at start; let it pass so only the 60 s tick is left.
     sleep(Duration::from_millis(20)).await;
 
-    let _ = client
-        .ctx
-        .bus()
-        .publish(LanforgeEvent::Dns(DnsEvent::QueryResolved(Arc::new(
-            QueryLogEntry {
-                // Recent: the log store prunes lines older than a week.
-                timestamp: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
-                src_ip: "192.168.1.20".parse().unwrap(),
-                domain: Arc::from("example.org"),
-                upstream_us: 0,
-                qtype: DnsRecordType::A,
-                result: QueryResult::Forwarded,
-                cached: false,
-                src_mac: None,
-                answer: None,
-                protocol: TransportProtocol::Udp,
-                filter: None,
-                coalesce_id: None,
-                repeats: 1,
-                upstream: None,
-            },
-        ))));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let publish = |domain: &str, timestamp: u64, repeats: u32| {
+        let _ = client
+            .ctx
+            .bus()
+            .publish(LanforgeEvent::Dns(DnsEvent::QueryResolved(Arc::new(
+                QueryLogEntry {
+                    // Recent: the log store prunes lines older than a week.
+                    timestamp,
+                    src_ip: "192.168.1.20".parse().unwrap(),
+                    domain: Arc::from(domain),
+                    upstream_us: 0,
+                    qtype: DnsRecordType::A,
+                    result: QueryResult::Forwarded,
+                    cached: false,
+                    src_mac: None,
+                    answer: None,
+                    protocol: TransportProtocol::Udp,
+                    filter: None,
+                    coalesce_id: None,
+                    repeats,
+                    upstream: None,
+                },
+            ))));
+    };
+    publish("example.org", now, 1);
+    // Folded repeats: logged when their window closes, after newer queries.
+    publish("camera.example", now - 30, 12);
     // The query was answered before the admin opened the log.
     sleep(Duration::from_millis(50)).await;
 
@@ -1787,8 +1793,9 @@ async fn a_fresh_query_is_in_the_log_at_once() {
     let Response::DnsQueryLog(log) = res else {
         panic!("{res:?}");
     };
-    assert_eq!(log.total, 1);
-    assert_eq!(&*log.entries[0].domain, "example.org");
+    assert_eq!(log.total, 2);
+    let domains: Vec<&str> = log.entries.iter().map(|e| &*e.domain).collect();
+    assert_eq!(domains, ["example.org", "camera.example"], "newest first");
 }
 
 /// A client without a device (a tailnet peer querying over `tailscale0`) is named in the query
@@ -2027,6 +2034,10 @@ async fn linked_addresses_count_as_their_device() {
         .map(|c| (c.ip.as_str(), c.count, c.addresses.len()))
         .collect();
     assert_eq!(rows, [("100.64.0.6", 6, 3), ("192.168.1.80", 4, 1)]);
+    let Response::DnsAnalytics(cut) = client.handle_dns_analytics(Some(1), None).await else {
+        panic!("analytics");
+    };
+    assert_eq!((cut.top_clients.len(), cut.total_queries), (1, 10));
     assert_eq!(
         stats.top_clients[0].hostname.as_deref(),
         Some("S26-Ultra-de-Pedro")

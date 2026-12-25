@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { RECORD_TYPE_CLASS, UNKNOWN_TYPE_CLASS, isRecordType } from "$lib/components/dns/dnsLog";
 	import { Badge } from "$lib/components/ui/badge";
@@ -71,7 +72,7 @@
 						variant={selectedType === "" ? "default" : "outline"}
 						class="px-3 py-1 text-xs cursor-pointer font-medium"
 					>
-						All Types ({totalCount.toLocaleString()})
+						All Types ({formatNumber(totalCount)})
 					</Badge>
 				</button>
 
@@ -91,7 +92,7 @@
 						>
 							<span>{kind}</span>
 							<span class="opacity-75 font-normal text-xs"
-								>({count.toLocaleString()})</span
+								>({formatNumber(count)})</span
 							>
 						</Badge>
 					</button>

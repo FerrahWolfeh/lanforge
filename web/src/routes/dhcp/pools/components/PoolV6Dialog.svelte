@@ -30,7 +30,7 @@
 				{editingIndex !== null ? "Edit IPv6 Address Scope" : "Add New IPv6 Address Scope"}
 			</Dialog.Title>
 			<Dialog.Description>
-				Configure stateful IPv6 suffix range or static prefix allocation
+				An IPv6 suffix range or a fixed prefix
 			</Dialog.Description>
 		</Dialog.Header>
 

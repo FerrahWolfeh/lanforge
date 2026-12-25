@@ -131,7 +131,7 @@ import { errorMessage } from "$lib/utils";
 				</Badge>
 			</div>
 			<Card.Description class="text-xs">
-				Test how any domain is evaluated by the filter engine and inspect matched rules, source attribution, and exception overrides.
+				Check whether a domain is blocked, and which rule or list decides it.
 			</Card.Description>
 		</Card.Header>
 

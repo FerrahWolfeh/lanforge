@@ -104,7 +104,7 @@
 					class="text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					Friendly identifier used in TOML configuration and dashboard views.
+					Name shown here and in lanforge.toml.
 				</p>
 			</div>
 

@@ -117,8 +117,7 @@
 				</Dialog.Title>
 			</div>
 			<Dialog.Description class="text-xs">
-				In-memory cache record inspection and quick administrative
-				controls.
+				A cached answer and what you can do with it.
 			</Dialog.Description>
 		</Dialog.Header>
 

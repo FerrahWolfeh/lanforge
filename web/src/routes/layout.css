@@ -7,7 +7,7 @@
 
 /*
  * Theme: graphite surfaces, one indigo accent, semantic state colours (UniFi-like).
- * Dark is the default (ModeWatcher defaultMode="dark"); light uses the same token names.
+ * Dark is the default (seeded in app.html); light uses the same token names.
  * The green -> blue brand gradient is for the logo, usage bars, chart strokes/areas and the
  * "all OK" status hairline only: never buttons, text or cards. Adblock "blocked" bars use --danger.
  * Components take colour from these tokens, never from Tailwind's palette (emerald-400, sky-500...).

@@ -24,6 +24,7 @@ use lanforge_db::log_engine::LogDb;
 use lanforge_db::worker::DbWorker;
 use lanforge_types::device::{Origin, StaticHost};
 use lanforge_types::identifiers::{DeviceIdentifier, MacAddr};
+use lanforge_types::network::WanSnapshot;
 use lanforge_types::network::dns::upstream::UpstreamTarget;
 use lanforge_types::network::firewall::{FirewallConfig, L4Protocol, PortForwardRule};
 use lanforge_types::network::pppoe::PppoeConfig;
@@ -276,6 +277,21 @@ async fn reload_keeps_the_admins_firewall_and_runs_the_effective_one() {
         panic!("firewall status");
     };
     assert!(status.flow_offload_suspended, "suspended by SQM");
+    assert_eq!(status.last_applied_secs_ago, None, "no firewall runs here");
+    client.ctx.set_firewall_left(None);
+    client.ctx.set_wan_snapshot(WanSnapshot {
+        ifname: Some("ppp0".into()),
+        ..WanSnapshot::default()
+    });
+    let Response::FirewallStatus(live) = client.handle_firewall_status().await else {
+        panic!("firewall status");
+    };
+    assert!(live.last_applied_secs_ago.is_some());
+    assert_eq!(
+        live.active_wan.as_deref(),
+        Some("ppp0"),
+        "not the zone's port"
+    );
     assert!(!status.flow_offload_active);
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }

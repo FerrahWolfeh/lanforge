@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { toMillis } from "$lib/utils";
+	import { toMillis, formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import * as Chart from "$lib/components/ui/chart/index.js";
@@ -180,7 +180,7 @@
 			>
 				<span class="size-2 rounded-full" style="background: var(--chart-1)"></span>
 				<span>Queries Allowed</span>
-				<span class="font-mono text-xs opacity-80">({summary.allowed.toLocaleString()})</span>
+				<span class="font-mono text-xs opacity-80">({formatNumber(summary.allowed)})</span>
 			</button>
 
 			<button
@@ -195,7 +195,7 @@
 			>
 				<span class="size-2 rounded-full bg-danger"></span>
 				<span>Ads & Trackers Blocked</span>
-				<span class="font-mono text-xs opacity-80">({summary.blocked.toLocaleString()} — {summary.pct}%)</span>
+				<span class="font-mono text-xs opacity-80">({formatNumber(summary.blocked)} — {summary.pct}%)</span>
 			</button>
 		</div>
 	</Card.Header>
@@ -220,7 +220,7 @@
 								tickSpacing: 80,
 							},
 							yAxis: {
-								format: (v: number) => v.toLocaleString(),
+								format: (v: number) => formatNumber(v),
 							},
 							area: {
 								fillOpacity: 0.35,
@@ -254,7 +254,7 @@
 								tickSpacing: 60,
 							},
 							yAxis: {
-								format: (v: number) => v.toLocaleString(),
+								format: (v: number) => formatNumber(v),
 							},
 						}}
 					>
@@ -272,22 +272,22 @@
 		<div class="grid grid-cols-2 gap-4 sm:grid-cols-4 w-full text-xs font-mono">
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Total Evaluated</span>
-				<span class="text-foreground font-bold tabular-nums text-sm">{summary.total.toLocaleString()}</span>
+				<span class="text-foreground font-bold tabular-nums text-sm">{formatNumber(summary.total)}</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Permitted</span>
 				<span class="text-foreground font-bold tabular-nums text-sm">
-					{summary.allowed.toLocaleString()}
+					{formatNumber(summary.allowed)}
 				</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
 				<span class="text-muted-foreground text-xs font-medium">Blocked</span>
 				<span class="text-danger font-bold tabular-nums text-sm">
-					{summary.blocked.toLocaleString()}
+					{formatNumber(summary.blocked)}
 				</span>
 			</div>
 			<div class="flex flex-col gap-0.5">
-				<span class="text-muted-foreground text-xs font-medium">Protection Rate</span>
+				<span class="text-muted-foreground text-xs font-medium">Share blocked</span>
 				<span class="text-success font-bold tabular-nums text-sm">
 					{summary.pct}%
 				</span>
