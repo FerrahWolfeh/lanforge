@@ -13,7 +13,7 @@ use lanforge_types::network::ra::{
 use lanforge_types::system::RaStatusResponse;
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs};
+use crate::output::{Printer, Tone, format_duration_secs};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct RaArgs {
@@ -22,10 +22,14 @@ pub struct RaArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum RaSubcommand {
     /// Show active Router Advertisement service metrics, prefixes, and timers (default)
     Status,
-    /// Trigger an immediate unsolicited Router Advertisement multicast to all-nodes (`ff02::1`)
+    /// Trigger an immediate unsolicited Router Advertisement multicast to all-nodes (ff02::1)
     Trigger,
     /// Enable the IPv6 Router Advertisement service
     Enable,
@@ -59,16 +63,20 @@ pub enum RaConfigSubcommand {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct RaConfigSetArgs {
     /// Network interface name (e.g. eth0, lan0)
     #[arg(short, long)]
     pub interface: Option<String>,
 
-    /// Set Managed address configuration flag (M) for stateful `DHCPv6`
+    /// Set Managed address configuration flag (M) for stateful DHCPv6
     #[arg(long)]
     pub managed: Option<bool>,
 
-    /// Set Other configuration flag (O) for stateless `DHCPv6` (DNS/NTP)
+    /// Set Other configuration flag (O) for stateless DHCPv6 (DNS/NTP)
     #[arg(long)]
     pub other_config: Option<bool>,
 
@@ -108,6 +116,10 @@ pub struct RaPrefixArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum RaPrefixSubcommand {
     /// List configured IPv6 prefixes
     List,
@@ -116,17 +128,21 @@ pub enum RaPrefixSubcommand {
     /// Remove an advertised IPv6 prefix
     #[command(alias = "del", alias = "delete", alias = "rm")]
     Remove {
-        /// Prefix to remove (e.g. `fd00:cafe::/64` or `2001:db8::/64`)
+        /// Prefix to remove (e.g. fd00:cafe::/64 or 2001:db8::/64)
         prefix: String,
     },
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct RaPrefixAddArgs {
-    /// IPv6 subnet prefix (e.g. `fd00:cafe::/64` or `2001:db8:1::/64`)
+    /// IPv6 subnet prefix (e.g. fd00:cafe::/64 or 2001:db8:1::/64)
     pub prefix: Option<String>,
 
-    /// Prefix source mode: static, ula, autogua (default: static, or ula if `fd00::`)
+    /// Prefix source mode: static, ula, autogua (default: static, or ula if fd00::)
     #[arg(long)]
     pub source: Option<String>,
 
@@ -158,12 +174,16 @@ pub struct RaRdnssArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum RaRdnssSubcommand {
     /// List advertised Recursive DNS Server IPv6 addresses
     List,
     /// Add Recursive DNS Server IPv6 address (RFC 8106)
     Add {
-        /// IPv6 address of recursive DNS server (e.g. `fd00::1` or `2001:4860:4860::8888`)
+        /// IPv6 address of recursive DNS server (e.g. fd00::1 or 2001:4860:4860::8888)
         server: Ipv6Addr,
         /// Lifetime in seconds (optional)
         #[arg(short, long)]
@@ -189,7 +209,7 @@ pub enum RaDnsslSubcommand {
     List,
     /// Add DNS Search List domain suffix (RFC 8106)
     Add {
-        /// Domain suffix (e.g. lan, `home.arpa`)
+        /// Domain suffix (e.g. lan, home.arpa)
         domain: String,
         /// Lifetime in seconds (optional)
         #[arg(short, long)]
@@ -278,20 +298,16 @@ async fn handle_status(client: &LanforgeClient, printer: &Printer) -> Result<()>
     Ok(())
 }
 
+const fn enabled_word(enabled: bool) -> &'static str {
+    if enabled { "enabled" } else { "disabled" }
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_status_dashboard(status: &RaStatusResponse, printer: &Printer) {
-    println!();
-    let badge = if status.enabled {
-        "[ENABLED]".green().bold().to_string()
-    } else {
-        "[DISABLED]".yellow().bold().to_string()
-    };
-
-    println!(
-        " {} {}  {}",
-        printer.status_badge(status.enabled),
-        "IPv6 Router Advertisement Daemon (RA)".bold().white(),
-        badge
+    printer.title(
+        Tone::enabled(status.enabled),
+        "IPv6 router advertisements",
+        enabled_word(status.enabled),
     );
 
     let iface = status.interface.as_deref().unwrap_or("none");
@@ -468,7 +484,7 @@ fn render_prefixes_table(prefixes: &[RAPrefix], printer: &Printer) {
         ]);
     }
 
-    println!(" {}", "Advertised Prefix Information (PI)".bold().white());
+    printer.subheading("Advertised prefixes");
     println!("{table}");
     println!();
 }
@@ -489,7 +505,7 @@ fn render_dns_options_summary(rdnss: &[RdnssConfig], dnssl: &[DnsslConfig], prin
                 .map_or_else(|| "default".to_string(), |s| format!("{s}s"));
             table.add_row(vec![addrs.cyan().bold().to_string(), lt]);
         }
-        println!(" {}", "Advertised DNS Resolvers (RFC 8106)".bold().white());
+        printer.subheading("Advertised DNS resolvers");
         println!("{table}");
         println!();
     }
@@ -504,7 +520,7 @@ fn render_dns_options_summary(rdnss: &[RdnssConfig], dnssl: &[DnsslConfig], prin
                 .map_or_else(|| "default".to_string(), |s| format!("{s}s"));
             table.add_row(vec![doms.yellow().bold().to_string(), lt]);
         }
-        println!(" {}", "Advertised Search Domains (RFC 8106)".bold().white());
+        printer.subheading("Advertised search domains");
         println!("{table}");
         println!();
     }
@@ -603,13 +619,11 @@ async fn handle_config(
 }
 
 fn render_config_details(config: &RaServerConfig, printer: &Printer) {
-    println!();
-    let badge = if config.enabled {
-        "[ENABLED]".green().bold().to_string()
-    } else {
-        "[DISABLED]".yellow().bold().to_string()
-    };
-    println!(" {} {}", "RA Server Configuration".bold().white(), badge);
+    printer.title(
+        Tone::Plain,
+        "Router advertisement configuration",
+        enabled_word(config.enabled),
+    );
 
     let iface = config.iface.as_deref().unwrap_or("<auto-detect>");
     println!("    {:<22} {}", "Interface:".dimmed(), iface);

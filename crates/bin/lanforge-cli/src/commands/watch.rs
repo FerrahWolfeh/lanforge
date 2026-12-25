@@ -8,7 +8,7 @@ use color_eyre::eyre::Result;
 use colored::Colorize;
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone};
 use lanforge_api::rpc::{LanforgeRpcError, RpcResponse};
 use lanforge_types::device::DeviceStatus;
 use lanforge_types::events::{
@@ -47,12 +47,8 @@ async fn stream_uds_events(
         .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
 
     if !printer.json {
-        println!(
-            "{}",
-            "● Watching live daemon events... (Ctrl+C to stop)\n"
-                .cyan()
-                .bold()
-        );
+        printer.title(Tone::Plain, "Watching live daemon events", "Ctrl+C to stop");
+        println!();
     }
 
     loop {
@@ -113,12 +109,12 @@ async fn stream_remote_events(
     let resp = client.http_client.request(req).await?;
 
     if !printer.json {
-        println!(
-            "{}",
-            "● Watching remote daemon events... (Ctrl+C to stop)\n"
-                .cyan()
-                .bold()
+        printer.title(
+            Tone::Plain,
+            "Watching remote daemon events",
+            "Ctrl+C to stop",
         );
+        println!();
     }
 
     let mut body = resp.into_body();

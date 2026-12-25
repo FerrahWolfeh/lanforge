@@ -9,7 +9,7 @@ use lanforge_types::network::pppoe::{AuthMethod, PppoeConfig};
 use lanforge_types::system::{PppoeSessionState, PppoeStatusResponse};
 
 use crate::client::LanforgeClient;
-use crate::output::{Printer, format_duration_secs};
+use crate::output::{Printer, Tone, format_duration_secs};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct PppoeArgs {
@@ -18,17 +18,21 @@ pub struct PppoeArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum PppoeSubcommand {
-    /// Show current `PPPoE` WAN session status, addressing, and metrics (default)
+    /// Show current PPPoE WAN session status, addressing, and metrics (default)
     Status,
-    /// Cooperatively disconnect and reconnect the active `PPPoE` WAN session
+    /// Cooperatively disconnect and reconnect the active PPPoE WAN session
     Reconnect,
-    /// Terminate and disconnect the active `PPPoE` WAN session
+    /// Terminate and disconnect the active PPPoE WAN session
     Disconnect,
-    /// View or update declarative `PPPoE` WAN client configuration
+    /// View or update declarative PPPoE WAN client configuration
     #[command(alias = "cfg")]
     Config(PppoeConfigArgs),
-    /// Configure cooperative `PADT` frame transmission on service shutdown
+    /// Configure cooperative PADT frame transmission on service shutdown
     Padt(PadtArgs),
 }
 
@@ -39,30 +43,38 @@ pub struct PppoeConfigArgs {
 }
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub enum PppoeConfigSubcommand {
-    /// View current stored `PPPoE` configuration (default)
+    /// View current stored PPPoE configuration (default)
     Show {
         /// Reveal the stored password in plain text instead of masking
         #[arg(long)]
         show_password: bool,
     },
-    /// Enable `PPPoE` WAN client service
+    /// Enable PPPoE WAN client service
     Enable,
-    /// Disable `PPPoE` WAN client service
+    /// Disable PPPoE WAN client service
     Disable,
-    /// Update `PPPoE` WAN configuration settings
+    /// Update PPPoE WAN configuration settings
     Set(Box<PppoeSetArgs>),
-    /// Step-by-step interactive setup wizard for `PPPoE` credentials and settings
+    /// Step-by-step interactive setup wizard for PPPoE credentials and settings
     Wizard,
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct PppoeSetArgs {
-    /// `PPPoE` username provided by your ISP
+    /// PPPoE username provided by your ISP
     #[arg(short = 'u', long)]
     pub username: Option<String>,
 
-    /// `PPPoE` password provided by your ISP
+    /// PPPoE password provided by your ISP
     #[arg(short = 'p', long)]
     pub password: Option<String>,
 
@@ -74,7 +86,7 @@ pub struct PppoeSetArgs {
     #[arg(long)]
     pub auth: Option<String>,
 
-    /// Maximum Receive Unit (`MRU`, default 1492)
+    /// Maximum Receive Unit (MRU, default 1492)
     #[arg(long)]
     pub mru: Option<u16>,
 
@@ -86,11 +98,11 @@ pub struct PppoeSetArgs {
     #[arg(long)]
     pub ac_name: Option<String>,
 
-    /// `LCP` Echo-Request interval in seconds (default 20)
+    /// LCP Echo-Request interval in seconds (default 20)
     #[arg(long)]
     pub lcp_interval: Option<u64>,
 
-    /// Maximum missed `LCP` Echo replies before reconnecting (default 5)
+    /// Maximum missed LCP Echo replies before reconnecting (default 5)
     #[arg(long)]
     pub lcp_max_failures: Option<u32>,
 
@@ -98,15 +110,15 @@ pub struct PppoeSetArgs {
     #[arg(long)]
     pub reconnect_delay: Option<u64>,
 
-    /// Send `PADT` frame on service shutdown
+    /// Send PADT frame on service shutdown
     #[arg(long)]
     pub padt: Option<bool>,
 
-    /// Number of `PADI` broadcast retries during discovery (default 5)
+    /// Number of PADI broadcast retries during discovery (default 5)
     #[arg(long)]
     pub padi_retries: Option<u32>,
 
-    /// Timeout per `PADI` retry in seconds (default 3)
+    /// Timeout per PADI retry in seconds (default 3)
     #[arg(long)]
     pub padi_timeout: Option<u64>,
 }
@@ -163,16 +175,12 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
 }
 
 fn render_pppoe_status(status: &PppoeStatusResponse, printer: &Printer) {
-    println!();
-    let is_connected = status.state == PppoeSessionState::Connected;
-    let badge = format_session_badge(status.state);
-
-    println!(
-        " {} {}  {}",
-        printer.status_badge(is_connected),
-        "PPPoE WAN Session".bold().white(),
-        badge
-    );
+    let (tone, state) = if status.enabled {
+        session_tone(status.state)
+    } else {
+        (Tone::Off, "disabled")
+    };
+    printer.title(tone, "PPPoE WAN session", state);
     println!();
 
     if !status.enabled {
@@ -192,17 +200,15 @@ fn render_pppoe_status(status: &PppoeStatusResponse, printer: &Printer) {
     println!();
 }
 
-fn format_session_badge(state: PppoeSessionState) -> String {
+const fn session_tone(state: PppoeSessionState) -> (Tone, &'static str) {
     match state {
-        PppoeSessionState::Connected => "[CONNECTED]".green().bold().to_string(),
-        PppoeSessionState::Authenticating => "[AUTHENTICATING]".yellow().bold().to_string(),
-        PppoeSessionState::Discovering => "[DISCOVERING]".cyan().bold().to_string(),
-        PppoeSessionState::WaitingForCarrier => "[WAITING FOR CARRIER]".yellow().bold().to_string(),
-        PppoeSessionState::WaitingForTerminal => {
-            "[WAITING FOR TERMINAL]".yellow().bold().to_string()
-        }
-        PppoeSessionState::Reconnecting => "[RECONNECTING]".yellow().bold().to_string(),
-        PppoeSessionState::Disconnected => "[DISCONNECTED]".red().bold().to_string(),
+        PppoeSessionState::Connected => (Tone::Up, "connected"),
+        PppoeSessionState::Authenticating => (Tone::Warn, "authenticating"),
+        PppoeSessionState::Discovering => (Tone::Warn, "discovering"),
+        PppoeSessionState::WaitingForCarrier => (Tone::Warn, "waiting for carrier"),
+        PppoeSessionState::WaitingForTerminal => (Tone::Warn, "waiting for terminal"),
+        PppoeSessionState::Reconnecting => (Tone::Warn, "reconnecting"),
+        PppoeSessionState::Disconnected => (Tone::Down, "disconnected"),
     }
 }
 
@@ -319,7 +325,7 @@ async fn execute_config(
             if printer.json {
                 return printer.print_json(&cfg);
             }
-            render_pppoe_config(&cfg, show_password);
+            render_pppoe_config(&cfg, show_password, printer);
             Ok(())
         }
         PppoeConfigSubcommand::Enable => {
@@ -341,13 +347,8 @@ async fn execute_config(
     }
 }
 
-fn render_pppoe_config(cfg: &PppoeConfig, show_password: bool) {
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "PPPoE CONFIGURATION".bold().white()
-    );
+fn render_pppoe_config(cfg: &PppoeConfig, show_password: bool, printer: &Printer) {
+    printer.title(Tone::Plain, "PPPoE configuration", "");
     println!();
 
     let enabled_str = if cfg.enabled {
@@ -483,12 +484,7 @@ async fn apply_config_set(
 }
 
 async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "PPPoE SETUP WIZARD".bold().white()
-    );
+    printer.title(Tone::Plain, "PPPoE setup wizard", "");
     println!("  Configure ISP broadband credentials and WAN interface.");
     println!();
 

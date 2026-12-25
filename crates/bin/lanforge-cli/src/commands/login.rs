@@ -15,7 +15,7 @@ use crate::output::Printer;
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoginArgs {
-    /// Remote daemon URL (e.g. `<https://192.168.1.1:8088>`)
+    /// Remote daemon URL (e.g. <https://192.168.1.1:8088>)
     pub url: Option<String>,
 
     /// Plaintext API token or operator access key

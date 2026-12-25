@@ -12,7 +12,7 @@ use lanforge_types::device::{Ipv6AddrOrSuffix, Origin};
 use lanforge_types::identifiers::MacAddr;
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostArgs {
@@ -65,6 +65,10 @@ pub struct HostListArgs {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct HostAddArgs {
     /// MAC address of the target device (e.g. 00:11:22:33:44:55)
     pub mac: Option<String>,
@@ -77,7 +81,7 @@ pub struct HostAddArgs {
     #[arg(short = '4', long, alias = "ip")]
     pub v4: Option<String>,
 
-    /// IPv6 address or Interface ID suffix (e.g. `::50` or `2001:db8::50`)
+    /// IPv6 address or Interface ID suffix (e.g. ::50 or 2001:db8::50)
     #[arg(short = '6', long, alias = "v6-suffix")]
     pub v6: Option<String>,
 
@@ -97,11 +101,15 @@ pub struct HostShowArgs {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct HostSetArgs {
     /// MAC address or hostname of the target host
     pub mac: Option<String>,
 
-    /// Field to modify: hostname, v4, v6, duid, `boot_file`, class, `ignore_dns_log`
+    /// Field to modify: hostname, v4, v6, duid, boot_file, class, ignore_dns_log
     pub field: Option<String>,
 
     /// New value for the field (omit to clear where supported)
@@ -189,16 +197,10 @@ fn render_hosts_table(resp: &HostsResponse, printer: &Printer) {
         return;
     }
 
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        format!(
-            "STATIC HOSTS & RESERVATIONS ({} configured)",
-            resp.hosts.len()
-        )
-        .bold()
-        .white()
+    printer.title(
+        Tone::Plain,
+        "Static hosts and reservations",
+        &format!("{} configured", resp.hosts.len()),
     );
     println!();
 
@@ -269,12 +271,10 @@ async fn show_host(client: &LanforgeClient, printer: &Printer, target: String) -
         return printer.print_json(&entry);
     }
 
-    println!();
-    println!(
-        " {} {}  [{}]",
-        "●".bright_cyan(),
-        format!("Static Host {}", entry.mac).bold().white(),
-        "STATIC RESERVATION ★".yellow().bold()
+    printer.title(
+        Tone::Plain,
+        &format!("Static host {}", entry.mac),
+        "static reservation",
     );
     println!();
 
@@ -352,7 +352,7 @@ async fn add_host(client: &LanforgeClient, printer: &Printer, args: HostAddArgs)
     let is_interactive = (io::stdout().is_terminal() && !printer.yes) || args.interactive;
 
     let (mac, hostname, v4, v6, ignore_dns_log) = if is_interactive {
-        run_add_wizard(client, args).await?
+        run_add_wizard(client, printer, args).await?
     } else {
         let mac_str = args
             .mac
@@ -405,6 +405,7 @@ async fn add_host(client: &LanforgeClient, printer: &Printer, args: HostAddArgs)
 #[allow(clippy::too_many_lines)]
 async fn run_add_wizard(
     client: &LanforgeClient,
+    printer: &Printer,
     args: HostAddArgs,
 ) -> Result<(
     MacAddr,
@@ -413,8 +414,7 @@ async fn run_add_wizard(
     Option<Ipv6AddrOrSuffix>,
     bool,
 )> {
-    println!();
-    println!(" {}", "● Static Host Configuration Wizard".bold().white());
+    printer.title(Tone::Plain, "Static host configuration wizard", "");
     println!();
 
     let mut default_mac = args.mac;
@@ -543,7 +543,7 @@ async fn run_add_wizard(
         .prompt()?;
 
     println!();
-    println!(" {}", "Review Configuration:".bold().white());
+    printer.subheading("Review configuration");
     println!(
         "    {:<20} {}",
         "MAC Address:".dimmed(),

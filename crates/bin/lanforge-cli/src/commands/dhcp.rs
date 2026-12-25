@@ -17,7 +17,7 @@ use lanforge_types::network::dhcp::{
 use lanforge_types::update::LeaseTarget;
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone, fit_columns};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct DhcpArgs {
@@ -113,6 +113,10 @@ pub enum DhcpOptionsSubcommand {
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct DhcpOptionsSetArgs {
     /// Default IPv4 gateway / router (Option 3)
@@ -143,11 +147,11 @@ pub struct DhcpOptionsSetArgs {
     #[arg(short = 'l', long)]
     pub lease_time: Option<u32>,
 
-    /// Enable `DHCPv4` service
+    /// Enable DHCPv4 service
     #[arg(long)]
     pub enable_v4: bool,
 
-    /// Disable `DHCPv4` service
+    /// Disable DHCPv4 service
     #[arg(long)]
     pub disable_v4: bool,
 
@@ -159,11 +163,11 @@ pub struct DhcpOptionsSetArgs {
     #[arg(long)]
     pub boot_file: Option<String>,
 
-    /// Enable `DHCPv6` service
+    /// Enable DHCPv6 service
     #[arg(long)]
     pub enable_v6: bool,
 
-    /// Disable `DHCPv6` service
+    /// Disable DHCPv6 service
     #[arg(long)]
     pub disable_v6: bool,
 
@@ -283,12 +287,7 @@ fn render_dhcp_status(
     leases: &[LeaseEntry],
     printer: &Printer,
 ) {
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "DHCP SERVICE & POOL UTILIZATION".bold().white()
-    );
+    printer.title(Tone::Plain, "DHCP service and pool utilization", "");
     println!();
 
     let v4_state = if options.v4.enabled {
@@ -329,7 +328,7 @@ fn render_dhcp_status(
     println!("  {:<16} {}", "TFTP Service:".dimmed(), tftp_state);
     println!();
 
-    println!("  {}", "Address Pool Utilization:".bold().white());
+    printer.subheading("Address pool utilization");
     if pools.v4_pools.is_empty() && pools.v6_pools.is_empty() {
         println!("    {}", "No DHCP address pools configured.".dimmed());
     } else {
@@ -455,20 +454,18 @@ async fn list_leases(client: &LanforgeClient, printer: &Printer, args: LeasesArg
 
 /// One row per lease: a device holds several, each with its own expiry.
 fn render_leases_table(leases: &[LeaseEntry], printer: &Printer) {
-    println!();
     if leases.is_empty() {
+        println!();
         printer.info("No active DHCP leases found.");
         println!();
         return;
     }
 
     let devices = leases.iter().map(|l| l.mac).collect::<HashSet<_>>().len();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        format!("DHCP LEASES ({} on {devices} devices)", leases.len())
-            .bold()
-            .white()
+    printer.title(
+        Tone::Plain,
+        "DHCP leases",
+        &format!("{} on {devices} devices", leases.len()),
     );
     println!();
 
@@ -477,7 +474,7 @@ fn render_leases_table(leases: &[LeaseEntry], printer: &Printer) {
 
     for l in leases {
         let host = if l.hostname.is_empty() {
-            "—".dimmed().to_string()
+            l.mac.to_string().dimmed().to_string()
         } else {
             l.hostname.bold().white().to_string()
         };
@@ -498,6 +495,9 @@ fn render_leases_table(leases: &[LeaseEntry], printer: &Printer) {
             expires.dimmed().to_string(),
         ]);
     }
+
+    // Narrow terminals lose the MAC; a nameless lease still shows it as its hostname.
+    fit_columns(&mut table, &[1, 2], &[1]);
 
     println!("{table}");
     println!();
@@ -802,13 +802,8 @@ async fn execute_options_set(
     Ok(())
 }
 
-fn render_dhcp_options(opts: &DhcpOptionsConfig, _printer: &Printer) {
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "DHCP SERVER OPTIONS".bold().white()
-    );
+fn render_dhcp_options(opts: &DhcpOptionsConfig, printer: &Printer) {
+    printer.title(Tone::Plain, "DHCP server options", "");
     println!();
     render_v4_options(&opts.v4);
     println!();
@@ -1132,12 +1127,7 @@ async fn scope_remove_v6(client: &LanforgeClient, printer: &Printer, target: &st
 }
 
 fn render_dhcp_scopes(pools: &DhcpPoolsConfigResponse, printer: &Printer) {
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "CONFIGURED DHCP ADDRESS SCOPES".bold().white()
-    );
+    printer.title(Tone::Plain, "Configured DHCP address scopes", "");
     println!();
 
     if pools.v4_pools.is_empty() {

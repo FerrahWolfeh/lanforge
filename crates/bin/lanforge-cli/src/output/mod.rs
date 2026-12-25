@@ -1,8 +1,41 @@
 use chrono::Utc;
 use color_eyre::Result;
 use colored::Colorize;
-use comfy_table::{ContentArrangement, Table, presets};
+use comfy_table::{ColumnConstraint, ContentArrangement, Table, presets};
+use lanforge_types::system::ServiceState;
 use serde::Serialize;
+
+/// Colour of a title's dot: [`Tone::Plain`] unless the title is about a service or session whose
+/// state the response carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    Up,
+    Warn,
+    Down,
+    Off,
+}
+
+impl Tone {
+    /// `Up` for an enabled service, `Off` for a disabled one.
+    #[must_use]
+    pub const fn enabled(enabled: bool) -> Self {
+        if enabled { Self::Up } else { Self::Off }
+    }
+
+    #[must_use]
+    pub const fn of_service(state: ServiceState) -> Self {
+        match state {
+            ServiceState::Online | ServiceState::Active => Self::Up,
+            ServiceState::Starting
+            | ServiceState::Degraded
+            | ServiceState::Waiting
+            | ServiceState::Paused => Self::Warn,
+            ServiceState::Error => Self::Down,
+            ServiceState::Offline | ServiceState::Inactive => Self::Off,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
@@ -140,16 +173,37 @@ impl Printer {
         }
     }
 
-    /// Prints a stylized section title with an optional decorative divider.
-    pub fn section_header(&self, title: &str) {
+    /// Prints a command's title, `● Title  (detail)` after a blank line; an empty `detail` is
+    /// left out.
+    pub fn title(&self, tone: Tone, title: &str, detail: &str) {
         if self.json {
             return;
         }
-        if self.no_color {
-            println!("\n=== {title} ===");
+        let symbol = if self.ascii { "*" } else { "●" };
+        let dot = match tone {
+            Tone::Plain => symbol.cyan(),
+            Tone::Up => symbol.green(),
+            Tone::Warn => symbol.yellow(),
+            Tone::Down => symbol.red(),
+            Tone::Off => symbol.bright_black(),
+        };
+        if detail.is_empty() {
+            println!("\n {} {}", dot.bold(), title.bold().white());
         } else {
-            let symbol = if self.ascii { ">" } else { "◆" };
-            println!("\n{} {}", symbol.cyan().bold(), title.bold().white());
+            let detail = format!("({detail})");
+            println!(
+                "\n {} {}  {}",
+                dot.bold(),
+                title.bold().white(),
+                detail.dimmed()
+            );
+        }
+    }
+
+    /// Prints the heading of one table or section inside a command's output.
+    pub fn subheading(&self, text: &str) {
+        if !self.json {
+            println!(" {}", text.bold());
         }
     }
 
@@ -203,6 +257,46 @@ impl Printer {
             eprintln!("ERROR: {msg}");
         } else {
             eprintln!("{} {msg}", "✗".red().bold());
+        }
+    }
+}
+
+/// Keeps the `whole` columns (addresses) of a filled table unwrapped on a terminal; when that
+/// leaves too little room, hides the `droppable` columns, in order. Piped output is unchanged.
+pub fn fit_columns(table: &mut Table, whole: &[usize], droppable: &[usize]) {
+    /// What a column that may wrap is left with.
+    const WRAPPED: u16 = 14;
+    let Some(width) = table.width() else {
+        return;
+    };
+    // Each column adds a border and two spaces of padding; one more border closes the row.
+    let cost: Vec<u16> = table
+        .column_max_content_widths()
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            3 + if whole.contains(&i) {
+                w
+            } else {
+                w.min(WRAPPED)
+            }
+        })
+        .collect();
+    let mut needed = 1 + cost.iter().sum::<u16>();
+    for &i in droppable {
+        if needed <= width {
+            break;
+        }
+        if let Some(column) = table.column_mut(i) {
+            column.set_constraint(ColumnConstraint::Hidden);
+            needed -= cost[i];
+        }
+    }
+    for &i in whole {
+        if !droppable.contains(&i)
+            && let Some(column) = table.column_mut(i)
+        {
+            column.set_constraint(ColumnConstraint::ContentWidth);
         }
     }
 }

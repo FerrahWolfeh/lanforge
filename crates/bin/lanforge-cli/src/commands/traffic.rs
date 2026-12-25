@@ -9,10 +9,10 @@ use colored::Colorize;
 use lanforge_types::network::traffic::{
     CakeQdiscStats, ConntrackStats, SqmDiffserv, SqmOverhead, TrafficTelemetryResponse,
 };
-use lanforge_types::system::{ServiceState, TrafficStatusResponse};
+use lanforge_types::system::TrafficStatusResponse;
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrafficArgs {
@@ -22,15 +22,15 @@ pub struct TrafficArgs {
 
 #[derive(clap::Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum TrafficSubcommand {
-    /// Show traffic service operational overview, `NIC` tuning, and `SQM` status (default)
+    /// Show traffic service operational overview, NIC tuning, and SQM status (default)
     Status,
     /// Real-time throughput rates, packet counters, and conntrack table metrics
     #[command(alias = "telemetry", alias = "top")]
     Rates(TrafficRatesArgs),
-    /// Deep-dive diagnostics into `CAKE` queuing disciplines (WAN egress and IFB ingress)
+    /// Deep-dive diagnostics into CAKE queuing disciplines (WAN egress and IFB ingress)
     #[command(alias = "cake")]
     Sqm(TrafficSqmArgs),
-    /// View or update declarative traffic shaping and `NIC` tuning configuration
+    /// View or update declarative traffic shaping and NIC tuning configuration
     #[command(alias = "cfg", alias = "set")]
     Config(TrafficConfigArgs),
 }
@@ -63,21 +63,25 @@ pub struct TrafficConfigArgs {
 pub enum TrafficConfigSubcommand {
     /// Show current declarative traffic configuration (default)
     Show,
-    /// Enable `SQM` (`CAKE`) traffic shaping
+    /// Enable SQM (CAKE) traffic shaping
     SqmEnable,
-    /// Disable `SQM` (`CAKE`) traffic shaping
+    /// Disable SQM (CAKE) traffic shaping
     SqmDisable,
-    /// Configure `SQM` (`CAKE`) parameters
+    /// Configure SQM (CAKE) parameters
     SqmSet(Box<SqmSetArgs>),
-    /// Enable `NIC` hardware tuning (`RPS`, `XPS`, `GRO`, `EEE`)
+    /// Enable NIC hardware tuning (RPS, XPS, GRO, EEE)
     TuningEnable,
-    /// Disable `NIC` hardware tuning
+    /// Disable NIC hardware tuning
     TuningDisable,
-    /// Configure `NIC` hardware tuning parameters
+    /// Configure NIC hardware tuning parameters
     TuningSet(Box<TuningSetArgs>),
 }
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct SqmSetArgs {
     /// Ingress download bandwidth limit in Mbps (0 = unlimited)
     #[arg(long)]
@@ -91,7 +95,7 @@ pub struct SqmSetArgs {
     #[arg(long)]
     pub interface: Option<String>,
 
-    /// `DiffServ` traffic classification profile (diffserv4, diffserv3, besteffort)
+    /// DiffServ traffic classification profile (diffserv4, diffserv3, besteffort)
     #[arg(long)]
     pub diffserv: Option<String>,
 
@@ -103,7 +107,7 @@ pub struct SqmSetArgs {
     #[arg(long)]
     pub per_host: Option<bool>,
 
-    /// Target `RTT` estimate override in milliseconds (default: 100ms)
+    /// Target RTT estimate override in milliseconds (default: 100ms)
     #[arg(long)]
     pub rtt: Option<u32>,
 }
@@ -114,15 +118,15 @@ pub struct TuningSetArgs {
     #[arg(long, value_delimiter = ',')]
     pub interfaces: Option<Vec<String>>,
 
-    /// CPU affinity mask for `RPS`/`XPS` packet steering (e.g. auto, f, ff)
+    /// CPU affinity mask for RPS/XPS packet steering (e.g. auto, f, ff)
     #[arg(long)]
     pub cpu_mask: Option<String>,
 
-    /// Enable or disable UDP Generic Receive Offload (`GRO`) forwarding
+    /// Enable or disable UDP Generic Receive Offload (GRO) forwarding
     #[arg(long)]
     pub gro: Option<bool>,
 
-    /// Disable Energy-Efficient Ethernet (`EEE`) to reduce latency
+    /// Disable Energy-Efficient Ethernet (EEE) to reduce latency
     #[arg(long)]
     pub disable_eee: Option<bool>,
 }
@@ -150,20 +154,10 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         return printer.print_json(&status);
     }
 
-    println!();
-    let state_badge = format!("[{}]", status.service_state);
-    let colored_badge = match status.service_state {
-        ServiceState::Online | ServiceState::Active => state_badge.green().bold(),
-        ServiceState::Degraded => state_badge.yellow().bold(),
-        ServiceState::Inactive => state_badge.dimmed(),
-        _ => state_badge.red().bold(),
-    };
-
-    println!(
-        " {} {}  {}",
-        "●".bright_cyan(),
-        "TRAFFIC ORCHESTRATOR & SQM".bold().white(),
-        colored_badge
+    printer.title(
+        Tone::of_service(status.service_state),
+        "Traffic shaping and NIC tuning",
+        status.service_state.as_str(),
     );
     println!();
 
@@ -319,15 +313,10 @@ async fn show_rates(
 }
 
 fn render_rates_snapshot(tel: &TrafficTelemetryResponse, printer: &Printer) {
-    println!();
-    println!(
-        " {} {}  ·  {}",
-        "●".bright_cyan(),
-        "REAL-TIME NETWORK TELEMETRY".bold().white(),
-        chrono::Local::now()
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
-            .dimmed()
+    printer.title(
+        Tone::Plain,
+        "Real-time network telemetry",
+        &chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     );
     println!();
 
@@ -422,12 +411,7 @@ async fn show_sqm(client: &LanforgeClient, printer: &Printer, args: TrafficSqmAr
         return Ok(());
     }
 
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "CAKE QUEUING DISCIPLINE DIAGNOSTICS".bold().white()
-    );
+    printer.title(Tone::Plain, "CAKE queuing discipline diagnostics", "");
     println!();
 
     if let Some(egress) = &sqm.egress {
@@ -582,12 +566,7 @@ async fn show_config(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         return printer.print_json(&cfg);
     }
 
-    println!();
-    println!(
-        " {} {}",
-        "●".bright_cyan(),
-        "TRAFFIC CONFIGURATION".bold().white()
-    );
+    printer.title(Tone::Plain, "Traffic configuration", "");
     println!();
 
     println!(

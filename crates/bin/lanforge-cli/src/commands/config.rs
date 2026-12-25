@@ -15,7 +15,7 @@ use lanforge_api::config_file::ConfigFile;
 use lanforge_crypto::backup::{BackupEnvelope, open, seal};
 
 use crate::client::LanforgeClient;
-use crate::output::Printer;
+use crate::output::{Printer, Tone};
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigArgs {
@@ -27,7 +27,7 @@ pub struct ConfigArgs {
 pub enum ConfigSubcommand {
     /// Show consolidated system configuration summary (default)
     Show,
-    /// Export the configuration file as plain TOML (no secrets, no users: see `backup`)
+    /// Export the configuration file as plain TOML (no secrets, no users: see backup)
     Export {
         /// Destination output file path (prints to stdout if omitted)
         #[arg(short = 'o', long)]
@@ -56,9 +56,9 @@ pub enum ConfigSubcommand {
         password_env: Option<String>,
     },
     /// Restore an encrypted backup into the running daemon (applied in place, no restart).
-    /// With the daemon stopped, use `lanforged --restore FILE` instead.
+    /// With the daemon stopped, use lanforged --restore FILE instead.
     Restore {
-        /// Backup file made by `lanforge config backup`
+        /// Backup file made by lanforge config backup
         #[arg(value_name = "FILE")]
         file: String,
         /// Read the password from this environment variable instead of prompting
@@ -126,12 +126,7 @@ async fn show_config(client: &LanforgeClient, printer: &Printer) -> Result<()> {
 }
 
 fn render_config_summary(config: &SystemConfigExport, printer: &Printer) {
-    println!();
-    println!(
-        " {}",
-        "Lanforge System Configuration Summary".bold().white()
-    );
-    println!(" ─────────────────────────────────────────────────────────────");
+    printer.title(Tone::Plain, "System configuration summary", "");
 
     // Static Hosts
     println!(

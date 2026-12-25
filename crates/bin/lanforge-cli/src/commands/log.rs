@@ -8,16 +8,20 @@ use crate::client::LanforgeClient;
 use crate::output::{Printer, format_duration_secs};
 
 /// Without arguments, shows the filter in force. A new filter is saved (kept across
-/// restarts) unless `--for` limits it; `trace` always needs `--for` (at most 1h) and an admin.
+/// restarts) unless --for limits it; trace always needs --for (at most 1h) and an admin.
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "doc comments are the --help text, shown verbatim"
+)]
 pub struct LogArgs {
-    /// New filter: `info`, `debug` (lanforge's modules), `debug-all` (libraries too), `trace`,
-    /// `trace-all`, `warn`, or per module: `info,lanforge_dns=debug`
+    /// New filter: info, debug (lanforge's modules), debug-all (libraries too), trace,
+    /// trace-all, warn, or per module: info,lanforge_dns=debug
     pub filter: Option<String>,
-    /// Apply the filter only this long (`30m`, `2h`, `1d`), then return to the saved one
+    /// Apply the filter only this long (30m, 2h, 1d), then return to the saved one
     #[arg(long = "for", value_name = "DURATION", requires = "filter")]
     pub duration: Option<String>,
-    /// Drop the saved and any temporary filter: back to `RUST_LOG`
+    /// Drop the saved and any temporary filter: back to RUST_LOG
     #[arg(long, conflicts_with_all = ["filter", "duration"])]
     pub reset: bool,
 }
