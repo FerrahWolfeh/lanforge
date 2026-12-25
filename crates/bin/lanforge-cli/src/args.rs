@@ -1,7 +1,7 @@
 use crate::commands::{
-    AuthArgs, ConfigArgs, DbArgs, DevicesArgs, DhcpArgs, DnsArgs, FirewallArgs, HostArgs, LogArgs,
-    LoginArgs, PppoeArgs, RaArgs, ReloadArgs, ServiceArgs, SetupArgs, ShutdownArgs, StatusArgs,
-    TrafficArgs, UserArgs, WatchArgs, WolArgs,
+    AuthArgs, ConfigArgs, DbArgs, DevicesArgs, DhcpArgs, DnsArgs, FirewallArgs, HostArgs, Ipv6Args,
+    LogArgs, LoginArgs, PppoeArgs, RaArgs, ReloadArgs, ServiceArgs, SetupArgs, ShutdownArgs,
+    StatusArgs, TrafficArgs, UserArgs, WatchArgs, WolArgs,
 };
 use clap::{Parser, Subcommand};
 use std::env;
@@ -97,6 +97,8 @@ pub enum Command {
     Log(LogArgs),
     /// Manage PPPoE WAN session (status, reconnect, disconnect)
     Pppoe(PppoeArgs),
+    /// Show the IPv6 prefix the ISP delegated and the LAN address made from it
+    Ipv6(Ipv6Args),
     /// Manage IPv6 Router Advertisement daemon (status, trigger, config, prefixes, RDNSS, DNSSL)
     Ra(RaArgs),
     /// Manage DNS resolver, cache, and adblock filter rules

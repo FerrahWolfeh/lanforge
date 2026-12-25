@@ -29,6 +29,7 @@ use lanforge_types::{
             FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
             FirewallValidationReport, RulesetFormat,
         },
+        ipv6_pd::Ipv6PdStatus,
         pppoe::PppoeConfig,
         ra::RaServerConfig,
         traffic::TrafficTelemetryResponse,
@@ -352,6 +353,8 @@ pub trait LanforgeRpc {
     fn pppoe_status(
         &self,
     ) -> impl Future<Output = Result<Box<PppoeStatusResponse>, RpcCallError>> + Send;
+    /// The IPv6 prefix client: its settings and the prefix it holds.
+    fn ipv6_pd(&self) -> impl Future<Output = Result<Box<Ipv6PdStatus>, RpcCallError>> + Send;
     fn pppoe_reconnect(&self) -> impl Future<Output = Result<SimpleSuccess, RpcCallError>> + Send;
     fn pppoe_disconnect(&self) -> impl Future<Output = Result<SimpleSuccess, RpcCallError>> + Send;
     fn pppoe_config(&self) -> impl Future<Output = Result<Box<PppoeConfig>, RpcCallError>> + Send;
