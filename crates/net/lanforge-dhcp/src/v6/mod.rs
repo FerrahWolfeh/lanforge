@@ -763,10 +763,9 @@ fn released_na_updates(
 ) {
     for &iaid in &released_ias.na {
         let (kept, known_duid) = ctx.with_state(|state| {
-            state
-                .devices
-                .get(&mac)
-                .map_or((SmallVec::new(), None), |dev| {
+            state.devices.get(&mac).map_or_else(
+                || (SmallVec::new(), None),
+                |dev| {
                     let kept: SmallVec<[(Ipv6Addr, SystemTime); 2]> = dev
                         .v6
                         .iter()
@@ -781,7 +780,8 @@ fn released_na_updates(
                         })
                         .collect();
                     (kept, dev.duid.clone())
-                })
+                },
+            )
         });
         match learned_duid.cloned().or(known_duid) {
             Some(duid) if !kept.is_empty() => {
