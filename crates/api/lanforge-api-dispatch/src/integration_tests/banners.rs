@@ -41,6 +41,13 @@ async fn summaries_show_live_data_and_nothing_else() {
         ip: "192.168.1.20".parse().unwrap(),
         expires: SystemTime::now() + Duration::from_hours(1),
     });
+    // Expired, not swept yet: not active.
+    let _ = ctx.apply(DeviceUpdate::V4LeaseGranted {
+        mac: MacAddr([2, 0, 0, 0, 0, 2]),
+        ip: "192.168.1.21".parse().unwrap(),
+        expires: SystemTime::now() - Duration::from_mins(1),
+    });
+    assert_eq!(ctx.with_state(|s| s.devices.len()), 2);
     ctx.set_pppoe_status(Some(PppoeStatusResponse {
         state: PppoeSessionState::Connected,
         local_ip: Some("203.0.113.7".parse().unwrap()),
