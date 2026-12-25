@@ -3,6 +3,7 @@ use lanforge_api::api::{DnsQueryLogEntry, DnsQueryLogResponse, DnsQueryResponse,
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::QueryResult;
 use lanforge_types::network::dns::{DnsRecordEntry, DnsRecordType, DnsRequest, DnsResponse};
+use std::cmp::Reverse;
 use std::{collections::HashMap, net::IpAddr, time::Instant};
 use tracing::debug;
 
@@ -99,7 +100,10 @@ impl ClientContext {
             })
             .await
         {
-            Ok((queries, total)) => {
+            Ok((mut queries, total)) => {
+                // Stored in logging order, and a line of folded repeats is logged up to a window
+                // after its timestamp.
+                queries.sort_by_key(|q| Reverse(q.timestamp));
                 let entries = self.ctx.with_state(|state| {
                     let mut ip_cache: HashMap<IpAddr, (Option<MacAddr>, Option<String>)> =
                         HashMap::new();
