@@ -31,8 +31,8 @@ This directory contains production deployment configurations, scripts, and syste
 | **Updater** | `/usr/local/bin/lanforge-update` | `0755 root:root` | Script for atomic workstation pull updates. |
 | **Configuration** | `/etc/lanforge/lanforge.toml` | `0640 root:lanforge` | Primary configuration file (default HTTP port 8088). |
 | **Environment** | `/etc/lanforge/lanforge.env` | `0640 root:lanforge` | Environment variables and build station configuration. |
-| **Persistent DB** | `/var/lib/lanforge/config.redb` | `0750 root:lanforge` | Persistent state storage (users, static hosts, DNS rules). |
-| **Runtime Socket** | `/run/lanforge/control.sock` | `0750 root:lanforge` | Local UDS control socket in `tmpfs`. |
+| **Persistent DB** | `/var/lib/lanforge/state.redb` | `0750 root:lanforge` | Persistent state storage (devices, leases, users, API tokens, statistics); legacy `config.redb` is kept on upgrade. |
+| **Runtime Socket** | `/run/lanforge/control.sock` | `0660 root:lanforge` | Local UDS control socket in `tmpfs` (inside `/run/lanforge`, `0750`). |
 
 With the RPM (section 3), the binaries live in `/usr/bin` and the unit in `/usr/lib/systemd/system`; the
 `/usr/local/bin` and `/etc/systemd/system` paths above belong to the script-based install (`install.sh`).

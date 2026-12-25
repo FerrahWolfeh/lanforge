@@ -106,10 +106,10 @@ See [**ARCHITECTURE.md**](docs/ARCHITECTURE.md) and [**NETWORKING_ARCH.md**](doc
 
 ## Status
 
-Lanforge is pre-1.0 (`0.x`). It runs 24/7 as the maintainer's home router, but configuration keys,
-the HTTP API, and the CLI can still change between minor versions. The CLI and the daemon talk over a
-private UDS protocol that is not kept compatible across versions: **always upgrade `lanforge` and
-`lanforged` together.**
+Lanforge `1.0` commits to stability for `/etc/lanforge/lanforge.toml` and the `/api/v1` HTTP API
+across `1.x` releases. It runs 24/7 as the maintainer's home router. The local UDS protocol between
+`lanforge` and `lanforged` remains private and is not kept compatible across versions: **always
+upgrade `lanforge` and `lanforged` together.**
 
 ---
 
@@ -294,6 +294,7 @@ See [**CLI.md**](docs/CLI.md) for full CLI command references and [**WEBUI.md**]
 | DNS internals and rewrites | [docs/DNS_LIBRARY_ARCH.md](docs/DNS_LIBRARY_ARCH.md), [docs/dns_rewrites.md](docs/dns_rewrites.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Reporting security issues | [SECURITY.md](SECURITY.md) |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) |
 
 ---
 
