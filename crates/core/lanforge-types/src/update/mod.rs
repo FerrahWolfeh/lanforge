@@ -86,9 +86,9 @@ pub struct V6LeaseUpdate {
     pub mac: Option<MacAddr>,
     pub duid: Duid,
     pub iaid: u32,
-    /// Every address the server bound to this IA (one per served prefix): the IA's whole set.
-    pub ips: SmallVec<[Ipv6Addr; 2]>,
-    pub expires: SystemTime,
+    /// Every address the server bound to this IA (one per served prefix): the IA's whole set,
+    /// each with its own expiry (a static host's ULA never expires, its GUA does).
+    pub addrs: SmallVec<[(Ipv6Addr, SystemTime); 2]>,
 }
 
 /// Details of a delegated `DHCPv6` prefix (`IA_PD`).

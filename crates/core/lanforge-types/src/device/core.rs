@@ -336,31 +336,31 @@ impl Device {
         None
     }
 
-    /// Applies a `DHCPv6` server binding: the IA's addresses are exactly `ips`, so a lease of
+    /// Applies a `DHCPv6` server binding: the IA's addresses are exactly `addrs`, so a lease of
     /// this IAID outside them (a withdrawn prefix after a renumber) goes now, not at expiry.
+    /// An address has one binding: under another IAID (the client changed it) it moves here.
     pub fn apply_v6_binding(
         &mut self,
         duid: &Duid,
         iaid: u32,
-        ips: &[Ipv6Addr],
-        expires: SystemTime,
+        addrs: &[(Ipv6Addr, SystemTime)],
     ) -> Option<NetworkChange> {
         let before = self.v6.len();
         self.v6.retain(
-            |s| !matches!(s, IPv6State::Dynamic(l) if l.iaid == iaid && !ips.contains(&l.ip)),
+            |s| !matches!(s, IPv6State::Dynamic(l) if (l.iaid == iaid) != addrs.iter().any(|&(ip, _)| ip == l.ip)),
         );
         let removed = self.v6.len() != before;
         let mut change = None;
-        for &ip in ips {
+        for &(ip, expires) in addrs {
             if let Some(c) = self.apply_v6_lease(duid, iaid, ip, expires) {
                 change.get_or_insert(c);
             }
         }
         if removed && change.is_none() {
             self.last_seen = SystemTime::now();
-            change = ips
+            change = addrs
                 .first()
-                .map(|&ip| NetworkChange::V6Assigned { ip, iaid });
+                .map(|&(ip, _)| NetworkChange::V6Assigned { ip, iaid });
         }
         change
     }

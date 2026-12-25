@@ -263,8 +263,11 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
             mac: Some(mac1),
             duid: Duid::new(vec![0, 3, 0, 1, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60]),
             iaid: 1,
-            ips: iter::once("fd00::50".parse().unwrap()).collect(),
-            expires: SystemTime::now() + Duration::from_hours(12),
+            addrs: iter::once((
+                "fd00::50".parse().unwrap(),
+                SystemTime::now() + Duration::from_hours(12),
+            ))
+            .collect(),
         })));
         let _ = ctx.apply(DeviceUpdate::CliHostUpdated {
             mac: mac1,

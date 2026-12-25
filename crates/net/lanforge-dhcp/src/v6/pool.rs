@@ -875,8 +875,7 @@ mod tests {
             mac,
             duid: Duid::new(duid.to_vec()),
             iaid,
-            ips: iter::once(ip).collect(),
-            expires: SystemTime::now() + Duration::from_hours(1),
+            addrs: iter::once((ip, SystemTime::now() + Duration::from_hours(1))).collect(),
         })));
     }
 
@@ -992,8 +991,10 @@ mod tests {
             mac: Some(mac(2)),
             duid: Duid::new(duid(2)),
             iaid: 1,
-            ips: [gua_ip, ula_ip].into_iter().collect(),
-            expires: SystemTime::now() + Duration::from_hours(1),
+            addrs: [gua_ip, ula_ip]
+                .map(|ip| (ip, SystemTime::now() + Duration::from_hours(1)))
+                .into_iter()
+                .collect(),
         })));
         let ips = pool.allocate(&ctx, &Duid::new(duid(2)), 1, Some(mac(2)), None);
         assert_eq!(ips, vec![ula_ip, gua_ip]);

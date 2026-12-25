@@ -1,5 +1,6 @@
 //! DHCP lease listing and release through the API handlers.
 
+use std::iter;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -52,8 +53,7 @@ async fn v6_leases_list_their_iaid_and_release_by_it() {
             mac: Some(mac),
             duid: duid.clone(),
             iaid: 7,
-            ips: [na].into_iter().collect(),
-            expires,
+            addrs: iter::once((na, expires)).collect(),
         })));
     let _ = c
         .ctx
@@ -115,10 +115,11 @@ async fn renew_and_release_act_only_on_what_exists() {
             mac: Some(mac),
             duid,
             iaid: 7,
-            ips: ["2001:db8:1::10".parse::<Ipv6Addr>().unwrap()]
-                .into_iter()
-                .collect(),
-            expires: SystemTime::now() + Duration::from_secs(3600),
+            addrs: iter::once((
+                "2001:db8:1::10".parse().unwrap(),
+                SystemTime::now() + Duration::from_secs(3600),
+            ))
+            .collect(),
         })));
     let res = c.handle_lease_renew(mac, Some(LeaseTarget::V4)).await;
     assert!(matches!(res, Response::NotFound { .. }), "renew: {res:?}");

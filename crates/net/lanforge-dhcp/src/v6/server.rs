@@ -1715,8 +1715,7 @@ mod tests {
                 mac: Some(mac),
                 duid: duid.clone(),
                 iaid: 1,
-                ips: iter::once(ip).collect(),
-                expires: SystemTime::now() + Duration::from_hours(1),
+                addrs: iter::once((ip, SystemTime::now() + Duration::from_hours(1))).collect(),
             })));
         assert!(srv.pool.has_binding(&srv.ctx, &duid, 1));
 
@@ -1969,8 +1968,7 @@ mod tests {
             mac: Some(dummy_mac()),
             duid: duid_legit,
             iaid,
-            ips: iter::once(ip).collect(),
-            expires: SystemTime::now() + Duration::from_hours(1),
+            addrs: iter::once((ip, SystemTime::now() + Duration::from_hours(1))).collect(),
         })));
 
         for kind in [MessageType::Release, MessageType::Decline] {
