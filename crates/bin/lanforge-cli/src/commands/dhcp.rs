@@ -389,7 +389,7 @@ fn render_pool_utilization(label: &str, pool: &DhcpPoolEntry, printer: &Printer)
     };
     println!("    {bar}  {pct_colored}");
     println!(
-        "    Used: {} / Total: {}  ·  Available: {}",
+        "    In use (leases, reservations, seen on the LAN): {} of {}  ·  Free: {}",
         pool.used.to_string().white().bold(),
         pool.total,
         pool.available.to_string().cyan()

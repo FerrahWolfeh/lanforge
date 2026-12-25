@@ -274,7 +274,11 @@ async fn show_host(client: &LanforgeClient, printer: &Printer, target: String) -
     printer.title(
         Tone::Plain,
         &format!("Static host {}", entry.mac),
-        "static reservation",
+        if entry.origin == Origin::Static {
+            "static reservation"
+        } else {
+            "this router"
+        },
     );
     println!();
 

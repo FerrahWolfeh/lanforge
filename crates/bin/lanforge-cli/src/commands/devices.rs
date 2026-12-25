@@ -332,8 +332,13 @@ fn render_device_details(whois: &WhoisResponse, printer: &Printer) {
             dev.v4.as_ref().map_or_else(
                 || ip.to_string().bold().yellow().to_string(),
                 |v4_lease| {
-                    if v4_lease.expires == 0 {
+                    if v4_lease.expires == 0 && v4_lease.reserved {
                         format!("{} (static reservation)", ip.to_string().bold().yellow())
+                    } else if v4_lease.expires == 0 {
+                        format!(
+                            "{} (seen on the LAN, no lease)",
+                            ip.to_string().bold().yellow()
+                        )
                     } else {
                         let now = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
                         let rem = v4_lease.expires.saturating_sub(now);
