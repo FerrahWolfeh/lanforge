@@ -849,12 +849,13 @@ mod tests {
 
     #[test]
     fn database_file_accepts_state_path_and_legacy_config_path_alias() {
-        let from_new: DatabaseFile =
-            toml::from_str("state_path = \"/srv/lanforge/state.redb\"\n").expect("parse state_path");
+        let from_new: DatabaseFile = toml::from_str("state_path = \"/srv/lanforge/state.redb\"\n")
+            .expect("parse state_path");
         assert_eq!(from_new.state_path, "/srv/lanforge/state.redb");
 
         let from_legacy: DatabaseFile =
-            toml::from_str("config_path = \"/srv/lanforge/old.redb\"\n").expect("parse config_path");
+            toml::from_str("config_path = \"/srv/lanforge/old.redb\"\n")
+                .expect("parse config_path");
         assert_eq!(from_legacy.state_path, "/srv/lanforge/old.redb");
 
         let serialized = toml::to_string(&from_new).expect("serialize DatabaseFile");

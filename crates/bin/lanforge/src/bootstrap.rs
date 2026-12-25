@@ -443,7 +443,8 @@ impl Bootstrapper {
         if is_provisioned {
             let config_path = PathBuf::from(&cfg.config_path);
             ensure_boot_config(&config_path, cfg.config_writable)?;
-            Self::prepare_provisioned_configs(cfg);
+            #[cfg(feature = "dhcp")]
+            Self::sync_dhcp_service_configs(cfg);
         }
 
         let mut table = db.load_table().unwrap_or_else(|e| {
@@ -606,19 +607,6 @@ impl Bootstrapper {
         }
 
         is_provisioned
-    }
-
-    /// Derives the start-up configs that depend on several sections.
-    #[cfg_attr(
-        not(feature = "dhcp"),
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "only the DHCP start-up configs are synced"
-        )
-    )]
-    fn prepare_provisioned_configs(cfg: &mut Config) {
-        #[cfg(feature = "dhcp")]
-        Self::sync_dhcp_service_configs(cfg);
     }
 
     /// Carries `cfg.dhcp` (what the daemon runs) into the services' start-up configs.
