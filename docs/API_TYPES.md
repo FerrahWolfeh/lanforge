@@ -100,9 +100,18 @@ classDiagram
 
 | Method | Parameters | Return Type | Notes |
 | :--- | :--- | :--- | :--- |
+| `build` | None | `String` | Daemon build token (`BuildInfo`). **Must stay variant 0** for CLI/daemon compatibility checks. |
 | `status` | None | `StatusResponse` | Full system status including service health, resource usage, and network info. |
+| `memory` | None | `MemoryResponse` | Daemon memory breakdown by component/allocator. |
+| `service_banners` | None | `ServiceBannersResponse` | Live status banners from all registered background services. |
+| `service_control` | `id: String`, `action: ServiceAction` | `SimpleSuccess` | Starts, stops, or restarts a managed service. |
+| `service_stop_impact` | `id: String` | `ServiceStopImpactResponse` | Dry-run of stopping a service: lists running dependents that `Require` it (D-20). |
 | `reload` | None | `SimpleSuccess` | Reloads configuration from `lanforge.toml`. |
-| `scan` | None | `SimpleSuccess` | Triggers an immediate network scan (ARP/NDP/mDNS). |
+| `system_config_toml` | None | `String` | Returns `lanforge.toml` as stored on disk. |
+| `system_config_export` | None | `SystemConfigExport` | Exports TOML configuration sections. |
+| `system_config_import` | `config: SystemConfigExport` | `SystemConfigImportResponse` | Imports TOML configuration sections and reloads in place. |
+| `backup` | None | `BackupBundle` | Returns the plain backup bundle (admin only; sealed client-side). |
+| `restore` | `bundle: BackupBundle` | `SimpleSuccess` | Restores a backup bundle atomically and reloads in place. |
 | `log` | `follow: bool`, `n: Option<usize>`, `filter: Option<Vec<EventKind>>` | `HybridStream<Event>` | **HybridStream.** Retrieves system event log history and optionally streams live events. Backing endpoint for the CLI `watch` command. Server-side filtering by `EventKind`. |
 | `shutdown` | None | `SimpleSuccess` | Gracefully shuts down the daemon. |
 | `log_level` | None | `LogLevelStatus` | The log filter in force, its `source` (`default`, `env`, `saved`, `temporary`), the saved one, the `RUST_LOG` one, and the seconds left of a temporary one. |
@@ -112,17 +121,17 @@ classDiagram
 
 | Method | Parameters | Return Type | Notes |
 | :--- | :--- | :--- | :--- |
-| `list_devices` | `filter`, `vendor`, `method`, `format`, `limit`, `offset` (all optional) | `DevicesResponse` | Lists all discovered devices with optional filtering and pagination. |
+| `list_devices` | `query: DeviceListQuery` | `DevicesResponse` | Lists all discovered devices with optional filtering and pagination. |
+| `device_linked_addresses_set` | `mac: MacAddr`, `addresses: Vec<IpAddr>` | `SimpleSuccess` | Replaces a device's linked addresses (tailnet/VPN) for DNS attribution. |
+| `transient_host_list` | None | `TransientHostsResponse` | Lists transient discovered hostnames pending static promotion. |
 | `whois` | `target: String` (MAC, IP, or Hostname) | `WhoisResponse` | Detailed information and history for a specific device. |
 | `host_add` | `entry: HostConfigEntry` | `SimpleSuccess` | Full upsert of a static host configuration. Promotes device to `Static` origin. |
-| `host_set` | `mac: String`, `field: String`, `value: String` | `SimpleSuccess` | Partial update of a single field (`hostname`, `v4`, `v6_suffix`). Promotes device to `Static` origin. |
-| `host_remove` | `mac: String` | `SimpleSuccess` | Removes a host configuration. Device reverts to `Dynamic` if still present. |
+| `host_set` | `mac: MacAddr`, `field: String`, `value: String` | `SimpleSuccess` | Partial update of a single field (`hostname`, `v4`, `v6_suffix`). Promotes device to `Static` origin. |
+| `host_remove` | `mac: MacAddr` | `SimpleSuccess` | Removes a host configuration. Device reverts to `Dynamic` if still present. |
 | `host_list` | None | `HostsResponse` | Lists all manual host configurations. |
-| `host_import` | `entries: Vec<HostConfigEntry>` | `SimpleSuccess` | Bulk import of static host configurations. |
-| `host_export` | None | `HostsResponse` | Bulk export of all static host configurations. |
-| `purge` | `target: String` (MAC or Hostname) | `SimpleSuccess` | Completely removes a device from memory and database. Propagates deletion via event bus to all subsystems, including removal of any `dev:` DNS rewrites for that device. |
+| `host_import` | `hosts: Vec<HostConfigEntry>` | `SimpleSuccess` | Bulk import of static host configurations. |
+| `purge` | `mac: MacAddr` | `SimpleSuccess` | Completely removes a device from memory and database. Propagates deletion via event bus to all subsystems, including removal of any `dev:` DNS rewrites for that device. |
 | `wol` | `target: String` (MAC or Hostname) | `SimpleSuccess` | Sends a Wake-on-LAN magic packet. |
-| `topology` | None | `TopologyResponse` | Returns the discovered physical network topology. |
 
 ### 3. DHCP & Leases
 
@@ -141,27 +150,38 @@ classDiagram
 | `dns_analytics` | `limit: Option<usize>` | `DnsAnalyticsResponse` | Top domains, top clients, and query rate trends. |
 | `dns_query` | `name: String`, `record_type: Option<String>` | `DnsQueryResponse` | Diagnostic DNS lookup through the resolver. Supports automatic PTR reverse lookup formatting when an IP address is provided. |
 | `dns_query_log` | `follow: bool`, `n: Option<usize>`, `client: Option<String>`, `offset: Option<usize>` | `HybridStream<DnsQueryLogEntry>` | **HybridStream.** DNS query history with optional client IP filter and pagination. |
-| `dns_upstreams` | None | `Vec<DnsUpstreamEntry>` | Health and performance stats for all configured upstream resolvers. |
+| `dns_upstreams` | None | `DnsUpstreamsResponse` | Health and performance stats for all configured upstream resolvers. |
+| `dns_upstream_mode_get` | None | `DnsUpstreamModeResponse` | Returns the active upstream selection mode. |
+| `dns_upstream_mode_set` | `mode: UpstreamMode` | `DnsUpstreamModeResponse` | Updates the upstream selection mode. |
 | `dns_cache_dump` | `limit: Option<usize>`, `offset: Option<usize>`, `q: Option<String>`, `kind: Option<DnsRecordType>` | `DnsCacheResponse` | Dumps the current contents of the DNS cache with optional search filter and pagination. |
 | `dns_cache_flush` | None | `SimpleSuccess` | Clears the DNS cache. |
-| `dns_cache_stats_ext` | None | `DnsCacheStatsResponse` | In-depth cache statistics and memory usage. |
+| `dns_cache_stats_ext` | None | `DnsCacheStatsExtResponse` | In-depth cache statistics and memory usage. |
 | `dns_adblock_status` | None | `DnsAdblockStatusResponse` | Current adblocker state, list sizes, and active timer if any. |
 | `dns_adblock_set` | `enabled: bool`, `duration_secs: Option<u64>` | `SimpleSuccess` | Enables or disables adblocking. See timer semantics below. |
-| `dns_adblock_config_set` | `blocking_mode: Option<BlockingMode>`, `blocking_ip_v4: Option<Ipv4Addr>`, `blocking_ip_v6: Option<Ipv6Addr>` | `SimpleSuccess` | Updates the adblock config. |
+| `dns_adblock_config_set` | `blocking_mode`, `blocking_ip_v4`, `blocking_ip_v6`, `refresh_time` | `SimpleSuccess` | Updates the adblock config. |
 | `dns_adblock_reload` | None | `SimpleSuccess` | Re-downloads and reloads all blocklist/allowlist sources. |
-| `dns_adblock_urls` | None | `Vec<DnsAdblockUrlEntry>` | Lists all configured source URLs. |
-| `dns_adblock_url_add` | `entry: DnsAdblockUrlEntry` | `SimpleSuccess` | Adds a blocklist or allowlist source URL. |
-| `dns_adblock_url_remove` | `entry: DnsAdblockUrlEntry` | `SimpleSuccess` | Removes a source URL. |
-| `dns_adblock_allowlist` | None | `Vec<AllowlistEntry>` | Lists all domains currently in the allowlist (id + domain). |
-| `dns_rewrite_list` | None | `DnsRewritesResponse` | Lists all active DNS rewrite rules. For `dev:` entries, the returned `RewriteRule` objects are enriched by the daemon with their currently resolved IP addresses (`resolved_ips`). |
+| `dns_adblock_url_list` | None | `DnsAdblockUrlsResponse` | Lists all configured source URLs. |
+| `dns_adblock_url_add` | `name: Option<String>`, `url: String`, `kind: AdblockUrlKind`, `format: Option<AdblockSourceFormat>`, `group: Option<String>` | `SimpleSuccess` | Adds a blocklist or allowlist source URL. |
+| `dns_adblock_url_remove` | `url: String` | `SimpleSuccess` | Removes a source URL. |
+| `dns_adblock_sources` | None | `DnsAdblockSourcesResponse` | Metadata for loaded filter sources. |
+| `dns_adblock_check` | `domain: String`, `client: Option<IpAddr>` | `AdblockCheckResponse` | Checks whether a domain is blocked (optionally for a client). |
+| `dns_adblock_rules` | `group: Option<String>` | `DnsAdblockRulesResponse` | Lists manual block/allow rules. |
+| `dns_adblock_groups` | None | `DnsAdblockGroupsResponse` | Lists configured adblock groups and bypass entries. |
+| `dns_adblock_group_create` | `name: String`, `lists: Vec<String>`, `clients: Vec<String>` | `SimpleSuccess` | Creates an adblock group. |
+| `dns_adblock_group_change` | `name: String`, `change: AdblockGroupChange` | `SimpleSuccess` | Updates an adblock group. |
+| `dns_adblock_group_delete` | `name: String` | `SimpleSuccess` | Deletes an adblock group. |
+| `dns_adblock_bypass_change` | `add: Vec<String>`, `remove: Vec<String>` | `SimpleSuccess` | Adds or removes adblock bypass entries. |
+| `dns_adblock_device_change` | `mac: MacAddr`, `join: Vec<String>`, `leave: Vec<String>`, `bypass: Option<bool>` | `SimpleSuccess` | Updates a device's adblock group memberships and bypass flag. |
+| `dns_allowlist` | `group: Option<String>` | `DnsAllowlistResponse` | Lists all domains currently in the allowlist (id + domain). |
+| `dns_rewrites` | None | `DnsRewritesResponse` | Lists all active DNS rewrite rules. For `dev:` entries, the returned `RewriteRule` objects are enriched by the daemon with their currently resolved IP addresses (`resolved_ips`). |
 | `dns_rewrite_add` | `rule: RewriteRule` | `SimpleSuccess` | Adds or updates a DNS rewrite rule. `answer` accepts `dev:<hostname>` for dynamic rewrites. |
 | `dns_rewrite_remove` | `id: i64` | `SimpleSuccess` | Removes a rewrite rule by ID. |
 | `dns_rewrite_clear` | None | `SimpleSuccess` | Removes all DNS rewrite rules. |
 | `dns_rewrite_import` | `rules: Vec<RewriteRule>` | `SimpleSuccess` | Bulk import, additively merging with existing rules. |
 | `dns_rewrite_export` | None | `DnsRewritesResponse` | Bulk export of all rewrite rules. |
-| `dns_block` | `domain: String` | `SimpleSuccess` | Adds a domain to the local blocklist (rewrite to `0.0.0.0`). |
-| `dns_allow` | `domain: String` | `SimpleSuccess` | Adds a domain to the local allowlist. |
-| `dns_unallow` | `domain: String \| id` | `SimpleSuccess` | Removes a domain from the allowlist by name or entry ID. |
+| `dns_block` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Adds a domain to the local blocklist. |
+| `dns_allow` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Adds a domain to the local allowlist. |
+| `dns_unallow` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Removes a domain from the allowlist. |
 
 > **`dns_adblock_set` timer semantics:**
 > - `enabled: true` — immediately enables adblocking and cancels any active disable timer.
@@ -178,15 +198,18 @@ classDiagram
 
 ### 6. Authentication & API Tokens
 
-All write operations (`ak_generate`, `ak_delete`, `ak_renew`) are **UDS-only** — API key management must originate from a local session to prevent external RPC-based attacks. `ak_list` and `ak_validate` are available over HTTP.
+Over the local UDS socket, every member of the `lanforge` group is a full administrator. Over HTTP, token creation, listing, renewal, and revocation require the `admin` role plus a recent re-authentication elevation (`X-Lanforge-Elevation`).
 
 | Method | Parameters | Return Type | Notes |
 | :--- | :--- | :--- | :--- |
-| `ak_generate` | `name: String`, `scopes: Option<ApiScopes>`, `expires_at: Option<i64>` | `AuthTokenResponse` | **UDS-only.** Generates a new API token. Secret is returned once. |
+| `ak_generate` | `name: String`, `scopes: Option<ApiScopes>`, `expires_at: Option<i64>` | `AuthTokenResponse` | Generates a new API token. Secret is returned once. |
 | `ak_list` | None | `AuthTokensResponse` | Lists all active API tokens (metadata only — no secrets). |
-| `ak_delete` | `id_or_name: String` | `SimpleSuccess` | **UDS-only.** Revokes an API token. |
-| `ak_renew` | `id_or_name: String` | `AuthTokenResponse` | **UDS-only.** Regenerates an API token. New secret returned once. |
-| `ak_validate` | `token: String` | `bool` | Validates a token string. Used by the CLI `login` flow over HTTP. |
+| `ak_delete` | `id_or_name: String` | `SimpleSuccess` | Revokes an API token. |
+| `ak_renew` | `id_or_name: String` | `AuthTokenResponse` | Regenerates an API token. New secret returned once. |
+
+### 7. Firewall, PPPoE, IPv6-PD, RA & Traffic
+
+See [API.md](API.md) for the full method table covering `firewall_*` (including `firewall_ruleset`), `pppoe_*`, `ipv6_pd`, `ra_*`, and `traffic_*`.
 
 ---
 
@@ -432,7 +455,6 @@ Aggregated backup of the configuration and the exportable state (configuration i
 - `dns_adblock_urls`: List of `AdblockUrlEntry` objects.
 - `dns_allowlist`: List of `AllowlistEntry` objects.
 - `dns_adblock_rules`: Optional list of `AdblockRuleEntry` objects.
-- `api_tokens`: Optional list of `ExportedApiToken` objects.
 - `dhcp_v4_pools`: Optional list of `Dhcpv4Pool` objects.
 - `dhcp_v6_pools`: Optional list of `Dhcpv6Pool` objects.
 - `ra_prefixes`: Optional list of `RAPrefix` objects.
@@ -444,6 +466,7 @@ Aggregated backup of the configuration and the exportable state (configuration i
 - `firewall_config`: Optional `FirewallConfig` object.
 - `traffic_config`: Optional `TrafficConfig` object.
 - `system_iface`: Optional LAN interface name.
-- `overwrite`: Boolean to indicate whether to overwrite existing database configurations.
+- `overwrite`: Boolean to indicate whether to overwrite existing configuration sections.
+- `ipv6_pd`: Optional `Ipv6PdConfig` object.
 
 
