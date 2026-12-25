@@ -5,6 +5,8 @@
 	import { Badge } from "$lib/components/ui/badge";
 	import type { LeaseEntry } from "$lib/api/types";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
+	import { Button } from "$lib/components/ui/button";
+	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 
 	import NetworkIcon from "@lucide/svelte/icons/network";
 	import CopyIcon from "@lucide/svelte/icons/copy";
@@ -22,6 +24,8 @@
 		onPromote = () => {},
 		onWol = () => {},
 		canEdit = true,
+		onRefresh = () => {},
+		refreshing = false,
 	}: {
 		leases?: LeaseEntry[];
 		loading?: boolean;
@@ -31,6 +35,8 @@
 		onWol?: (mac: string) => void;
 		/** False hides renew, promote, wake-on-LAN and release (no device_write). */
 		canEdit?: boolean;
+		onRefresh?: () => void;
+		refreshing?: boolean;
 	} = $props();
 
 	let searchQuery = $state("");
@@ -162,6 +168,19 @@
 	emptyMessage="No active dynamic DHCP leases found."
 	emptyFilteredMessage="No leases match the active search or protocol filter."
 >
+	{#snippet actions()}
+		<Button
+			variant="outline"
+			size="sm"
+			onclick={onRefresh}
+			disabled={loading || refreshing}
+			class="h-9 text-xs gap-1.5"
+		>
+			<RefreshCwIcon class="size-3.5 {refreshing ? 'animate-spin' : ''}" />
+			<span>Refresh</span>
+		</Button>
+	{/snippet}
+
 	{#snippet filters()}
 		<div class="flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 text-xs">
 			<button

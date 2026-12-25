@@ -32,7 +32,7 @@
 		</div>
 		<div>
 			<Card.Title>Administrator Security</Card.Title>
-			<Card.Description>Create your primary administrator account to secure the network console.</Card.Description>
+			<Card.Description>Create the first administrator account.</Card.Description>
 		</div>
 	</div>
 </Card.Header>

@@ -13,7 +13,7 @@
 		type StatusResponse,
 	} from "$lib/api/types";
 	import { degradedReason, getServiceMeta } from "$lib/services";
-	import { formatBytes, formatBuild, formatUptime, formatIpv6Prefix } from "$lib/utils";
+	import { formatBytes, formatBuild, formatUptime, formatIpv6Prefix, formatNumber } from "$lib/utils";
 	import InfoPopover from "$lib/components/InfoPopover.svelte";
 	import { toast } from "svelte-sonner";
 	import { onMount } from "svelte";
@@ -420,7 +420,7 @@
 					<div class="flex justify-between py-0.5">
 						<dt class="text-muted-foreground">Queries logged</dt>
 						<dd class="font-mono text-xs">
-							{db.query_log_rows.toLocaleString()}
+							{formatNumber(db.query_log_rows)}
 						</dd>
 					</div>
 					{#each db.tables.filter((t) => t.stored_bytes > 0) as table (table.name)}

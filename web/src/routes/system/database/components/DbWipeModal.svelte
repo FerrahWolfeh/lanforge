@@ -25,7 +25,7 @@
 			</AlertDialog.Title>
 			<AlertDialog.Description class="space-y-2 text-xs">
 				<p>
-					This action will cascade-delete all stored static devices, active DHCP lease reservations, DNS custom rewrites, upstreams, adblock lists, and API access tokens.
+					This deletes all stored static devices, active DHCP lease reservations, DNS custom rewrites, upstreams, adblock lists, and API access tokens.
 				</p>
 				<p class="font-semibold text-foreground">
 					To proceed, type <span class="font-mono text-destructive underline">wipe</span> into the box below:

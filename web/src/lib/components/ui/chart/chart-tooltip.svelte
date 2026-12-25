@@ -171,7 +171,7 @@
 							</div>
 							{#if item.value !== undefined}
 								<span class="font-mono font-medium text-foreground tabular-nums">
-									{valueFormatter ? valueFormatter(item.value, item) : item.value.toLocaleString()}
+									{valueFormatter ? valueFormatter(item.value, item) : item.value.toLocaleString("en-US")}
 								</span>
 							{/if}
 						</div>

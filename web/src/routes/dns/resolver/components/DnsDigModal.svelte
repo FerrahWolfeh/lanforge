@@ -94,7 +94,7 @@
 		<Dialog.Header>
 			<Dialog.Title class="flex items-center gap-2">
 				<ZapIcon class="size-5 text-warning" />
-				<span>Interactive DNS Dig Lookup</span>
+				<span>DNS Lookup</span>
 			</Dialog.Title>
 		</Dialog.Header>
 
@@ -231,7 +231,7 @@
 								? "Domain blocked by Lanforge Adblock (served from cache)."
 								: "Domain blocked by Lanforge Adblock."}
 						</p>
-						<p class="text-xs opacity-80 mt-0.5">Queries to this domain are intercepted and resolved to 0.0.0.0 or NXDOMAIN by active blocklist rules.</p>
+						<p class="text-xs opacity-80 mt-0.5">Queries for this domain get the blocked answer set in Adblock settings.</p>
 					</div>
 				{/if}
 

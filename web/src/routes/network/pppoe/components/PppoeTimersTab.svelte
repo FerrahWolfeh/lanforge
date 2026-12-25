@@ -48,7 +48,7 @@
 					class="h-9 font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					1280 to 1492. Default 1492 (1500 Ethernet MTU minus the 8-byte PPPoE header, RFC 2516);
+					1280 to 1492. Default 1492 (1500 Ethernet MTU minus the 8-byte PPPoE header);
 					1280 is the IPv6 minimum.
 				</p>
 			</div>
@@ -113,7 +113,7 @@
 					class="h-9 font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					Active PPPoE Active Discovery Initiation attempts before backing off.
+					PPPoE discovery (PADI) attempts before backing off.
 				</p>
 			</div>
 

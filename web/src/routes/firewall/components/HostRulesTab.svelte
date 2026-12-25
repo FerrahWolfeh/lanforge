@@ -82,7 +82,7 @@
 					</div>
 				</HelpPopover>
 			</div>
-			<p class="text-xs text-muted-foreground">Manage listening ports and ingress access directly to the router hardware.</p>
+			<p class="text-xs text-muted-foreground">Ports open on the router itself.</p>
 		</div>
 	</div>
 

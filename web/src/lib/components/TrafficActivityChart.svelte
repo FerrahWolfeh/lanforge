@@ -15,7 +15,7 @@
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 	import ArrowDownIcon from "@lucide/svelte/icons/arrow-down";
 	import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
-	import { formatBps, toMillis } from "$lib/utils";
+	import { formatBps, toMillis, formatNumber } from "$lib/utils";
 	import type {
 		DnsAnalyticsResponse,
 		StatusResponse,
@@ -25,8 +25,6 @@
 
 	interface Props {
 		loading?: boolean;
-		title?: string;
-		description?: string;
 		showDnsToggle?: boolean;
 		showConntrack?: boolean;
 		telemetryData?: TrafficTelemetryResponse | null;
@@ -37,8 +35,6 @@
 
 	let {
 		loading = false,
-		title = "Real-Time Bandwidth & Throughput",
-		description,
 		showDnsToggle = false,
 		showConntrack = true,
 		telemetryData = null,
@@ -329,7 +325,7 @@
 			color: "var(--chart-1)",
 		},
 		cached: {
-			label: "Cache Accelerated",
+			label: "From cache",
 			color: "var(--chart-2)",
 		},
 	} satisfies Chart.ChartConfig;
@@ -396,7 +392,7 @@
 		},
 		{
 			key: "cached",
-			label: "Cache Accelerated",
+			label: "From cache",
 			value: "cached",
 			color: dnsChartConfig.cached.color,
 		},
@@ -429,9 +425,9 @@
 		</defs>
 	</svg>
 	<Card.Header class="pt-5 sm:pt-6 !pb-4 sm:!pb-5 px-4 sm:px-6 border-b border-border/50 flex flex-col gap-3.5 w-full !items-stretch">
-		<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between w-full">
+		<div class="flex flex-wrap items-center justify-between gap-3 w-full">
 			<!-- Title & Mode Switcher -->
-			<div class="flex flex-col sm:flex-row sm:items-center gap-3">
+			<div class="flex flex-wrap items-center gap-3">
 				<div class="flex items-start gap-3">
 					<div class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
 						{#if activeMode === "bandwidth"}
@@ -443,30 +439,24 @@
 					<div>
 						<div class="flex items-center gap-2">
 							<Card.Title class="text-base font-semibold">
-								{activeMode === "bandwidth" ? title : "Gateway DNS Activity"}
+								{activeMode === "bandwidth" ? "Bandwidth" : "DNS Activity"}
 							</Card.Title>
 							{#if activeMode === "bandwidth" ? telemetryData : analyticsData}
 								<div class="flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-xs font-medium text-success">
 									<span class="size-1.5 rounded-full bg-success"></span>
-									<span>{activeMode === "bandwidth" ? "Live Stream" : "Online"}</span>
+									<span>{activeMode === "bandwidth" ? "Live" : "Online"}</span>
 								</div>
 							{/if}
 						</div>
 						<p class="text-muted-foreground text-xs mt-0.5">
-							{#if description}
-								{description}
-							{:else if activeMode === "bandwidth"}
-								Instantaneous kernel throughput sampled every 2.5s across gateway interfaces
-							{:else}
-								24-hour aggregate request throughput and real-time DNS cache acceleration
-							{/if}
+							{activeMode === "bandwidth" ? "Current rate per interface" : "Queries and cache hits, last 24 hours"}
 						</p>
 					</div>
 				</div>
 
 				<!-- Optional View Selector Switcher (Dashboard Mode) -->
 				{#if showDnsToggle}
-					<div class="inline-flex rounded-lg border border-border/60 bg-muted/40 p-0.5 sm:ml-2">
+					<div class="inline-flex shrink-0 whitespace-nowrap rounded-lg border border-border/60 bg-muted/40 p-0.5">
 						<button
 							type="button"
 							class={[
@@ -521,36 +511,28 @@
 						</span>
 					</div>
 					<div class="hidden sm:flex flex-col gap-0.5 text-right">
-						<span class="text-xs font-medium text-muted-foreground">Peak Window</span>
+						<span class="text-xs font-medium text-muted-foreground">Peak</span>
 						<span class="text-foreground font-bold tabular-nums">
 							{formatBps(bandwidthStats.peakRate)}
 						</span>
 					</div>
-					{#if showConntrack && conntrack}
-						<div class="hidden md:flex flex-col gap-0.5 text-right">
-							<span class="text-xs font-medium text-muted-foreground">Conntrack</span>
-							<span class="text-foreground font-semibold tabular-nums">
-								{conntrack.active_connections.toLocaleString()} <span class="text-xs font-normal text-muted-foreground">({conntrack.utilization_percent.toFixed(1)}%)</span>
-							</span>
-						</div>
-					{/if}
 				</div>
 			{:else}
 				<div class="flex flex-wrap items-center gap-4 text-xs font-mono">
 					<div class="flex flex-col gap-0.5 text-right">
-						<span class="text-xs font-medium text-muted-foreground">Avg Throughput</span>
+						<span class="text-xs font-medium text-muted-foreground">Average</span>
 						<span class="text-foreground font-bold tabular-nums">
 							{dnsStatsValues.avgPerMin} <span class="text-xs font-normal text-muted-foreground">req/m</span>
 						</span>
 					</div>
 					<div class="hidden sm:flex flex-col gap-0.5 text-right">
-						<span class="text-xs font-medium text-muted-foreground">Peak Window</span>
+						<span class="text-xs font-medium text-muted-foreground">Peak</span>
 						<span class="text-foreground font-semibold tabular-nums">
 							{dnsStatsValues.peakBucket} <span class="text-xs font-normal text-muted-foreground">queries</span>
 						</span>
 					</div>
 					<div class="flex flex-col gap-0.5 text-right">
-						<span class="text-xs font-medium text-muted-foreground">Cache Efficiency</span>
+						<span class="text-xs font-medium text-muted-foreground">Cache hits</span>
 						<span class="text-foreground font-semibold tabular-nums">
 							{dnsStatsValues.cacheHitRate}%
 						</span>
@@ -741,7 +723,7 @@
 								tickSpacing: 90,
 							},
 							yAxis: {
-								format: (v: number) => v.toLocaleString(),
+								format: (v: number) => formatNumber(v),
 							},
 							area: {
 								fillOpacity: 0.25,
@@ -759,7 +741,7 @@
 									}
 									return String(v);
 								}}
-								valueFormatter={(v) => `${Number(v).toLocaleString()} queries`}
+								valueFormatter={(v) => `${formatNumber(Number(v))} queries`}
 							/>
 						{/snippet}
 					</AreaChart>
@@ -773,17 +755,17 @@
 		<div class="flex flex-wrap items-center justify-between gap-3 w-full text-xs text-muted-foreground font-mono">
 			<div class="flex items-center gap-2">
 				<ZapIcon class="size-3.5 text-muted-foreground" />
-				<span>Gateway Uplink: <span class="text-foreground font-semibold font-sans">{detectedWan || "Not detected"}</span></span>
+				<span>WAN: <span class="text-foreground font-semibold font-sans">{detectedWan || "Not detected"}</span></span>
 			</div>
 			{#if showConntrack}
 				<div class="flex items-center gap-2">
 					<ShieldCheckIcon class="size-3.5 text-success" />
-					<span>Conntrack: <span class="text-foreground font-semibold">{conntrack ? `${conntrack.active_connections.toLocaleString()} active` : "Protected"}</span></span>
+					<span>Conntrack: <span class="text-foreground font-semibold">{conntrack ? `${formatNumber(conntrack.active_connections)} active (${conntrack.utilization_percent.toFixed(1)}%)` : "—"}</span></span>
 				</div>
 			{/if}
 			<div class="flex items-center gap-2">
 				<GaugeIcon class="size-3.5 text-muted-foreground" />
-				<span>Bufferbloat (CAKE): <span class="text-foreground font-semibold">{telemetryData?.sqm?.active ? (detectedIngress ? `Active on ${detectedWan || 'WAN'} & ${detectedIngress}` : "Active AQM") : "Standard"}</span></span>
+				<span>Bufferbloat (CAKE): <span class="text-foreground font-semibold">{telemetryData?.sqm?.active ? (detectedIngress ? `Active on ${detectedWan || 'WAN'} & ${detectedIngress}` : "Active") : "Off"}</span></span>
 			</div>
 		</div>
 	</Card.Footer>

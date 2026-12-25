@@ -19,7 +19,7 @@
 </script>
 
 <script lang="ts">
-	import { cn } from "$lib/utils";
+	import { cn, formatNumber } from "$lib/utils";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 
 	/**
@@ -31,7 +31,7 @@
 	const cols = $derived(
 		items.length >= 5 ? "sm:grid-cols-5" : items.length === 4 ? "sm:grid-cols-4" : items.length === 3 ? "sm:grid-cols-3" : items.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-1"
 	);
-	const fmt = (v: string | number) => (typeof v === "number" ? v.toLocaleString() : v);
+	const fmt = (v: string | number) => (typeof v === "number" ? formatNumber(v) : v);
 </script>
 
 <div

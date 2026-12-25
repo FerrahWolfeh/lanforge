@@ -221,8 +221,8 @@
 			<div class="flex items-center gap-2">
 				<ServerIcon class="h-4 w-4 text-muted-foreground" />
 				<div>
-					<h5 class="text-sm font-semibold text-foreground">DHCPv6 Server (RFC 8415)</h5>
-					<p class="text-xs text-muted-foreground">Stateful IPv6 address delegation and DNS announcement.</p>
+					<h5 class="text-sm font-semibold text-foreground">DHCPv6 Server</h5>
+					<p class="text-xs text-muted-foreground">Hands out IPv6 addresses and DNS servers.</p>
 				</div>
 			</div>
 			<Switch bind:checked={dhcpV6Enabled} />
@@ -233,7 +233,7 @@
 				<Label for="v6_range" class="text-xs">Dynamic Allocation Range (Suffix or CIDR)</Label>
 				<Input id="v6_range" class="h-8 text-xs font-mono" bind:value={dhcpV6PoolRange} placeholder="::100-::1fff" />
 				<p class="text-xs text-muted-foreground">
-					Standard suffix scope announced over UDP 547. Dynamically combined with active LAN ULA or GUA prefixes.
+					Address suffix range, combined with the LAN's ULA or global prefix.
 				</p>
 			</div>
 		{/if}
@@ -246,7 +246,7 @@
 				<RadioIcon class="h-4 w-4 text-muted-foreground" />
 				<div>
 					<h5 class="text-sm font-semibold text-foreground">IPv6 Router Advertisement (SLAAC)</h5>
-					<p class="text-xs text-muted-foreground">Autonomous IPv6 configuration announced via ICMPv6 periodic router beacons.</p>
+					<p class="text-xs text-muted-foreground">Devices configure their own IPv6 addresses from router advertisements.</p>
 				</div>
 			</div>
 			<Switch bind:checked={raEnabled} />
@@ -282,7 +282,7 @@
 
 				{#if raCustomUla}
 					<div class="space-y-1 pt-2">
-						<Label for="ra_prefix" class="text-xs">Custom ULA Prefix (RFC 4193)</Label>
+						<Label for="ra_prefix" class="text-xs">Custom ULA Prefix</Label>
 						<Input id="ra_prefix" class="h-8 text-xs font-mono" bind:value={raUlaPrefix} placeholder="fdxx:xxxx:xxxx:xxxx::/64" />
 						<p class="text-xs text-muted-foreground">
 							Requires a valid /64 prefix length (e.g. <code class="font-mono text-foreground">fd12:3456:789a:1::/64</code>).
@@ -298,7 +298,7 @@
 		<div class="flex items-center justify-between">
 			<div>
 				<h5 class="text-sm font-semibold text-foreground">Upstream DNS Resolvers</h5>
-				<p class="text-xs text-muted-foreground">Secure upstream DNS forwarding servers for external domain queries.</p>
+				<p class="text-xs text-muted-foreground">Servers that answer queries for internet names.</p>
 			</div>
 			<Badge variant="outline">{dnsPreset.toUpperCase()}</Badge>
 		</div>
@@ -416,7 +416,7 @@
 					<Badge variant="outline" class="text-xs">{selectedAdblockPresets.length} selected</Badge>
 				</div>
 				<p class="text-xs text-muted-foreground">
-					Selected community feeds will be downloaded and enforced immediately on first boot.
+					The selected lists are downloaded on first start.
 				</p>
 
 				<div class="grid grid-cols-1 gap-2 pt-1">

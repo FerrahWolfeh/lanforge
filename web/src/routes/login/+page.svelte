@@ -106,7 +106,7 @@
 					Lanforge
 				</h1>
 				<p class="text-xs text-muted-foreground">
-					Enter your credentials to access the homelab console
+					Sign in to manage this router
 				</p>
 			</div>
 		</div>
@@ -275,7 +275,7 @@
 			class="mt-6 pt-4 border-t border-border/50 flex items-center justify-center gap-2 text-xs text-muted-foreground/80"
 		>
 			<span class="size-1.5 rounded-full bg-success"></span>
-			<span>Lanforge &bull; LAN Orchestrator</span>
+			<span>Lanforge</span>
 		</div>
 	</div>
 </div>

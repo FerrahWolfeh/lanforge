@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Chart from "$lib/components/ui/chart/index.js";
 	import { BarChart } from "layerchart";
 	import type { DeviceDnsBucket } from "$lib/api/types";
@@ -64,7 +65,7 @@
 				{#snippet tooltip()}
 					<Chart.Tooltip
 						labelFormatter={(v) => hourFormat.format(new Date(Number(v) * 1000))}
-						valueFormatter={(v) => Number(v).toLocaleString()}
+						valueFormatter={(v) => formatNumber(Number(v))}
 					/>
 				{/snippet}
 			</BarChart>

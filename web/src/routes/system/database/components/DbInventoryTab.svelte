@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import ArrowRightIcon from "@lucide/svelte/icons/arrow-right";
@@ -47,7 +48,7 @@
 					<Skeleton class="h-4 w-16" />
 				{:else}
 					<span class="text-sm tabular-nums text-foreground">
-						{item.count === null ? "—" : item.count.toLocaleString()}
+						{item.count === null ? "—" : formatNumber(item.count)}
 						<span class="text-xs text-muted-foreground">{item.unit}</span>
 					</span>
 				{/if}

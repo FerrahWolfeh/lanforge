@@ -32,7 +32,7 @@
 			</Badge>
 		</div>
 		<p class="text-xs text-muted-foreground leading-relaxed">
-			Lanforge manages all network filtering, zones, traffic matrix, host rules, and NAT port forwarding. Designed for standalone router gateways.
+			Lanforge manages all network filtering, zones, traffic matrix, host rules, and NAT port forwarding. For a dedicated router.
 		</p>
 	</button>
 
@@ -53,7 +53,7 @@
 			</Badge>
 		</div>
 		<p class="text-xs text-muted-foreground leading-relaxed">
-			Non-interfering helper table with default accept. Manages PPPoE Flowtable hardware acceleration, TCP MSS clamping, and masquerade alongside system firewalls.
+			A helper table that accepts by default. Handles PPPoE flow offload, TCP MSS clamping and masquerade alongside your system firewall.
 		</p>
 	</button>
 

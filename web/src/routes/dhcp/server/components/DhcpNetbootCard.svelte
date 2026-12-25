@@ -25,7 +25,7 @@
 				<div>
 					<Card.Title class="text-base font-bold">Network Boot &amp; TFTP Parameters</Card.Title>
 					<Card.Description class="text-xs">
-						Default PXE and UEFI HTTP netboot options (Option 66, 67, 59)
+						Boot server and boot file for network boot (options 66, 67, 59).
 					</Card.Description>
 				</div>
 			</div>
@@ -69,7 +69,7 @@
 					class="font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					Initial Network Bootstrap Program (NBP) file.
+					File the client downloads and starts (NBP).
 				</p>
 			</div>
 
@@ -84,7 +84,7 @@
 					class="font-mono text-xs"
 				/>
 				<p class="text-xs text-muted-foreground">
-					DHCPv6 network bootloader URL.
+					Boot file URL sent to IPv6 clients.
 				</p>
 			</div>
 		</div>

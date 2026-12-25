@@ -167,7 +167,7 @@
 	bind:pageIndex
 	bind:pageSize
 	pageSizeOptions={[25, 50, 100, 200]}
-	emptyMessage="No events captured yet. Incoming events from the daemon will stream here in real-time."
+	emptyMessage="No events yet. New ones appear here."
 	emptyFilteredMessage="No events match the selected subsystem or search criteria."
 >
 	{#snippet filters()}

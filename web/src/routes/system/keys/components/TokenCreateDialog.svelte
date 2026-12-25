@@ -47,7 +47,7 @@
 		{
 			id: "monitoring",
 			label: "Monitoring",
-			desc: "Read-only access to telemetry, service statuses, and aggregated metrics"
+			desc: "Read-only access to statistics and service status"
 		},
 		{
 			id: "device_write",

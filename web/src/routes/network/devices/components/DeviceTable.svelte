@@ -3,7 +3,7 @@
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
 	import { Badge } from "$lib/components/ui/badge";
 	import { Button } from "$lib/components/ui/button";
-	import { formatTimeAgo as formatLastSeen, copyToClipboard as copyText } from "$lib/utils";
+	import { formatTimeAgo as formatLastSeen, copyToClipboard as copyText, formatNumber } from "$lib/utils";
 	import type { DeviceEntry } from "$lib/api/types";
 	import DataTableCard from "$lib/components/DataTableCard.svelte";
 
@@ -259,7 +259,7 @@
 						{/if}
 						{#if dnsCount}
 							<span class="font-sans text-xs text-muted-foreground">
-								· {dnsCount.count.toLocaleString()} DNS (7 d){#if dnsCount.blocked > 0}, {dnsCount.blocked.toLocaleString()} blocked{/if}
+								· {formatNumber(dnsCount.count)} DNS (7 d){#if dnsCount.blocked > 0}, {formatNumber(dnsCount.blocked)} blocked{/if}
 							</span>
 						{/if}
 					</span>
@@ -357,10 +357,10 @@
 			<Table.Cell class="font-sans">
 				{#if dnsCount}
 					<div class="flex items-center gap-1.5 flex-wrap">
-						<span class="text-foreground text-xs font-medium">{dnsCount.count.toLocaleString()}</span>
+						<span class="text-foreground text-xs font-medium">{formatNumber(dnsCount.count)}</span>
 						{#if dnsCount.blocked > 0}
 							<span class="rounded px-1.5 py-0.5 text-xs bg-danger/10 text-danger">
-								{dnsCount.blocked.toLocaleString()} blocked
+								{formatNumber(dnsCount.blocked)} blocked
 							</span>
 						{/if}
 					</div>

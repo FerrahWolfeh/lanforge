@@ -44,7 +44,7 @@ import { errorMessage } from "$lib/utils";
 				<span>Confirm Lease Release</span>
 			</Dialog.Title>
 			<Dialog.Description class="text-xs">
-				Are you sure you want to forcibly release and purge this DHCP lease from memory?
+				Release and delete this DHCP lease?
 			</Dialog.Description>
 		</Dialog.Header>
 

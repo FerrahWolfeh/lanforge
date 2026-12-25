@@ -6,7 +6,7 @@
 	import { ApiError, dnsDomain, dnsAdblockCheck, dnsBlock, dnsAllow } from "$lib/api/client";
 	import type { AdblockCheckResponse, DnsDomainResponse } from "$lib/api/types";
 	import { formatTimeAgo } from "$lib/utils/format";
-	import { createSequence, errorMessage } from "$lib/utils";
+	import { createSequence, errorMessage, formatNumber } from "$lib/utils";
 	import { Button } from "$lib/components/ui/button";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import StatusLine from "$lib/components/StatusLine.svelte";
@@ -253,9 +253,9 @@
 									{/if}
 								</div>
 								<div class="flex shrink-0 flex-col items-end text-xs tabular-nums">
-									<span>{c.total.toLocaleString()} {c.total === 1 ? "query" : "queries"}</span>
+									<span>{formatNumber(c.total)} {c.total === 1 ? "query" : "queries"}</span>
 									<span class="text-muted-foreground">
-										{#if c.blocked > 0}<span class="text-danger">{c.blocked.toLocaleString()} blocked</span> · {/if}{formatTimeAgo(c.last_seen).toLowerCase()}
+										{#if c.blocked > 0}<span class="text-danger">{formatNumber(c.blocked)} blocked</span> · {/if}{formatTimeAgo(c.last_seen).toLowerCase()}
 									</span>
 								</div>
 							</li>

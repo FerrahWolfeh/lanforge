@@ -158,8 +158,8 @@
 				{/if}
 			{/if}
 			<HelpPopover
-				title="Zero-Copy Reversed-FST Filtering Architecture"
-				description="High-performance domain sinkhole evaluation (~0.2µs wire latency) across three operational tiers."
+				title="How filtering works"
+				description="Your own rules are checked first, then the blocklists."
 				contentClass="w-80 sm:w-[460px]"
 			>
 				{#snippet children()}
@@ -167,23 +167,23 @@
 						<div class="flex flex-col gap-0.5 border-l-2 border-success/80 pl-2.5">
 							<span class="font-semibold text-foreground flex items-center gap-1.5">
 								<span class="size-1.5 rounded-full bg-success"></span>
-								Tier 1: In-Memory Overrides & Exceptions
+								Your rules
 							</span>
-							<span>User custom rules and <code class="text-primary font-mono font-medium">@@</code> exceptions evaluated in-memory with priority override and <code class="text-warning font-mono font-medium">$important</code> handling.</span>
+							<span>Allow and block rules, including <code class="text-primary font-mono font-medium">@@</code> exceptions and <code class="text-warning font-mono font-medium">$important</code>.</span>
 						</div>
 						<div class="flex flex-col gap-0.5 border-l-2 border-border pl-2.5">
 							<span class="font-semibold text-foreground flex items-center gap-1.5">
 								<span class="size-1.5 rounded-full bg-muted"></span>
-								Tier 2: Zero-Copy Mmap Reversed FST
+								Blocklists
 							</span>
-							<span>Finite State Transducer on disk (<code class="text-foreground font-mono">blocklist.fst</code>). Traverses reversed labels (<code class="text-foreground font-mono">com.doubleclick</code>) for deterministic suffix & exact matching in ~0.2µs with zero heap bloat.</span>
+							<span>The downloaded lists are compiled into one file (<code class="text-foreground font-mono">blocklist.fst</code>) that matches a domain and its parent domains.</span>
 						</div>
 						<div class="flex flex-col gap-0.5 border-l-2 border-border pl-2.5">
 							<span class="font-semibold text-foreground flex items-center gap-1.5">
 								<span class="size-1.5 rounded-full bg-muted"></span>
-								Tier 3: Incremental HTTP Manifest Cache
+								List updates
 							</span>
-							<span>Per-source ETag & Last-Modified conditional downloads. Merges sorted lists via streaming multi-way k-merge, skipping unchanged sources entirely.</span>
+							<span>A list is downloaded again only when its source has changed.</span>
 						</div>
 					</div>
 				{/snippet}
@@ -255,7 +255,7 @@
 					onclick={handleReloadLists}
 					disabled={reloadingLists}
 					class="gap-1.5 text-xs h-8"
-					title="Trigger background download & compilation of all blocklists"
+					title="Download and rebuild all blocklists now"
 				>
 					<RefreshCwIcon
 						class="size-3.5 {reloadingLists ? 'animate-spin text-primary' : ''}"
@@ -271,7 +271,7 @@
 					size="sm"
 					onclick={() => (settingsOpen = true)}
 					class="gap-1.5 text-xs h-8"
-					title="Configure sinkhole policy, custom IPs, and automated refresh schedule"
+					title="Answers for blocked domains and the list refresh schedule"
 				>
 					<SettingsIcon class="size-3.5" />
 					Settings

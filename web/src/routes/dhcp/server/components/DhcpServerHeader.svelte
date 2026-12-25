@@ -1,19 +1,15 @@
 <script lang="ts">
 	import { Button } from "$lib/components/ui/button";
-	import { Badge } from "$lib/components/ui/badge";
-	import SlidersIcon from "@lucide/svelte/icons/sliders";
 	import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
 	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 
 	let {
-		isDirty = false,
 		loading = false,
 		reconciling = false,
 		// Reconcile is hidden when left out (the session may not do it). Saving is the save bar's.
 		onReconcile,
 		onRefresh = () => {},
 	}: {
-		isDirty?: boolean;
 		loading?: boolean;
 		reconciling?: boolean;
 		onReconcile?: () => void;
@@ -21,55 +17,31 @@
 	} = $props();
 </script>
 
-<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-muted/30 border rounded-lg p-4">
-	<div class="flex items-center gap-3">
-		<div class="p-2.5 rounded-lg bg-primary/10 text-primary shrink-0">
-			<SlidersIcon class="size-6" />
-		</div>
-		<div>
-			<div class="flex items-center gap-2">
-				<h2 class="text-lg font-bold tracking-tight">DHCP Server Options</h2>
-				{#if isDirty}
-					<Badge
-						variant="outline"
-						class="text-warning border-warning/30 bg-warning/10 text-xs font-semibold"
-					>
-						Unsaved Changes
-					</Badge>
-				{/if}
-			</div>
-			<p class="text-xs text-muted-foreground mt-0.5">
-				Global parameters broadcasted to all DHCP clients on your network link.
-			</p>
-		</div>
-	</div>
+<div class="flex flex-wrap items-center justify-end gap-2">
+	{#if onReconcile}
+	<Button
+		variant="outline"
+		size="sm"
+		onclick={onReconcile}
+		disabled={reconciling || loading}
+		title="Check dynamic leases against the current subnet and pools, and ask devices outside them to renew"
+		class="h-8 text-xs"
+	>
+		<ShieldCheckIcon
+			class={`size-3.5 mr-1.5 ${reconciling ? "animate-spin text-primary" : "text-muted-foreground"}`}
+		/>
+		{reconciling ? "Checking..." : "Reconcile Leases"}
+	</Button>
+	{/if}
 
-	<div class="flex flex-wrap items-center gap-2">
-		{#if onReconcile}
-		<Button
-			variant="outline"
-			size="sm"
-			onclick={onReconcile}
-			disabled={reconciling || loading}
-			title="Audit active dynamic leases against current subnet & pools (RFC 3203 ForceRenew)"
-			class="h-8 text-xs"
-		>
-			<ShieldCheckIcon
-				class={`size-3.5 mr-1.5 ${reconciling ? "animate-spin text-primary" : "text-muted-foreground"}`}
-			/>
-			{reconciling ? "Auditing..." : "Reconcile Leases"}
-		</Button>
-		{/if}
-
-		<Button
-			variant="outline"
-			size="sm"
-			onclick={onRefresh}
-			disabled={loading || reconciling}
-			class="h-8 text-xs"
-		>
-			<RefreshCwIcon class={`size-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
-			Refresh
-		</Button>
-	</div>
+	<Button
+		variant="outline"
+		size="sm"
+		onclick={onRefresh}
+		disabled={loading || reconciling}
+		class="h-8 text-xs"
+	>
+		<RefreshCwIcon class={`size-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
+		Refresh
+	</Button>
 </div>

@@ -282,7 +282,7 @@
 		{#snippet badge()}
 			<HelpPopover
 				title="Firewall Architecture & Safety"
-				description="How network zones, kernel packet filtering, and safety rollbacks work in Lanforge."
+				description="Zones, the traffic matrix and safe apply."
 			>
 				<div class="flex flex-col gap-2 text-xs text-muted-foreground leading-relaxed">
 					<p>
@@ -292,7 +292,7 @@
 						<strong class="text-foreground">Traffic Matrix:</strong> Control routed forwarding between zones with one-click toggles.
 					</p>
 					<p>
-						<strong class="text-foreground">Safe 3-Way Apply:</strong> Changes are verified first with <em>Review & Apply</em>. Committing starts an automatic 20-second rollback timer: if network access drops, previous rules are restored to prevent lockouts.
+						<strong class="text-foreground">Safe apply:</strong> Changes are verified first with <em>Review & Apply</em>. Committing starts an automatic 20-second rollback timer: if network access drops, previous rules are restored to prevent lockouts.
 					</p>
 				</div>
 			</HelpPopover>
@@ -491,7 +491,7 @@
 								/>
 							</div>
 							<p class="text-xs text-muted-foreground leading-relaxed">
-								General packet filtering and zone policies are left to your host system firewall. Lanforge keeps PPPoE Flowtable hardware fast-path and TCP MSS clamping active without interference.
+								General packet filtering and zone policies are left to your host system firewall. Lanforge keeps PPPoE flow offload and TCP MSS clamping on.
 							</p>
 						</div>
 					</div>
@@ -515,7 +515,7 @@
 				<div class="flex flex-col gap-1 max-w-md">
 					<h3 class="text-base font-semibold text-foreground">Firewall Management Disabled</h3>
 					<p class="text-xs text-muted-foreground leading-relaxed">
-						Lanforge will not create or maintain any nftables tables or rules in the kernel dataplane. Select <strong>Full Router</strong> or <strong>Minimal Helper</strong> above and click "Review & Apply" to enable firewall orchestration.
+						Lanforge will not create or maintain any nftables tables or rules. Select <strong>Full Router</strong> or <strong>Minimal Helper</strong> above and click "Review & Apply" to enable firewall orchestration.
 					</p>
 				</div>
 			</Card.Root>

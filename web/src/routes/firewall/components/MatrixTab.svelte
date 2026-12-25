@@ -51,7 +51,7 @@
 							<strong class="text-foreground">Source → Destination:</strong> Each cell determines if packets entering from the row zone are permitted to route into the column zone.
 						</p>
 						<p>
-							<strong class="text-success font-semibold">Allowed:</strong> Routed traffic traverses freely. For example, <code>internal → external</code> allows LAN clients to reach the Internet.
+							<strong class="text-success font-semibold">Allowed:</strong> Routed traffic passes. For example, <code>internal → external</code> allows LAN clients to reach the Internet.
 						</p>
 						<p>
 							<strong class="text-foreground font-semibold">Blocked:</strong> Routed packets are dropped by default. For example, <code>external → internal</code> blocks incoming connections from the Internet.

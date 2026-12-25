@@ -383,7 +383,7 @@
 	>
 		<Dialog.Header class="sr-only">
 			<Dialog.Title>Command Palette</Dialog.Title>
-			<Dialog.Description>Quickly navigate pages and execute system actions</Dialog.Description>
+			<Dialog.Description>Go to a page or run an action</Dialog.Description>
 		</Dialog.Header>
 
 		<!-- Input Box -->

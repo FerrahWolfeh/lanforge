@@ -282,7 +282,7 @@
 	<TrafficActivityChart
 		loading={loadingData}
 		showDnsToggle={true}
-		title="Real-Time Bandwidth & Throughput"
+		showConntrack={false}
 		{analyticsData}
 		{statusData}
 		{telemetryData}

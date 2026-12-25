@@ -39,12 +39,10 @@
 </script>
 
 <div class="flex flex-col gap-6 w-full">
-	<!-- Real-Time Bandwidth & Throughput Chart -->
+	<!-- Bandwidth chart -->
 	<TrafficActivityChart
 		telemetryData={telemetry}
 		trafficStatus={status}
-		title="Live Traffic & Throughput Stream"
-		description="Continuous instantaneous throughput sampled every 2.5 seconds directly from the kernel"
 		{loading}
 	/>
 

@@ -89,7 +89,7 @@
 			<Label for="gateway_ip">Upstream Default Gateway IP</Label>
 			<Input id="gateway_ip" bind:value={systemGateway} placeholder="192.168.1.1" />
 			<p class="text-xs text-muted-foreground mt-1">
-				LAN clients will route internet traffic through this IP while Lanforge orchestrates DHCP and local DNS.
+				LAN clients will route internet traffic through this IP while Lanforge provides DHCP and local DNS.
 			</p>
 		</div>
 	{:else}

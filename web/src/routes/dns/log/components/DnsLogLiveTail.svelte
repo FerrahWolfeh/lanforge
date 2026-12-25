@@ -232,9 +232,9 @@
 						<Table.Cell colspan={7} class="h-44 text-center">
 							<div class="flex flex-col items-center justify-center gap-2 text-muted-foreground">
 								<RadioIcon class="size-7 text-primary/40 animate-pulse" />
-								<p class="text-sm font-medium">Listening for real-time DNS queries...</p>
+								<p class="text-sm font-medium">Waiting for DNS queries...</p>
 								<p class="text-xs text-muted-foreground/80">
-									Incoming network resolutions will stream live into this view buffer.
+									New queries appear here.
 								</p>
 							</div>
 						</Table.Cell>

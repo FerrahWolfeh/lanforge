@@ -12,6 +12,13 @@ export type WithoutChildren<T> = T extends { children?: any } ? Omit<T, "childre
 export type WithoutChildrenOrChild<T> = WithoutChildren<WithoutChild<T>>;
 export type WithElementRef<T, U extends HTMLElement = HTMLElement> = T & { ref?: U | null };
 
+const numberFormat = new Intl.NumberFormat("en-US");
+
+/** A count with the UI's own (English) digit grouping, whatever the browser's locale. */
+export function formatNumber(value: number): string {
+	return numberFormat.format(value);
+}
+
 export * from "./utils/format";
 export * from "./utils/polling";
 export * from "./utils/timers";

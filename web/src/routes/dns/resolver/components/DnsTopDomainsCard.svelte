@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatNumber } from "$lib/utils";
 	import * as Card from "$lib/components/ui/card";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import * as Empty from "$lib/components/ui/empty";
@@ -181,7 +182,7 @@
 								<span
 									class="font-mono text-xs font-bold text-foreground"
 								>
-									{item.count.toLocaleString()} queries
+									{formatNumber(item.count)} queries
 								</span>
 								<span
 									class="text-xs font-mono text-muted-foreground"
