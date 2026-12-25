@@ -14,6 +14,7 @@ use lanforge_core::context::LanforgeContext;
 use lanforge_core::context::dns_handle::DnsHandle;
 use lanforge_core::context::state::State;
 use lanforge_core::service::{AsyncService, ServiceHandle};
+use lanforge_core::setup::PendingSetup;
 use lanforge_db::config::DatabaseConfig;
 use lanforge_db::worker::DbWorker;
 use lanforge_db::{LanforgeDb, LogDb};
@@ -222,6 +223,7 @@ fn valid_setup_payload() -> SetupPayload {
 #[tokio::test]
 async fn bad_user_token_and_setup_input_is_refused() {
     let client = test_client_with_storage().await;
+    client.ctx.provide_shared(Arc::new(PendingSetup::default()));
 
     let mut payload = valid_setup_payload();
     payload.admin_username = "   ".to_string();

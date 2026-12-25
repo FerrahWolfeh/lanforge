@@ -1,6 +1,6 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lanforge_api::api::{
@@ -9,9 +9,9 @@ use lanforge_api::api::{
 };
 use lanforge_api::config_file::{
     AdblockFile, AdblockSettings, ConfigFile, DhcpSettings, DnsFile, DnsSettings, FirewallFile,
-    NamedUpstream, RaFile, SecretsFile, write_toml_atomically,
+    NamedUpstream, RaFile, SecretsFile, SecretsState, write_secrets_text, write_toml_atomically,
 };
-use lanforge_core::context::ConfigPatch;
+use lanforge_core::setup::PendingSetup;
 use lanforge_crypto::{hash_password, stable_id_or_hash};
 use lanforge_db_core::Stores;
 use lanforge_types::auth::UserRole;
@@ -27,7 +27,7 @@ use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig};
 use lanforge_types::network::{Ipv6Prefix, is_ula};
 use pnet::datalink::interfaces;
 use pnet::ipnetwork::IpNetwork;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::ClientContext;
 
@@ -35,21 +35,7 @@ impl ClientContext {
     /// Inspects the host environment to report first-run readiness and discovered network interfaces.
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_setup_status(&self) -> Response {
-        let is_provisioned = if let Some(storage) = self.ctx.storage_handle() {
-            let prov = storage
-                .call(|s: &Stores| s.db().is_provisioned())
-                .await
-                .unwrap_or(false);
-            let has_users = storage
-                .call(|s: &Stores| s.auth().list_users())
-                .await
-                .map(|u| !u.is_empty())
-                .unwrap_or(false);
-            prov || has_users
-        } else {
-            false
-        };
-        let first_run = !is_provisioned;
+        let first_run = self.ctx.get_shared::<PendingSetup>().is_some();
 
         let status = self.ctx.get_status();
         let detected_lan_iface = status
@@ -113,7 +99,7 @@ impl ClientContext {
 
         Response::SetupStatus(Box::new(SetupStatusResponse {
             first_run,
-            is_provisioned,
+            is_provisioned: !first_run,
             detected_lan_iface,
             detected_gateway,
             detected_subnet_mask,
@@ -125,29 +111,23 @@ impl ClientContext {
     /// Atomically applies the initial configuration payload submitted by the setup wizard.
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_setup(&self, payload: SetupPayload) -> Response {
+        let Some(pending) = self.ctx.get_shared::<PendingSetup>() else {
+            return Response::Rejected {
+                error: "Lanforge is already set up on this machine".to_string(),
+            };
+        };
+        if self.ctx.is_recovery_mode() {
+            return Response::Rejected {
+                error: "The database could not be opened, so nothing would be kept: fix it and \
+                        restart lanforge before setup"
+                    .to_string(),
+            };
+        }
         let Some(storage) = self.ctx.storage_handle() else {
             return Response::Unavailable {
                 error: "Storage service not available".into(),
             };
         };
-
-        // Fails closed: an unreadable flag or user table must not reopen first-run setup.
-        let prov = storage.call(|s: &Stores| s.db().is_provisioned()).await;
-        let users = storage.call(|s: &Stores| s.auth().list_users()).await;
-        let is_provisioned = match (prov, users) {
-            (Ok(prov), Ok(users)) => prov || !users.is_empty(),
-            _ => {
-                return Response::Error {
-                    error: "persistence unavailable".to_string(),
-                };
-            }
-        };
-        if is_provisioned || self.ctx.is_recovery_mode() {
-            return Response::Rejected {
-                error: "Forbidden: Initial onboarding setup has already been completed and locked."
-                    .to_string(),
-            };
-        }
 
         let username = payload.admin_username.trim().to_lowercase();
         if username.is_empty() {
@@ -167,40 +147,41 @@ impl ClientContext {
             .as_secs() as i64;
         let password_hash = hash_password(&payload.admin_password);
 
-        // 1. Create or update root admin user in database
-        let u_clone = username.clone();
-        let pass_clone = password_hash.clone();
-        if let Err(e) = storage
+        let Some(target_path) = self.ctx.config_path() else {
+            return Response::Error {
+                error: "The configuration file path is not known".to_string(),
+            };
+        };
+
+        // 1. Create the admin, or give an existing one the new password (a machine that lost
+        // its configuration file keeps its users).
+        let (name, hash) = (username.clone(), password_hash.clone());
+        let saved = storage
             .call(move |s: &Stores| {
                 s.auth()
-                    .create_user(&u_clone, &pass_clone, UserRole::Admin, now)
+                    .create_user(&name, &hash, UserRole::Admin, now)
+                    .map(drop)
+                    .or_else(|_| {
+                        s.auth().update_user_password(&name, &hash, now)?;
+                        s.auth().update_user_role(&name, UserRole::Admin, now)
+                    })
             })
-            .await
-        {
-            // If user already exists, update password
-            let u_clone2 = username.clone();
-            let pass_clone2 = password_hash.clone();
-            let _ = storage
-                .call(move |s: &Stores| s.auth().update_user_password(&u_clone2, &pass_clone2, now))
-                .await;
-            info!("Setup: updated existing admin credentials ({e})");
+            .await;
+        if let Err(e) = saved {
+            error!("Setup: could not save the administrator: {e}");
+            return Response::Error {
+                error: "Could not save the administrator account".to_string(),
+            };
         }
 
-        // 2. Persist to API password hash file if directory is accessible
-        let hash_paths = ["/etc/lanforge/api_password.hash", "api_password.hash"];
-        for path in hash_paths {
-            if let Some(parent) = Path::new(path).parent()
-                && parent.exists()
-                && fs::write(path, format!("{password_hash}\n")).is_ok()
-            {
-                info!("Setup: wrote password hash to {path}");
-                break;
-            }
+        // 2. The password hash file beside the configuration: the login of last resort when the
+        // database does not open.
+        let hash_path = target_path.with_file_name("api_password.hash");
+        if let Err(e) = write_secrets_text(&hash_path, &format!("{password_hash}\n")) {
+            warn!("Setup: could not write {}: {e}", hash_path.display());
         }
 
         // 3. Configure DHCPv4 & DHCPv6 Pools and Options
-        let mut patch = ConfigPatch::new();
-
         let router_ip = payload.dhcp_router.unwrap_or(payload.lan_ip);
         let subnet_mask = payload.subnet_mask;
         let mut opts = self.ctx.get_dhcp_options();
@@ -260,10 +241,6 @@ impl ClientContext {
             domains: vec![payload.domain_name.clone()],
             lifetime: Some(600),
         }];
-        patch = patch
-            .with_ra_prefixes(prefixes.clone())
-            .with_ra_dnssl(dnssl.clone());
-        // File-owned: written with the rest of the setup TOML below.
         let (ra_enabled, managed, other_config) = payload
             .ra
             .as_ref()
@@ -301,7 +278,6 @@ impl ClientContext {
                 }
             }
         }
-        patch = patch.with_dns_upstreams(upstreams.clone());
 
         let mut adblock_sources = if payload.adblock_sources.is_empty() {
             vec![
@@ -346,35 +322,17 @@ impl ClientContext {
             sources: adblock_sources,
             ..Default::default()
         };
-        patch = patch
-            .with_dns_adblock(adblock.config.clone())
-            .with_dns_adblock_urls(adblock.global_sources().cloned().collect());
 
         // 6. Configure WAN / Uplink
-        if let Some(ref wan) = payload.wan {
-            match wan {
-                SetupWanConfig::Pppoe { .. } => {
-                    // File-owned: written with the rest of the setup TOML below.
-                    if let Some(pppoe_cfg) = setup_pppoe_config(&payload) {
-                        patch = patch.with_pppoe(pppoe_cfg);
-                    }
-                }
-                SetupWanConfig::SystemGateway { gateway_ip } => {
-                    opts.v4.router = Some(*gateway_ip);
-                }
-            }
+        if let Some(SetupWanConfig::SystemGateway { gateway_ip }) = &payload.wan {
+            opts.v4.router = Some(*gateway_ip);
         }
 
-        // File-owned: written with the rest of the setup TOML below.
         let dhcp = DhcpSettings {
             options: opts,
             v4_pools: vec![v4_pool],
             v6_pools: vec![v6_pool],
         };
-        patch = patch
-            .with_dhcp_options(dhcp.options.clone())
-            .with_dhcp_v4_pools(dhcp.v4_pools.clone())
-            .with_dhcp_v6_pools(dhcp.v6_pools.clone());
 
         // 7. Seed initial Firewall configuration
         let wan_interface = if let Some(ref wan) = payload.wan {
@@ -432,62 +390,39 @@ impl ClientContext {
                 to: "external".into(),
             });
         }
-        // File-owned: written with the rest of the setup TOML below.
-        patch = patch.with_firewall(initial_firewall.clone());
-        self.ctx.apply_config(patch);
 
-        // 8. Write complete declarative TOML file atomically to authoritative path
-        let target_path = self.resolve_config_path().unwrap_or_else(|| {
-            let etc = PathBuf::from("/etc/lanforge/lanforge.toml");
-            if etc.parent().is_some_and(|p| p.exists())
-                || fs::create_dir_all("/etc/lanforge").is_ok()
-            {
-                etc
-            } else {
-                PathBuf::from("lanforge.toml")
-            }
-        });
-
-        let toml_content = generate_setup_toml(
+        // 8. Everything the daemon must keep goes to disk before the configuration file: that
+        // file is what says "set up", so a failure on the way leaves setup open.
+        let _ = self.flush_now().await;
+        let pppoe = setup_pppoe_config(&payload);
+        let written = generate_setup_toml(
             &payload,
+            pppoe.as_ref(),
             &initial_firewall,
             &dhcp,
             &ra,
             &upstreams,
             &adblock,
-        );
-
-        if let Err(e) = write_toml_atomically(&target_path, &toml_content) {
-            error!(
-                "Setup: Failed to write configuration to {}: {e}",
-                target_path.display()
-            );
-        } else {
-            info!(
-                "Setup: Successfully generated and wrote configuration to {}",
-                target_path.display()
-            );
-            if let Some(pppoe) = setup_pppoe_config(&payload) {
+        )
+        .and_then(|toml| {
+            if let Some(pppoe) = pppoe {
+                if let SecretsState::SetAside(reason) = SecretsFile::load(&target_path) {
+                    return Err(reason);
+                }
                 let mut secrets = SecretsFile::default();
                 secrets.pppoe.password = Some(pppoe.password);
-                if let Err(e) = secrets.write(&target_path) {
-                    error!("Setup: Failed to write the PPPoE password to secrets.toml: {e}");
-                }
+                secrets.write(&target_path).map_err(|e| e.to_string())?;
             }
-            self.ctx.set_config_path(&target_path);
-            self.ctx.set_config_writable(true);
+            write_toml_atomically(&target_path, &toml).map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            error!("Setup: could not write {}: {e}", target_path.display());
+            return Response::Error {
+                error: format!("Could not write {}: {e}", target_path.display()),
+            };
         }
-
-        // 9. Permanently mark system as provisioned
-        if let Err(e) = storage
-            .call(|s: &Stores| s.db().set_provisioned(true))
-            .await
-        {
-            error!("Setup: failed to set provisioned flag: {e}");
-        }
-
-        // Flush all persisted changes and live config to disk immediately
-        let _ = self.flush_now().await;
+        info!("Setup: configuration written to {}", target_path.display());
+        pending.finish();
 
         Response::Setup(Box::new(SetupResponse {
             success: true,
@@ -545,17 +480,17 @@ fn setup_pppoe_config(payload: &SetupPayload) -> Option<PppoeConfig> {
 
 fn generate_setup_toml(
     payload: &SetupPayload,
+    pppoe: Option<&PppoeConfig>,
     firewall: &FirewallConfig,
     dhcp: &DhcpSettings,
     ra: &RaServerConfig,
     upstreams: &[UpstreamTarget],
     adblock: &AdblockSettings,
-) -> String {
+) -> Result<String, String> {
     let mut cfg = ConfigFile::default();
     cfg.system.iface = payload.lan_iface.clone();
     cfg.system.search_domains = vec![payload.domain_name.clone()];
     cfg.system.debounce_secs = Some(2);
-    cfg.system.auto_provision = true;
 
     // DHCP and TFTP: what setup applies.
     cfg.set_dhcp_settings(dhcp);
@@ -582,11 +517,11 @@ fn generate_setup_toml(
     cfg.firewall = FirewallFile::from_config(firewall);
 
     // PPPoE: the same value the daemon applies, so the file holds every field.
-    if let Some(pppoe) = setup_pppoe_config(payload) {
-        cfg.pppoe = pppoe;
+    if let Some(pppoe) = pppoe {
+        cfg.pppoe = pppoe.clone();
     }
 
-    cfg.render_full().unwrap_or_default()
+    cfg.render_full().map_err(|e| e.to_string())
 }
 
 fn detect_system_gateway() -> Option<Ipv4Addr> {

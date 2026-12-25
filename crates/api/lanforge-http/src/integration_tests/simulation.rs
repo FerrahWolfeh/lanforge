@@ -71,7 +71,7 @@ async fn test_http_simulation_basic() {
     }
 
     let client = default_http_client();
-    let uri: hyper::Uri = format!("http://127.0.0.1:{port}/api/v1/status")
+    let uri: hyper::Uri = format!("http://127.0.0.1:{port}/api/v1/auth/status")
         .parse()
         .unwrap();
     let req = hyper::Request::builder()

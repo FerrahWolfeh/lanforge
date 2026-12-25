@@ -58,6 +58,7 @@ pub mod error;
 pub mod logging;
 pub mod macros;
 pub mod service;
+pub mod setup;
 
 pub use lanforge_types as types;
 

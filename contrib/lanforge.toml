@@ -20,8 +20,7 @@
 # [system] — identity and settings shared across network services
 # Defaults: iface is auto-detected; ula_prefix names the ULA the admin put on the
 # LAN interface (absent: RA finds it there; lanforge never generates one);
-# debounce_secs = 2; search_domains is empty; auto_provision and
-# allow_unprivileged are false.
+# debounce_secs = 2; search_domains is empty; allow_unprivileged is false.
 # tls_cert / tls_key are inherited by HTTP and DNS services when they need TLS.
 # ------------------------------------------------------------------------------
 [system]
@@ -31,7 +30,6 @@ search_domains = ["lan", "home.arpa"]
 # debounce_secs = 2
 # tls_cert = "/etc/lanforge/certs/lanforge.crt"
 # tls_key = "/etc/lanforge/certs/lanforge.key"
-# auto_provision = false
 # allow_unprivileged = false
 
 # ------------------------------------------------------------------------------

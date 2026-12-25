@@ -17,6 +17,7 @@ use axum::{
     Router,
     body::Body,
     http::{HeaderMap, Request, StatusCode, header},
+    middleware::map_request,
 };
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
@@ -24,6 +25,7 @@ use lanforge_api::api::DnsQueryLogEntry;
 use lanforge_core::bus::{DnsEvent, EventBus, LanforgeEvent};
 use lanforge_core::context::{LanforgeContext, state::State as CoreState};
 use lanforge_core::service::{AsyncService, ServiceHandle};
+use lanforge_core::setup::PendingSetup;
 use lanforge_db::worker::DbWorker;
 use lanforge_db::{
     DatabaseStore, UserStore, config::DatabaseConfig, engine::LanforgeDb, log_engine::LogDb, redb,
@@ -57,8 +59,7 @@ fn password_hash() -> String {
         .clone()
 }
 
-/// A router over an app with no session of its own: the routes are open (`make_state(false)`)
-/// or locked behind the password (`make_state(true)`), and every request is unauthenticated.
+/// An app whose requests are made by a signed-in, re-authenticated admin.
 struct TestApp {
     router: Router,
 }
@@ -69,6 +70,32 @@ fn build_router(state: AppState) -> Router {
     Router::new()
         .nest("/api", api_router(&state))
         .with_state(state)
+}
+
+/// [`build_router`] for tests about something else than access: every request carries the
+/// credentials of an `admin` it creates.
+fn admin_router(state: AppState) -> Router {
+    let admin = state
+        .db
+        .create_user("admin", "unused", UserRole::Admin, 0)
+        .unwrap();
+    let session = state
+        .auth
+        .generate_token(&admin.username, "admin", admin.updated_at)
+        .unwrap();
+    let elevation = state
+        .auth
+        .generate_elevation_token(&admin.username, "admin")
+        .unwrap();
+    build_router(state).layer(map_request(move |mut req: Request<Body>| {
+        let headers = req.headers_mut();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {session}").parse().unwrap(),
+        );
+        headers.insert("x-lanforge-elevation", elevation.parse().unwrap());
+        async move { req }
+    }))
 }
 
 pub(super) async fn make_state(with_auth: bool) -> AppState {
@@ -106,13 +133,13 @@ pub(super) async fn make_state(with_auth: bool) -> AppState {
 }
 
 impl TestApp {
-    async fn no_auth() -> Self {
+    async fn as_admin() -> Self {
         Self::new(make_state(false).await)
     }
 
     fn new(state: AppState) -> Self {
         Self {
-            router: build_router(state),
+            router: admin_router(state),
         }
     }
 
@@ -485,10 +512,12 @@ async fn test_auth_fails_closed_when_the_user_store_is_unreadable() {
     let db = in_memory_db();
     break_table(&db, "users");
     break_table(&db, "meta");
-    let router = build_router(bare_state(&db));
+    let state = bare_state(&db);
+    state.ctx.provide_shared(Arc::new(PendingSetup::default()));
+    let router = build_router(state);
     assert_eq!(
         status_of(&router, "GET", "/api/v1/status", None).await,
-        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::UNAUTHORIZED,
         "never served unauthenticated"
     );
     assert!(auth_status_required(&router).await);
@@ -499,6 +528,7 @@ async fn test_auth_fails_closed_when_the_user_store_is_unreadable() {
     // Recovery mode: the persistent DB did not open, an empty in-memory one stands in.
     let db = in_memory_db();
     let state = bare_state(&db);
+    state.ctx.provide_shared(Arc::new(PendingSetup::default()));
     state.ctx.set_recovery_mode(true);
     let router = build_router(state);
     assert_eq!(
@@ -652,7 +682,6 @@ async fn test_change_password_contract() {
     // A user table that cannot be written is unavailable, not a wrong password.
     let db = in_memory_db();
     let (state, session) = state_with_admin(&db);
-    state.auth.set_has_users(true);
     break_table(&db, "users");
     let router = build_router(state);
     let status = change_password(
@@ -906,7 +935,7 @@ async fn test_password_changes_and_deletions_end_sessions() {
 /// serde refuses is 422, a refused change (`Response::Rejected`) is 400, what is not there 404.
 #[tokio::test]
 async fn test_bad_input_maps_to_4xx_never_500() {
-    let app = TestApp::no_auth().await;
+    let app = TestApp::as_admin().await;
     let reverse = "/api/v1/dns/reverse-resolvers";
     let (status, _) = app
         .post(
@@ -1151,7 +1180,7 @@ async fn test_bad_input_maps_to_4xx_never_500() {
 /// A service that is not running (here: no DNS engine) is a 503 the client can retry, not a 500.
 #[tokio::test]
 async fn a_service_that_is_not_running_is_a_503() {
-    let app = TestApp::no_auth().await;
+    let app = TestApp::as_admin().await;
     for uri in ["/api/v1/dns/cache", "/api/v1/dns/cache/stats"] {
         let (status, body) = app.get(uri).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
@@ -1162,7 +1191,7 @@ async fn a_service_that_is_not_running_is_a_503() {
 /// removes by the rule's content instead.
 #[tokio::test]
 async fn test_dns_rewrite_remove_works_for_a_javascript_client() {
-    let app = TestApp::no_auth().await;
+    let app = TestApp::as_admin().await;
     for rule in [
         json!({"domain": "nas.lan", "rtype": "A", "answer": "192.168.1.10"}),
         json!({"domain": "tv.lan", "rtype": "DEVICE", "answer": "dev:tv|192.168.1.20"}),
@@ -1206,7 +1235,7 @@ async fn test_dns_rewrite_remove_works_for_a_javascript_client() {
 #[cfg(feature = "adblock")]
 #[tokio::test]
 async fn adblock_config_null_clears_a_blocking_address_and_absent_keeps_it() {
-    let app = TestApp::no_auth().await;
+    let app = TestApp::as_admin().await;
     let set = |body: Value| {
         let app = &app;
         async move {
@@ -1245,7 +1274,7 @@ async fn adblock_config_null_clears_a_blocking_address_and_absent_keeps_it() {
 #[cfg(feature = "adblock")]
 #[tokio::test]
 async fn test_adblock_rule_by_text_works_for_a_javascript_client() {
-    let app = TestApp::no_auth().await;
+    let app = TestApp::as_admin().await;
     let (status, body) = app
         .post(
             "/api/v1/dns/adblock/rules",
@@ -1308,7 +1337,7 @@ async fn test_adblock_rule_by_text_works_for_a_javascript_client() {
 async fn the_live_dns_log_carries_repeats() {
     let state = make_state(false).await;
     let ctx = state.ctx.clone();
-    let router = build_router(state);
+    let router = admin_router(state);
     let req = Request::builder()
         .uri("/api/v1/dns/logs?follow=true")
         .body(Body::empty())
@@ -1375,7 +1404,7 @@ async fn toml_export_is_the_config_file() {
     }
 
     // No config file (memory only): the TOML export has nothing to hand out.
-    let (toml_status, _, _) = TestApp::no_auth()
+    let (toml_status, _, _) = TestApp::as_admin()
         .await
         .get_raw("/api/v1/config?format=toml")
         .await;
@@ -1456,7 +1485,7 @@ async fn test_api_json_is_gzipped_for_clients_that_accept_it() {
             .collect(),
         ..Default::default()
     });
-    let router = build_router(state);
+    let router = admin_router(state);
     let fetch = |path: &'static str, accept: Option<&'static str>| {
         let router = router.clone();
         async move {
@@ -1677,7 +1706,7 @@ async fn test_login_guessing_is_throttled_per_client() {
 /// own before it reads anything else.
 #[tokio::test]
 async fn every_answer_names_the_daemon_build() {
-    let open = TestApp::no_auth().await;
+    let open = TestApp::as_admin().await;
     let (status, _, headers) = open.get_raw("/api/v1/status").await;
     assert_eq!(status, StatusCode::OK);
     let token = headers[lanforge_api::BUILD_HEADER].to_str().unwrap();
@@ -1686,7 +1715,9 @@ async fn every_answer_names_the_daemon_build() {
         Some(env!("CARGO_PKG_VERSION").to_string())
     );
 
-    let locked = TestApp::new(make_state(true).await);
+    let locked = TestApp {
+        router: build_router(make_state(true).await),
+    };
     let (status, _, headers) = locked.get_raw("/api/v1/status").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(headers.contains_key(lanforge_api::BUILD_HEADER));
@@ -1821,7 +1852,7 @@ async fn test_log_level_contract() {
 }
 
 #[tokio::test]
-async fn test_setup_http_maps_rejected_to_400_and_a_missing_storage_to_503() {
+async fn setup_over_http_is_open_only_to_a_new_machine() {
     use lanforge_core::service::{AsyncService, ServiceHandle};
     use lanforge_db::LogDb;
     use lanforge_db::config::DatabaseConfig;
@@ -1832,13 +1863,30 @@ async fn test_setup_http_maps_rejected_to_400_and_a_missing_storage_to_503() {
     // 1. Without a storage worker, handle_setup returns Response::Unavailable -> HTTP 503.
     let db = in_memory_db();
     let state = bare_state(&db);
-    let router = build_router(state);
+    let pending = Arc::new(PendingSetup::default());
+    state.ctx.provide_shared(Arc::clone(&pending));
+    let router = build_router(state.clone());
     let res = router.clone().oneshot(setup_request()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // Without a user, the rest of the API is still closed.
+    assert_eq!(
+        status_of(&router, "GET", "/api/v1/status", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // A stranger on the network must not replace an existing administrator, nor set up a
+    // machine that is not waiting for it.
+    let user = state.db.create_user("owner", "hash", UserRole::Admin, 0);
+    user.unwrap();
+    let res = router.clone().oneshot(setup_request()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let state = bare_state(&in_memory_db());
+    let res = build_router(state).oneshot(setup_request()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     // 2. With a storage worker, invalid input returns Response::Rejected -> HTTP 400.
     let db2 = in_memory_db();
     let state2 = bare_state(&db2);
+    state2.ctx.provide_shared(pending);
     let log_db = Arc::new(LogDb::open_in_memory());
     let mut worker = DbWorker::new(
         DatabaseConfig::default(),

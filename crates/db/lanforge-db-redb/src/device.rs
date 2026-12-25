@@ -16,14 +16,6 @@ impl DeviceStore for RedbDatabase {
         self.path.is_none()
     }
 
-    fn is_provisioned(&self) -> Result<bool, DbError> {
-        self.is_provisioned()
-    }
-
-    fn set_provisioned(&self, provisioned: bool) -> Result<(), DbError> {
-        self.set_provisioned(provisioned)
-    }
-
     fn load_all_devices(&self) -> Result<Vec<Device>, DbError> {
         self.read_table_or_default(TABLE_DEVICES, |table| {
             let count = table.len().unwrap_or(0) as usize;

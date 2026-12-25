@@ -11,6 +11,7 @@ use lanforge_api::config_file::{
     persist_sections, without_secrets, write_toml_atomically,
 };
 use lanforge_core::context::ConfigPatch;
+use lanforge_core::setup::PendingSetup;
 use lanforge_crypto::stable_id_or_hash;
 use lanforge_types::device::{Origin, StaticHost};
 use lanforge_types::identifiers::DeviceIdentifier;
@@ -108,6 +109,12 @@ impl ClientContext {
         sections: SectionSet,
         fill: impl FnOnce(&mut ConfigFile),
     ) -> Result<Persisted, ChangeError> {
+        if self.ctx.get_shared::<PendingSetup>().is_some() {
+            // A file with this one section would pass for a finished setup.
+            return Err(ChangeError::Rejected(
+                "lanforge is not set up yet: run `sudo lanforge setup` first".to_string(),
+            ));
+        }
         if !self.ctx.is_config_writable() {
             return Ok(Persisted::MemoryOnly);
         }

@@ -24,6 +24,7 @@ pub mod event_loop;
 pub mod logging;
 pub mod registry;
 pub mod restore;
+pub mod setup_phase;
 pub mod supervisor;
 pub mod synthetic;
 pub mod systemd_job;

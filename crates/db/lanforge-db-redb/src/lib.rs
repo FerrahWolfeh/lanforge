@@ -347,48 +347,6 @@ impl RedbDatabase {
         Ok(next)
     }
 
-    /// Checks whether the system has completed the onboarding provisioning.
-    pub fn is_provisioned(&self) -> Result<bool, DbError> {
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_META) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-
-        match table
-            .get("provisioned")
-            .map_err(|e| DbError::Backend(e.to_string()))?
-        {
-            Some(val) => Ok(val.value() == [1u8]),
-            None => Ok(false),
-        }
-    }
-
-    /// Sets the onboarding provisioning state flag.
-    pub fn set_provisioned(&self, provisioned: bool) -> Result<(), DbError> {
-        let write_txn = self
-            .begin_write()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        {
-            let mut table = write_txn
-                .open_table(TABLE_META)
-                .map_err(|e| DbError::Backend(e.to_string()))?;
-
-            let val = if provisioned { [1u8] } else { [0u8] };
-            table
-                .insert("provisioned", val.as_slice())
-                .map_err(|e| DbError::Backend(e.to_string()))?;
-        }
-        write_txn
-            .commit()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        Ok(())
-    }
-
     /// Returns the current schema version stored in the database metadata table.
     /// If unversioned, returns 0.
     pub fn schema_version(&self) -> Result<u32, DbError> {

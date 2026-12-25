@@ -59,7 +59,7 @@ pub struct CliArgs {
     #[arg(long, env = "LANFORGE_CONTROL_SOCKET")]
     pub control_socket: Option<String>,
 
-    /// Skip first-run onboarding provisioning wizard and boot directly with configured services.
+    /// With no configuration file, start on the defaults instead of waiting for setup.
     #[arg(
         long = "auto-provision",
         alias = "skip-provisioning",

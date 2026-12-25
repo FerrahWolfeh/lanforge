@@ -8,5 +8,7 @@ mod readiness_race;
 mod restore;
 #[cfg(feature = "nft")]
 mod service_state_model;
+#[cfg(feature = "uds")]
+mod setup_phase;
 mod supervisor;
 mod transport_health;

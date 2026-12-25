@@ -129,6 +129,7 @@ pub struct SystemFile {
     pub tls_cert: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
+    /// Accepted and ignored: a machine that has the file is set up.
     #[serde(default = "default_false")]
     pub auto_provision: bool,
     #[serde(default = "default_false")]

@@ -12,6 +12,7 @@ use lanforge_api::api::{
     BackupBundle, HttpDataResponse, Response as ApiResponse, SetLogLevelRequest, SystemConfigExport,
 };
 use lanforge_api_dispatch::ClientContext;
+use lanforge_core::setup::PendingSetup;
 use lanforge_types::logging::LogLevel;
 use lanforge_types::system::{ServiceAction, SetupPayload};
 use serde::Deserialize;
@@ -188,25 +189,32 @@ async fn handle_setup(
     State(state): State<AppState>,
     Json(payload): Json<SetupPayload>,
 ) -> impl IntoResponse {
-    // Fails closed: an unreadable flag or user table must not reopen first-run setup.
-    let is_provisioned = match (state.db.is_provisioned(), state.db.count_users()) {
-        (Ok(provisioned), Ok(users)) => provisioned || users > 0,
-        _ => {
+    let forbidden = |error: &str| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response()
+    };
+    if state.ctx.get_shared::<PendingSetup>().is_none() || state.ctx.is_recovery_mode() {
+        return forbidden("Lanforge is already set up. This endpoint is locked.");
+    }
+    // Nobody is logged in here: this route may create the first administrator, never touch an
+    // existing one. The control socket (root) may. Fails closed on an unreadable user table.
+    match state.db.count_users() {
+        Ok(0) => {}
+        Ok(_) => {
+            return forbidden(
+                "This machine already has an administrator. Run `sudo lanforge setup` on it.",
+            );
+        }
+        Err(_) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({ "error": "persistence unavailable" })),
             )
                 .into_response();
         }
-    };
-    if is_provisioned || state.ctx.is_recovery_mode() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Forbidden: Lanforge has already completed first-run setup. This endpoint is permanently locked."
-            })),
-        )
-            .into_response();
     }
 
     let ctx = create_client_ctx(&state);

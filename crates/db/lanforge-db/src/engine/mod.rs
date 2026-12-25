@@ -77,16 +77,6 @@ impl LanforgeDb {
         self.inner.schema_version()
     }
 
-    /// Checks whether the system has completed the initial onboarding provisioning.
-    pub fn is_provisioned(&self) -> Result<bool, DbError> {
-        self.inner.is_provisioned()
-    }
-
-    /// Sets the onboarding provisioning state flag.
-    pub fn set_provisioned(&self, provisioned: bool) -> Result<(), DbError> {
-        self.inner.set_provisioned(provisioned)
-    }
-
     /// Applies a set of config mutations atomically.
     pub fn write<R>(
         &self,

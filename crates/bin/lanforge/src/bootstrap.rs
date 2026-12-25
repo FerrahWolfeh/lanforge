@@ -168,12 +168,13 @@ pub struct Bootstrapper;
 impl Bootstrapper {
     /// Executes the full bootstrap sequence. `log_levels` controls the installed subscriber:
     /// the filter saved in the database replaces `RUST_LOG` as soon as the database opens.
-    pub async fn run(log_levels: Arc<LogLevels>) -> Result<(BootstrapResult, LanforgeContext)> {
+    pub async fn run(
+        mut cfg: Config,
+        db: Arc<LanforgeDb>,
+        log_db: Arc<LogDb>,
+        log_levels: Arc<LogLevels>,
+    ) -> Result<(BootstrapResult, LanforgeContext)> {
         // --- PHASE 1: Initialization ---
-        let mut cfg = Config::load();
-
-        Self::check_privileges(&cfg)?;
-
         info!(
             "Starting Lanforge {} (RA: {}, DHCPv4: {}, DHCPv6: {}, DNS: {})",
             env!("LANFORGE_BUILD"),
@@ -186,11 +187,9 @@ impl Bootstrapper {
         let bus = Arc::new(EventBus::new());
         let host_ifaces = interfaces();
         let target_ifindex = Self::find_target_interface(&mut cfg, &host_ifaces)?;
-        let (initial_table, db, log_db) = Self::init_device_table(&mut cfg, &host_ifaces)?;
+        let initial_table = Self::init_device_table(&mut cfg, &db, &log_db, &host_ifaces)?;
         // Logged once, after the start-up configs are derived.
         cfg.config_issues = log_issues(mem::take(&mut cfg.config_issues));
-        let db = Arc::new(db);
-        let log_db = Arc::new(log_db);
         let cfg = Arc::new(cfg);
         match db.load_log_filter() {
             Ok(saved) => log_levels.restore(saved),
@@ -434,19 +433,40 @@ impl Bootstrapper {
 
     fn init_device_table(
         cfg: &mut Config,
+        db: &LanforgeDb,
+        log_db: &LogDb,
         host_ifaces: &[NetworkInterface],
-    ) -> Result<(State, LanforgeDb, LogDb)> {
-        let (db, log_db) = Self::open_databases(cfg)?;
-        let user_count = db.count_users().unwrap_or(0);
-        let is_provisioned = Self::check_provisioning_mode(cfg, &db);
-
-        if is_provisioned {
-            let config_path = PathBuf::from(&cfg.config_path);
-            ensure_boot_config(&config_path, cfg.config_writable)?;
-            #[cfg(feature = "dhcp")]
-            Self::sync_dhcp_service_configs(cfg);
+    ) -> Result<State> {
+        if Self::is_recovery(cfg, db) {
+            error!(
+                "Bootstrap: RECOVERY MODE — services run from '{}' and nothing is kept; \
+                 fix the database and restart",
+                cfg.config_path
+            );
         }
+        let user_count = db.count_users().unwrap_or(0);
+        let config_path = PathBuf::from(&cfg.config_path);
+        ensure_boot_config(&config_path, cfg.config_writable)?;
+        #[cfg(feature = "dhcp")]
+        Self::sync_dhcp_service_configs(cfg);
 
+        let mut table = Self::load_device_table(db, log_db);
+
+        // 2c. Check/reconcile DHCPv4 topology sanity against physical interface and host identity
+        #[cfg(feature = "dhcp")]
+        Self::reconcile_dhcp_v4_topology_sanity(cfg, &table, host_ifaces);
+
+        Self::log_db_status(db, log_db, &table, cfg, user_count);
+        Self::inject_self_device(&mut table, cfg, host_ifaces);
+
+        // Trigger early collision validation and logging
+        let _ = table.get_static_registry();
+
+        Ok(table)
+    }
+
+    /// The device table as the last run left it.
+    pub(crate) fn load_device_table(db: &LanforgeDb, log_db: &LogDb) -> State {
         let mut table = db.load_table().unwrap_or_else(|e| {
             warn!("Failed to load the DB ({e}); starting empty");
             State::new()
@@ -482,22 +502,10 @@ impl Bootstrapper {
             Err(error) => warn!(%error, "Could not hydrate volatile device observations"),
         }
 
-        // 2c. Check/reconcile DHCPv4 topology sanity against physical interface and host identity
-        #[cfg(feature = "dhcp")]
-        if is_provisioned {
-            Self::reconcile_dhcp_v4_topology_sanity(cfg, &table, host_ifaces);
-        }
-
-        Self::log_db_status(&db, &log_db, &table, cfg, user_count);
-        Self::inject_self_device(&mut table, cfg, host_ifaces);
-
-        // Trigger early collision validation and logging
-        let _ = table.get_static_registry();
-
-        Ok((table, db, log_db))
+        table
     }
 
-    fn open_databases(cfg: &Config) -> Result<(LanforgeDb, LogDb)> {
+    pub fn open_databases(cfg: &Config) -> Result<(LanforgeDb, LogDb)> {
         let mut db_cfg = cfg.database.clone();
         db_cfg.state_path = resolve_state_db_path(
             &db_cfg.state_path,
@@ -541,72 +549,9 @@ impl Bootstrapper {
 
     /// Recovery mode: the persistent DB did not open and an in-memory one stands in for it.
     /// Not to be confused with `storage = "in_memory"` in the config, an intentional
-    /// memory-only run that provisions like any first run.
-    fn is_recovery(cfg: &Config, db: &LanforgeDb) -> bool {
+    /// memory-only run.
+    pub(crate) fn is_recovery(cfg: &Config, db: &LanforgeDb) -> bool {
         db.is_in_memory() && !cfg.database.is_in_memory()
-    }
-
-    /// Decides first-run (provisioning) mode, which makes DHCP/RA/PPPoE dormant and opens
-    /// `/setup`. Fails toward "provisioned": an unreadable flag or user table, or recovery
-    /// mode (an in-memory stand-in for a persistent DB that did not open), is not a first
-    /// run — treating it as one takes the LAN offline and lets anyone on it claim the admin.
-    #[cfg_attr(
-        not(any(feature = "ra", feature = "dhcp", feature = "pppoe")),
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "setup mode turns off the RA/DHCP/PPPoE services"
-        )
-    )]
-    fn check_provisioning_mode(cfg: &mut Config, db: &LanforgeDb) -> bool {
-        let recovery = Self::is_recovery(cfg, db);
-        if recovery {
-            error!(
-                "Bootstrap: RECOVERY MODE — setup stays locked and services run from '{}'; \
-                 fix the database and restart",
-                cfg.config_path
-            );
-            // The stand-in DB is what `/setup` and setup-status consult: lock them.
-            if let Err(e) = db.set_provisioned(true) {
-                warn!("Bootstrap: Failed to mark the in-memory database provisioned: {e}");
-            }
-        }
-
-        let is_provisioned = recovery
-            || db.is_provisioned().unwrap_or(true)
-            || db.count_users().map_or(true, |n| n > 0)
-            || cfg.system.auto_provision;
-
-        if cfg.system.auto_provision && !db.is_provisioned().unwrap_or(false) {
-            info!("Bootstrap: Auto-provisioning enabled via configuration/CLI");
-            if let Err(e) = db.set_provisioned(true) {
-                warn!("Bootstrap: Failed to persist provisioned state in database: {e}");
-            }
-        }
-
-        #[allow(clippy::if_not_else)]
-        if !is_provisioned {
-            warn!("┌─────────────────────────────────────────────────────────────┐");
-            warn!("│  ⚠️  Lanforge PROVISIONING MODE: First-run setup required.  │");
-            warn!("│  Networking services (DHCP, RA, PPPoE) are DORMANT.        │");
-            warn!("│  Open the Web UI to complete initial onboarding setup.      │");
-            warn!("└─────────────────────────────────────────────────────────────┘");
-
-            #[cfg(feature = "ra")]
-            {
-                cfg.ra_enabled = false;
-            }
-            #[cfg(feature = "dhcp")]
-            {
-                cfg.dhcpv4_enabled = false;
-                cfg.dhcpv6_enabled = false;
-            }
-            #[cfg(feature = "pppoe")]
-            {
-                cfg.pppoe_enabled = false;
-            }
-        }
-
-        is_provisioned
     }
 
     /// Carries `cfg.dhcp` (what the daemon runs) into the services' start-up configs.
@@ -694,7 +639,7 @@ impl Bootstrapper {
     }
 
     /// Checks whether Lanforge is running with sufficient privileges (EUID 0 / root).
-    fn check_privileges(cfg: &Config) -> Result<()> {
+    pub fn check_privileges(cfg: &Config) -> Result<()> {
         // SAFETY: geteuid(2) takes no arguments and cannot fail.
         let is_root = unsafe { libc::geteuid() } == 0;
         if !is_root {
@@ -727,9 +672,6 @@ impl Bootstrapper {
         let http_port = feat_flag!(http, cfg.http_toml.listen.port(), 8088);
 
         let console_url = format!("http://{host_ip}:{http_port}");
-        let is_first_run = !(db.is_provisioned().unwrap_or(false)
-            || db.count_users().unwrap_or(0) > 0
-            || cfg.system.auto_provision);
         let db_desc = if db.is_in_memory() {
             if cfg.database.is_in_memory() {
                 "in-memory (non-persistent)".to_string()
@@ -751,10 +693,6 @@ impl Bootstrapper {
         info!("│  LAN Interface:  {:<42} │", cfg.system.iface);
         info!("│  Database:       {:<42} │", db_desc);
         info!("│  Web Console:    {:<42} │", console_url);
-        if is_first_run {
-            let setup_url = format!("{console_url}/setup");
-            info!("│  First-Run:      {:<42} │", setup_url);
-        }
         info!("└─────────────────────────────────────────────────────────────┘");
     }
 
@@ -1039,7 +977,6 @@ fn resolve_state_db_path(configured: &str, default_path: &Path, legacy_path: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lanforge_db::redb;
     use std::fs;
     use std::path::Path;
 
@@ -1052,7 +989,6 @@ mod tests {
         let mut cfg = Config::default();
         cfg.database.state_path = path.display().to_string();
         cfg.database.runtime_path = "memory".to_string();
-        cfg.system.auto_provision = false;
         cfg
     }
 
@@ -1093,67 +1029,40 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_persistent_db_is_not_a_first_run() {
+    fn unreadable_persistent_db_is_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.redb");
         fs::write(&path, b"definitely not a redb file").unwrap();
-        let mut cfg = config_with_db(&path);
+        let cfg = config_with_db(&path);
 
         let (db, _log_db) = Bootstrapper::open_databases(&cfg).unwrap();
-        assert!(
-            db.is_in_memory(),
-            "an unopenable DB must enter recovery mode"
-        );
-
-        assert!(Bootstrapper::check_provisioning_mode(&mut cfg, &db));
-        assert!(
-            db.is_provisioned().unwrap(),
-            "the stand-in DB must lock /setup"
-        );
+        assert!(Bootstrapper::is_recovery(&cfg, &db));
         assert!(
             !dir.path().join("lanforge.redb").exists() && !Path::new("lanforge.redb").exists(),
             "no fallback DB file may be created"
         );
     }
 
-    #[test]
-    fn memory_only_by_config_is_a_first_run() {
-        let mut cfg = Config::default();
-        cfg.database.state_path = "memory".to_string();
-        cfg.database.runtime_path = "memory".to_string();
-        cfg.system.auto_provision = false;
-        assert!(cfg.database.is_in_memory());
-
-        let (db, _log_db) = Bootstrapper::open_databases(&cfg).unwrap();
-        assert!(db.is_in_memory());
-        assert!(!Bootstrapper::is_recovery(&cfg, &db));
-        assert!(
-            !Bootstrapper::check_provisioning_mode(&mut cfg, &db),
-            "an intentional memory-only run must offer first-run setup"
-        );
-        assert!(!db.is_provisioned().unwrap(), "setup must stay open");
-    }
-
     /// Memory-only must be asked for by name: a blank path or a leftover SQL-era URL is a
-    /// broken persistent config (recovery), never a fresh install with `/setup` open.
+    /// broken persistent config (recovery).
     #[test]
     fn blank_or_legacy_db_path_is_recovery_not_memory_only() {
         for path in ["", "  ", "sqlite:///var/lib/lanforge/lanforge.db"] {
             let mut cfg = Config::default();
             cfg.database.state_path = path.to_string();
             cfg.database.runtime_path = "memory".to_string();
-            cfg.system.auto_provision = false;
 
             let (db, _log_db) = Bootstrapper::open_databases(&cfg).unwrap();
             assert!(
                 Bootstrapper::is_recovery(&cfg, &db),
                 "{path:?} must enter recovery mode"
             );
-            assert!(
-                Bootstrapper::check_provisioning_mode(&mut cfg, &db),
-                "{path:?} must not look like a first run"
-            );
         }
+        let mut cfg = Config::default();
+        cfg.database.state_path = "memory".to_string();
+        cfg.database.runtime_path = "memory".to_string();
+        let (db, _log_db) = Bootstrapper::open_databases(&cfg).unwrap();
+        assert!(db.is_in_memory() && !Bootstrapper::is_recovery(&cfg, &db));
         assert!(
             !Path::new("sqlite:").exists(),
             "a URL must not be created as a relative directory"
@@ -1294,27 +1203,6 @@ mod tests {
         let (dhcp, _) = ConfigFile::parse(&text).unwrap().dhcp_settings();
         assert_eq!(dhcp.options.v4.router, Some(v4.ip()));
         assert_eq!(dhcp.v4_pools, owner_stored_dhcp().v4_pools);
-    }
-
-    #[test]
-    fn unreadable_provisioning_state_is_not_a_first_run() {
-        const META: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("meta");
-        const USERS: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("users");
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = config_with_db(&dir.path().join("config.redb"));
-        let (db, _log_db) = Bootstrapper::open_databases(&cfg).unwrap();
-        assert!(!db.is_in_memory());
-        {
-            let txn = db.redb().begin_write().unwrap();
-            txn.delete_table(redb::TableDefinition::<&str, &[u8]>::new("meta"))
-                .unwrap();
-            txn.open_table(META).unwrap();
-            txn.open_table(USERS).unwrap();
-            txn.commit().unwrap();
-        }
-        assert!(db.is_provisioned().is_err() && db.count_users().is_err());
-
-        assert!(Bootstrapper::check_provisioning_mode(&mut cfg, &db));
     }
 
     /// An unreadable `[dhcp]` runs on defaults; a startup correction of those defaults must not

@@ -14,9 +14,10 @@ use anyhow::Result;
 use clap::Parser;
 use lanforge::app::Daemon;
 use lanforge::bootstrap::Bootstrapper;
-use lanforge::config::CliArgs;
+use lanforge::config::{CliArgs, Config};
 use lanforge::logging;
 use lanforge::restore;
+use lanforge::setup_phase::{self, SetupOutcome};
 #[cfg(feature = "pppoe")]
 use lanforge_pppoe::kernel::store;
 #[cfg(all(target_env = "gnu", not(feature = "jemalloc")))]
@@ -24,6 +25,7 @@ use lanforge_transport::sys::{malloc_trim, pin_malloc_mmap_threshold};
 #[cfg(feature = "ring")]
 use rustls::crypto::ring;
 use sd_notify::{NotifyState, notify};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{env, process};
 use tokio::runtime::{Builder, Handle};
@@ -149,7 +151,21 @@ async fn async_main(started: Instant) -> Result<()> {
     }
 
     // 2. Run Bootstrap
-    let (bootstrap, ctx) = Bootstrapper::run(log_levels).await?;
+    let mut cfg = Config::load();
+    Bootstrapper::check_privileges(&cfg)?;
+    let (db, log_db) = Bootstrapper::open_databases(&cfg)?;
+    let (db, log_db) = (Arc::new(db), Arc::new(log_db));
+    let mut started = started;
+    if setup_phase::is_needed(&cfg) {
+        match setup_phase::run(&cfg, &db, &log_db).await? {
+            SetupOutcome::Configured => {
+                cfg = Config::load();
+                started = Instant::now();
+            }
+            SetupOutcome::Stopped => return Ok(()),
+        }
+    }
+    let (bootstrap, ctx) = Bootstrapper::run(cfg, db, log_db, log_levels).await?;
     ctx.runtime()
         .register_tokio_runtime("Main", Handle::current());
 

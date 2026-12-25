@@ -126,7 +126,7 @@ pub struct SystemCfg {
     /// Global TLS private key path (inherited by DNS/HTTP).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
-    /// Whether to skip first-run onboarding setup and boot directly with configured services.
+    /// No effect in the file: a machine that has one is set up. Set by `--auto-provision`.
     #[serde(default, alias = "skip_provisioning", alias = "provisioned")]
     pub auto_provision: bool,
     /// Allow running without root (EUID 0) privileges.
