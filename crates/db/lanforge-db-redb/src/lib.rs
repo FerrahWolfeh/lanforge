@@ -10,10 +10,7 @@ mod query_log;
 pub mod tables;
 pub mod user;
 
-use lanforge_crypto::token_digest;
 use lanforge_db_core::DbError;
-use lanforge_db_core::config_keys::IN_USE;
-use lanforge_types::auth::ApiTokenEntry;
 use parking_lot::RwLock;
 pub use redb;
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
@@ -26,10 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use tables::{
-    TABLE_ADBLOCK_RULES, TABLE_ADBLOCK_URLS, TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES,
-    TABLE_DNS_ALLOWLIST, TABLE_DNS_QUERY_BLOCKS, TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_REWRITES,
-    TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_DNS_UPSTREAMS, TABLE_LOG_EVENTS, TABLE_META,
-    TABLE_RUNTIME_DEVICES, TABLE_STATIC_HOSTS, TABLE_USERS,
+    TABLE_API_TOKENS, TABLE_CONFIG, TABLE_DEVICES, TABLE_DNS_QUERY_BLOCKS,
+    TABLE_DNS_QUERY_UPSTREAMS, TABLE_DNS_STATS_HOURLY, TABLE_DNS_TELEMETRY, TABLE_LOG_EVENTS,
+    TABLE_META, TABLE_RUNTIME_DEVICES, TABLE_USERS,
 };
 
 pub use self::DbWriteTx as WriteTx;
@@ -443,39 +439,6 @@ impl RedbDatabase {
         Ok(())
     }
 
-    /// Names of the config keys an older binary left (configuration now lives in the config
-    /// files; the keys still in use are state, [`lanforge_db_core::config_keys::IN_USE`]).
-    pub fn legacy_config_keys(&self) -> Result<Vec<String>, DbError> {
-        let read_txn = self
-            .db
-            .begin_read()
-            .map_err(|e| DbError::Backend(e.to_string()))?;
-        let table = match read_txn.open_table(TABLE_CONFIG) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(e) => return Err(DbError::Backend(e.to_string())),
-        };
-        let mut names = Vec::new();
-        for item in table.iter().map_err(|e| DbError::Backend(e.to_string()))? {
-            let (key, _) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-            let key = key.value();
-            if !IN_USE.contains(&key) {
-                names.push(key.to_string());
-            }
-        }
-        Ok(names)
-    }
-
-    /// Checks if the database contains existing data from a legacy pre-versioned database.
-    fn is_legacy_unversioned_database(&self) -> bool {
-        let Ok(read_txn) = self.db.begin_read() else {
-            return false;
-        };
-        read_txn
-            .list_tables()
-            .is_ok_and(|mut tables| tables.next().is_some())
-    }
-
     /// Ensures the database schema is at the current version. Older persistent contents are
     /// discarded because this release intentionally does not support JSON compatibility.
     pub fn ensure_schema_and_migrate(&self) -> Result<(), DbError> {
@@ -484,11 +447,7 @@ impl RedbDatabase {
 
     /// Ensures the database schema reaches `target_version`, clearing contents on version change.
     pub fn ensure_schema_and_migrate_to(&self, target_version: u32) -> Result<(), DbError> {
-        self.ensure_schema_to(target_version)?;
-        if !self.volatile {
-            self.migrate_api_tokens_to_digests()?;
-        }
-        Ok(())
+        self.ensure_schema_to(target_version)
     }
 
     fn ensure_schema_to(&self, target_version: u32) -> Result<(), DbError> {
@@ -505,99 +464,27 @@ impl RedbDatabase {
             }
             return Ok(());
         }
-        let effective_version = if current == 0 {
-            if self.is_legacy_unversioned_database() {
-                1
-            } else {
-                self.set_schema_version(target_version)?;
-                return Ok(());
-            }
-        } else {
-            current
-        };
+        if current == 0 {
+            self.set_schema_version(target_version)?;
+            return Ok(());
+        }
 
-        if effective_version > target_version {
+        if current > target_version {
             return Err(DbError::Validation(format!(
-                "Database schema version {effective_version} is newer than supported version {target_version}. Please update Lanforge to the latest version."
+                "Database schema version {current} is newer than supported version {target_version}. Please update Lanforge to the latest version."
             )));
         }
 
-        if effective_version == 3 && target_version == 4 {
-            tracing::info!(
-                "Migrating database schema v3 to v4 (old DNS/adblock list tables dropped)"
-            );
-            self.migrate_v3_to_v4()?;
-            self.set_schema_version(target_version)?;
-        } else if effective_version < target_version {
+        if current < target_version {
             tracing::warn!(
-                old_version = effective_version,
+                old_version = current,
                 new_version = target_version,
                 "Recreating incompatible database contents; old persisted data will be discarded"
             );
             self.clear_all_tables()?;
             self.set_schema_version(target_version)?;
-        } else if current == 0 {
-            self.set_schema_version(target_version)?;
         }
 
-        Ok(())
-    }
-
-    /// API tokens used to be stored raw (the key was the token). Rewrites every row whose key is
-    /// not already a SHA-256 hex digest to be keyed by the digest, so existing logins keep
-    /// working. Idempotent: it runs on every open and finds nothing to do after the first.
-    fn migrate_api_tokens_to_digests(&self) -> Result<(), DbError> {
-        fn is_digest(key: &str) -> bool {
-            key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        }
-        let write_txn = self.begin_write()?;
-        let mut migrated = 0usize;
-        {
-            let mut table = match write_txn.open_table(TABLE_API_TOKENS) {
-                Ok(t) => t,
-                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
-                Err(e) => return Err(DbError::Backend(e.to_string())),
-            };
-            let mut legacy = Vec::new();
-            for item in table.iter().map_err(|e| DbError::Backend(e.to_string()))? {
-                let (k, v) = item.map_err(|e| DbError::Backend(e.to_string()))?;
-                if !is_digest(k.value()) {
-                    legacy.push((k.value().to_string(), v.value().to_vec()));
-                }
-            }
-            for (raw, bytes) in legacy {
-                let mut entry: ApiTokenEntry = decode(&bytes)
-                    .map_err(|e| DbError::Backend(format!("Deserialization error: {e}")))?;
-                let digest = token_digest(&raw);
-                entry.token.clone_from(&digest);
-                let bytes = encode(&entry)
-                    .map_err(|e| DbError::Backend(format!("Serialization error: {e}")))?;
-                table
-                    .remove(raw.as_str())
-                    .map_err(|e| DbError::Backend(e.to_string()))?;
-                table
-                    .insert(digest.as_str(), bytes.as_slice())
-                    .map_err(|e| DbError::Backend(e.to_string()))?;
-                migrated += 1;
-            }
-        }
-        if migrated > 0 {
-            tracing::info!(migrated, "API tokens re-keyed by SHA-256 digest");
-            write_txn.commit()?;
-        }
-        Ok(())
-    }
-
-    /// The v3 DNS/adblock list tables held configuration that lives in the config files now:
-    /// nothing reads them any more.
-    fn migrate_v3_to_v4(&self) -> Result<(), DbError> {
-        let write_txn = self.begin_write()?;
-        let _ = write_txn.delete_table(TABLE_DNS_REWRITES);
-        let _ = write_txn.delete_table(TABLE_DNS_ALLOWLIST);
-        let _ = write_txn.delete_table(TABLE_DNS_UPSTREAMS);
-        let _ = write_txn.delete_table(TABLE_ADBLOCK_URLS);
-        let _ = write_txn.delete_table(TABLE_ADBLOCK_RULES);
-        write_txn.commit()?;
         Ok(())
     }
 
@@ -611,16 +498,10 @@ impl RedbDatabase {
             }};
         }
         remove_table!(TABLE_DEVICES);
-        remove_table!(TABLE_STATIC_HOSTS);
         remove_table!(TABLE_RUNTIME_DEVICES);
         remove_table!(TABLE_CONFIG);
         remove_table!(TABLE_USERS);
         remove_table!(TABLE_API_TOKENS);
-        remove_table!(TABLE_DNS_REWRITES);
-        remove_table!(TABLE_DNS_ALLOWLIST);
-        remove_table!(TABLE_DNS_UPSTREAMS);
-        remove_table!(TABLE_ADBLOCK_URLS);
-        remove_table!(TABLE_ADBLOCK_RULES);
         remove_table!(TABLE_LOG_EVENTS);
         remove_table!(TABLE_DNS_QUERY_BLOCKS);
         remove_table!(TABLE_DNS_QUERY_UPSTREAMS);
@@ -845,52 +726,6 @@ mod tests {
         db.replace_auth(&[], &[]).unwrap();
         assert_eq!(db.count_users().unwrap(), 0, "an empty backup empties them");
         assert!(db.load_api_tokens().unwrap().is_empty());
-    }
-
-    /// A database written when tokens were keyed by the raw token is re-keyed on open, and the
-    /// raw token still authenticates.
-    #[test]
-    fn legacy_raw_api_token_rows_are_migrated_on_open() {
-        use lanforge_db_core::ApiTokenStore;
-        use lanforge_types::auth::{ApiScope, ApiScopes, ApiTokenEntry};
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.redb");
-        let raw = "lf_ak_legacy_secret_value";
-        {
-            let db = RedbDatabase::open(&path).unwrap();
-            let mut scopes = ApiScopes::new();
-            scopes.push(ApiScope::Admin);
-            let entry = ApiTokenEntry {
-                id: 7,
-                token: raw.to_string(),
-                name: "legacy".to_string(),
-                created_at: 1,
-                last_used: None,
-                scopes,
-                expires_at: None,
-            };
-            let bytes = encode(&entry).unwrap();
-            let txn = db.begin_write().unwrap();
-            {
-                let mut table = txn.open_table(TABLE_API_TOKENS).unwrap();
-                table.insert(raw, bytes.as_slice()).unwrap();
-            }
-            txn.commit().unwrap();
-            assert!(contains(&api_token_table_bytes(&db), raw.as_bytes()));
-        }
-
-        for _ in 0..2 {
-            // The second open proves the migration is idempotent.
-            let db = RedbDatabase::open(&path).unwrap();
-            assert!(!contains(&api_token_table_bytes(&db), raw.as_bytes()));
-            let (name, _) = db.validate_api_token(raw, 1000).unwrap().unwrap();
-            assert_eq!(name, "legacy");
-            let rows = db.load_api_tokens().unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].id, 7);
-            assert_eq!(rows[0].token, lanforge_crypto::token_digest(raw));
-        }
     }
 
     /// The query log reads back exactly what was logged across reopens: an answer that only
@@ -1274,30 +1109,6 @@ mod tests {
         assert!(!temp_dir.path().join("test_v2_v3.redb.v2.bak").exists());
     }
 
-    /// Config keys an older binary left are reported by name (boot warns about them); the
-    /// last GUA prefix and the saved log filter are state, not among them.
-    #[test]
-    fn legacy_config_keys_are_listed_except_the_state_keys() {
-        use lanforge_db_core::{ConfigKey, LogFilterStore, NameBindingStore, PrefixStore};
-        use lanforge_types::identifiers::MacAddr;
-        use lanforge_types::network::Ipv6Prefix;
-
-        let db = RedbDatabase::open_temp().unwrap();
-        assert!(db.legacy_config_keys().unwrap().is_empty());
-        db.save_last_gua_prefix(Some(Ipv6Prefix::from_addr("2001:db8::".parse().unwrap())))
-            .unwrap();
-        db.save_log_filter(Some(&"debug".parse().unwrap())).unwrap();
-        db.save_name_bindings(
-            &[("nas".to_string(), MacAddr([2, 0, 0, 0, 5, 1]))]
-                .into_iter()
-                .collect(),
-        )
-        .unwrap();
-        assert!(db.legacy_config_keys().unwrap().is_empty());
-        db.put(ConfigKey::<u32>::new("dhcp_options"), &1).unwrap();
-        assert_eq!(db.legacy_config_keys().unwrap(), vec!["dhcp_options"]);
-    }
-
     #[test]
     fn state_config_keys_save_replace_and_clear() {
         use lanforge_db_core::config_keys::IN_USE;
@@ -1355,31 +1166,5 @@ mod tests {
         assert_eq!(db.load_log_filter().unwrap(), Some(all));
         db.save_log_filter(None).unwrap();
         assert_eq!(db.load_log_filter().unwrap(), None);
-    }
-
-    #[test]
-    fn test_v3_to_v4_migration_drops_the_list_tables() {
-        use lanforge_db_core::ConfigStore;
-        let temp_dir = tempfile::tempdir().unwrap();
-        let db_path = temp_dir.path().join("test_v3_v4.redb");
-
-        {
-            let db = RedbDatabase::open(&db_path).unwrap();
-            let write_txn = db.begin_write().unwrap();
-            write_txn
-                .open_table(TABLE_DNS_REWRITES)
-                .unwrap()
-                .insert(1i64, [0u8].as_slice())
-                .unwrap();
-            write_txn.commit().unwrap();
-            db.set_meta("kept", &[1]).unwrap();
-            db.set_schema_version(3).unwrap();
-        }
-
-        let db = RedbDatabase::open(&db_path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 4);
-        let read = db.db.begin_read().unwrap();
-        assert!(read.open_table(TABLE_DNS_REWRITES).is_err());
-        assert_eq!(db.get_meta("kept").unwrap(), Some(vec![1]));
     }
 }

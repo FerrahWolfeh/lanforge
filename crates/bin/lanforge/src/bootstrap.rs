@@ -443,7 +443,7 @@ impl Bootstrapper {
         if is_provisioned {
             let config_path = PathBuf::from(&cfg.config_path);
             ensure_boot_config(&config_path, cfg.config_writable)?;
-            Self::prepare_provisioned_configs(&db, cfg);
+            Self::prepare_provisioned_configs(cfg);
         }
 
         let mut table = db.load_table().unwrap_or_else(|e| {
@@ -608,9 +608,7 @@ impl Bootstrapper {
         is_provisioned
     }
 
-    /// Warns about configuration an older binary left in the database (nothing reads it any
-    /// more: the config files are the only source) and derives the start-up configs that
-    /// depend on several sections.
+    /// Derives the start-up configs that depend on several sections.
     #[cfg_attr(
         not(feature = "dhcp"),
         expect(
@@ -618,19 +616,7 @@ impl Bootstrapper {
             reason = "only the DHCP start-up configs are synced"
         )
     )]
-    fn prepare_provisioned_configs(db: &LanforgeDb, cfg: &mut Config) {
-        match db.legacy_config_keys() {
-            Ok(keys) if !keys.is_empty() => warn!(
-                ?keys,
-                "Config: the database still holds settings of an older lanforge; they are \
-                 ignored (configuration lives in '{}'). Upgrade through a release that moves \
-                 them, or set them in the file",
-                cfg.config_path
-            ),
-            Ok(_) => {}
-            Err(e) => warn!("Config: could not check the database for old settings: {e}"),
-        }
-
+    fn prepare_provisioned_configs(cfg: &mut Config) {
         #[cfg(feature = "dhcp")]
         Self::sync_dhcp_service_configs(cfg);
     }

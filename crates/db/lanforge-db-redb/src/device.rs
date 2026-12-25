@@ -1,8 +1,8 @@
 //! `DeviceStore` implementation for `RedbDatabase`.
 
-use crate::tables::{TABLE_DEVICES, TABLE_META, TABLE_STATIC_HOSTS};
+use crate::tables::{TABLE_DEVICES, TABLE_META};
 use crate::{RedbDatabase, decode, encode, encode_into};
-use lanforge_db_core::{ConfigStore, DbError, DeviceStore, StaticHostEntry};
+use lanforge_db_core::{ConfigStore, DbError, DeviceStore};
 use lanforge_types::device::{Device, DeviceClass, DeviceStatus, IPv4State, IPv6State, Origin};
 use lanforge_types::identifiers::MacAddr;
 use redb::{ReadableTable, ReadableTableMetadata};
@@ -25,7 +25,7 @@ impl DeviceStore for RedbDatabase {
     }
 
     fn load_all_devices(&self) -> Result<Vec<Device>, DbError> {
-        let mut devices = self.read_table_or_default(TABLE_DEVICES, |table| {
+        self.read_table_or_default(TABLE_DEVICES, |table| {
             let count = table.len().unwrap_or(0) as usize;
             let mut list = Vec::with_capacity(count);
             for item in table.iter()? {
@@ -33,18 +33,7 @@ impl DeviceStore for RedbDatabase {
                 list.push(restored_device(decode(val.value())?));
             }
             Ok(list)
-        })?;
-
-        // Static hosts used to be stored only as a `StaticHostEntry` (their leases, class and
-        // DUID lost on every restart); such a record is read until the host is written again.
-        let legacy: Vec<Device> = self
-            .load_static_hosts()?
-            .into_iter()
-            .filter(|h| !devices.iter().any(|d| d.mac == h.mac))
-            .map(static_host_to_device)
-            .collect();
-        devices.extend(legacy);
-        Ok(devices)
+        })
     }
 
     fn upsert_device(&self, device: &Device) -> Result<(), DbError> {
@@ -64,10 +53,6 @@ impl DeviceStore for RedbDatabase {
                 table.insert(device.mac.0, bytes.as_slice())?;
             } else {
                 table.remove(device.mac.0)?;
-            }
-            drop(table);
-            if let Ok(mut static_table) = write_txn.open_table(TABLE_STATIC_HOSTS) {
-                static_table.remove(device.mac.0)?;
             }
         }
         write_txn.commit()?;
@@ -111,9 +96,6 @@ impl DeviceStore for RedbDatabase {
                 table.remove(device.mac.0)?;
             }
         }
-        if let Ok(mut static_table) = write_txn.open_table(TABLE_STATIC_HOSTS) {
-            static_table.remove(device.mac.0)?;
-        }
         write_txn.commit()?;
         Ok(())
     }
@@ -126,47 +108,23 @@ impl DeviceStore for RedbDatabase {
             for mac in macs {
                 table.remove(mac.0)?;
             }
-            drop(table);
-            match write_txn.open_table(TABLE_STATIC_HOSTS) {
-                Ok(mut table) => {
-                    for mac in macs {
-                        table.remove(mac.0)?;
-                    }
-                }
-                Err(redb::TableError::TableDoesNotExist(_)) => {}
-                Err(e) => return Err(DbError::from(e)),
-            }
         }
         write_txn.commit()?;
         Ok(())
     }
 
     fn find_mac_by_hostname(&self, hostname: &str) -> Result<Option<MacAddr>, DbError> {
-        let found = self
-            .read_table(TABLE_DEVICES, |table| {
-                for item in table.iter()? {
-                    let (k, val) = item?;
-                    let dev: Device = decode(val.value())?;
-                    if dev.hostname.name.eq_ignore_ascii_case(hostname) {
-                        return Ok(Some(MacAddr(k.value())));
-                    }
+        self.read_table(TABLE_DEVICES, |table| {
+            for item in table.iter()? {
+                let (k, val) = item?;
+                let dev: Device = decode(val.value())?;
+                if dev.hostname.name.eq_ignore_ascii_case(hostname) {
+                    return Ok(Some(MacAddr(k.value())));
                 }
-                Ok(None)
-            })?
-            .flatten();
-
-        if let Some(mac) = found {
-            return Ok(Some(mac));
-        }
-
-        if let Some(host) = self
-            .load_static_hosts()?
-            .into_iter()
-            .find(|host| host.hostname.name.eq_ignore_ascii_case(hostname))
-        {
-            return Ok(Some(host.mac));
-        }
-        Ok(None)
+            }
+            Ok(None)
+        })
+        .map(|opt| opt.flatten())
     }
 
     fn remove_device(&self, mac: MacAddr) -> Result<(), DbError> {
@@ -174,10 +132,6 @@ impl DeviceStore for RedbDatabase {
         {
             let mut table = write_txn.open_table(TABLE_DEVICES)?;
             table.remove(mac.0)?;
-            drop(table);
-            if let Ok(mut table) = write_txn.open_table(TABLE_STATIC_HOSTS) {
-                table.remove(mac.0)?;
-            }
         }
         write_txn.commit()?;
         Ok(())
@@ -187,7 +141,6 @@ impl DeviceStore for RedbDatabase {
         let write_txn = self.begin_write()?;
         {
             let _ = write_txn.delete_table(TABLE_DEVICES);
-            let _ = write_txn.delete_table(TABLE_STATIC_HOSTS);
         }
         write_txn.commit()?;
         Ok(())
@@ -206,11 +159,9 @@ impl DeviceStore for RedbDatabase {
         let write_txn = self.begin_write()?;
         {
             let mut table = write_txn.open_table(TABLE_DEVICES)?;
-            let mut static_table = write_txn.open_table(TABLE_STATIC_HOSTS)?;
 
             for mac in deletes {
                 table.remove(mac.0)?;
-                static_table.remove(mac.0)?;
             }
 
             let mut buf = Vec::with_capacity(512);
@@ -224,7 +175,6 @@ impl DeviceStore for RedbDatabase {
                 } else {
                     table.remove(dev.mac.0)?;
                 }
-                static_table.remove(dev.mac.0)?;
             }
 
             for dev in base_upserts {
@@ -237,7 +187,6 @@ impl DeviceStore for RedbDatabase {
                         encode_into(&persistent, &mut buf)?;
                         table.insert(dev.mac.0, buf.as_slice())?;
                     }
-                    static_table.remove(dev.mac.0)?;
                     continue;
                 }
                 let mut updated = None;
@@ -305,41 +254,12 @@ impl ConfigStore for RedbDatabase {
         txn.commit()?;
         Ok(())
     }
-
-    fn load_static_hosts(&self) -> Result<Vec<StaticHostEntry>, DbError> {
-        let hosts = self.read_table_or_default(TABLE_STATIC_HOSTS, |table| {
-            let count = table.len().unwrap_or(0) as usize;
-            let mut list = Vec::with_capacity(count);
-            for row in table.iter()? {
-                let (_, value) = row?;
-                list.push(decode(value.value())?);
-            }
-            Ok(list)
-        })?;
-        Ok(hosts)
-    }
 }
 
 /// A device read back from its stored form (see [`persistent_device`]).
 fn restored_device(mut device: Device) -> Device {
     device.last_observed = device.last_seen;
     device.last_seen = SystemTime::UNIX_EPOCH;
-    device
-}
-
-fn static_host_to_device(host: StaticHostEntry) -> Device {
-    let mut device = Device::new(host.mac);
-    let id = device.identity_mut();
-    id.hostname = host.hostname;
-    id.origin = host.origin;
-    id.ignore_dns_log = host.ignore_dns_log;
-    id.ignored_log_domains = host.ignored_log_domains;
-    device.v4 = host.v4_fixed.map_or(IPv4State::None, IPv4State::Static);
-    if let Some(suffix) = host.v6_suffix {
-        device
-            .v6
-            .push(IPv6State::Static(suffix, SystemTime::UNIX_EPOCH));
-    }
     device
 }
 

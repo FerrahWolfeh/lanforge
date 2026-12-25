@@ -95,11 +95,6 @@ impl LanforgeDb {
         self.inner.write(operation)
     }
 
-    /// Names of the config keys an older binary left (see [`RedbDatabase::legacy_config_keys`]).
-    pub fn legacy_config_keys(&self) -> Result<Vec<String>, DbError> {
-        self.inner.legacy_config_keys()
-    }
-
     /// Returns a reference to the inner `RedbDatabase`.
     #[must_use]
     pub fn redb(&self) -> &RedbDatabase {

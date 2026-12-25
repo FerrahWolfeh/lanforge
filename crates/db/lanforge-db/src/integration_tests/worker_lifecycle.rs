@@ -449,7 +449,6 @@ async fn the_worker_never_writes_configuration() {
 
     let written = fs::read_to_string(&config_path).unwrap();
     assert_eq!(written, original, "the worker wrote the config file");
-    assert_eq!(db.legacy_config_keys().unwrap(), Vec::<String>::new());
 }
 
 /// A filter saved through the API reaches redb, where the next boot reads it; saving `None`
