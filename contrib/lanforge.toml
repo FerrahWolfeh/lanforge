@@ -35,12 +35,13 @@ search_domains = ["lan", "home.arpa"]
 # allow_unprivileged = false
 
 # ------------------------------------------------------------------------------
-# [database] — embedded persistent configuration and runtime state stores
-# Defaults: config_path = /var/lib/lanforge/config.redb;
-# runtime_path = /run/lanforge/runtime.redb; flush_interval = "60s".
+# [database] — embedded persistent state and volatile runtime stores
+# Defaults: state_path = /var/lib/lanforge/state.redb (`config_path` is accepted
+# as a legacy alias); runtime_path = /run/lanforge/runtime.redb;
+# flush_interval = "60s".
 # ------------------------------------------------------------------------------
 [database]
-config_path = "/var/lib/lanforge/config.redb"
+state_path = "/var/lib/lanforge/state.redb"
 runtime_path = "/run/lanforge/runtime.redb"
 flush_interval = "60s"
 
@@ -180,6 +181,7 @@ mtu = 1500
 [dns]
 enabled = true
 listen = "[::]:53"
+# upstream_mode = "sequential"  # sequential, parallel, fastest, or roundrobin
 # dot_listen = "[::]:853"  # DNS-over-TLS
 # doq_listen = "[::]:853"  # DNS-over-QUIC (UDP)
 # cache_size = 5000
@@ -199,6 +201,10 @@ addresses = [
 # [dns.upstreams.corporate]
 # addresses = ["tls://10.20.0.53:853", "tls://10.20.0.54:853"]
 # domain = "corp.example"
+
+# Reverse PTR forwarding per subnet (most specific subnet wins):
+# [dns.reverse]
+# "10.0.0.0/8" = "udp://10.0.0.1:53"
 
 # Rewrites: "<domain>" = answer (IPv4, IPv6, a host name, or "dev:<name|mac>" for a
 # tracked device's current addresses), a list of answers, or a table
@@ -222,7 +228,8 @@ addresses = [
 #   @@||bank.example^    allows them (wins over the lists)
 #   # ||off.example^     a disabled rule
 # Groups (`[adblock.groups.<name>]`: lists, rules, clients = CIDR or
-# "dev:<name|mac>") and `bypass` are read and checked, not applied yet.
+# "dev:<name|mac>") and `bypass` apply per-client filtering policies.
+# `max_domains` optionally caps the compiled domain count per list (absent: no limit).
 # ------------------------------------------------------------------------------
 [adblock]
 enabled = false
@@ -230,6 +237,7 @@ blocking_mode = "nxdomain"
 refresh_time = "03:00"
 # blocking_ip_v4 = "0.0.0.0"
 # blocking_ip_v6 = "::"
+# max_domains = 1000000
 lists = ["oisd"]
 rules = "adblock/global.rules"
 # bypass = ["dev:work-laptop"]
@@ -280,13 +288,15 @@ input = "accept"
 forward = "accept"
 open_ports = ["53/udp", "53/tcp", "67/udp", "8088/tcp"]
 
-# Port forwards are also used for IPv6 pinholes. `to` is the target IP address;
-# `to_port` defaults to `port`.
+# Port forwards are also used for IPv6 pinholes. `to` accepts an IP address or
+# "dev:<name|mac>" (recommended: follows DHCPv4 leases and predictable GUAs);
+# optional `family = "ipv4" | "ipv6"` limits a `dev:` target to one family.
+# `to_port` defaults to `port` (must match for IPv6 pinholes).
 # Examples (each one opens a port from the WAN):
 # [firewall.port_forwards.web-server]
 # proto = "tcp"
 # port = 443
-# to = "192.168.1.50"
+# to = "dev:nas"
 # to_port = 443
 # description = "Internal HTTPS Web Server"
 #
@@ -294,6 +304,7 @@ open_ports = ["53/udp", "53/tcp", "67/udp", "8088/tcp"]
 # proto = "udp"
 # port = 51820
 # to = "192.168.1.10"
+# family = "ipv4"
 
 # ------------------------------------------------------------------------------
 # [traffic] — NIC tuning and Smart Queue Management
@@ -320,7 +331,8 @@ enabled = false
 
 # ------------------------------------------------------------------------------
 # [pppoe] — PPPoE WAN client
-# Defaults: disabled; MRU = 1492. Credentials are intentionally left out.
+# Defaults: disabled; MRU = 1492. Credentials are intentionally left out; place
+# `password` in a 0600 `secrets.toml` file beside `lanforge.toml` (`[pppoe]`).
 # ------------------------------------------------------------------------------
 [pppoe]
 enabled = false
@@ -331,14 +343,24 @@ enabled = false
 # mru = 1492
 
 # ------------------------------------------------------------------------------
+# [ipv6_pd] — opt-in DHCPv6-PD WAN client
+# Defaults: enabled = false. Leave disabled if your OS network manager already
+# requests a delegated prefix from the ISP.
+# ------------------------------------------------------------------------------
+# [ipv6_pd]
+# enabled = false
+# prefix_hint = 56
+
+# ------------------------------------------------------------------------------
 # [hosts.<name>] — static identities, DHCP reservations, and local DNS names
 # A MAC address identifies the client. v4 pins an IPv4 address; v6_suffix is
-# combined with the active IPv6 prefix, while v6 pins a full
-# address. dns defaults to true and can be false to suppress local DNS logging.
+# combined with the active IPv6 prefix, while v6 pins a full address.
+# Optional boot_file sets a per-host PXE boot filename. DNS log suppression is
+# device state managed from the CLI/WebUI, not a host file option.
 # ------------------------------------------------------------------------------
 [hosts.nas]
 mac = "00:11:22:33:44:55"
 v4 = "192.168.1.10"
 # v6_suffix = "::10"
 # v6 = "fd97:f00d:cafe:3731::10"
-# dns = true
+# boot_file = "pxelinux.0"
