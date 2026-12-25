@@ -220,8 +220,12 @@ impl ClientContext {
             .pppoe_status()
             .as_ref()
             .and_then(|p| p.interface.clone().or_else(|| p.wan_iface.clone()));
-        let active_wan = external_zone
-            .and_then(|z| z.interfaces.first().cloned())
+        // The zone names the port; with `PPPoE` the traffic is on the session's interface.
+        let active_wan = self
+            .ctx
+            .wan_snapshot()
+            .ifname
+            .or_else(|| external_zone.and_then(|z| z.interfaces.first().cloned()))
             .or(pppoe_wan)
             .or_else(|| self.ctx.get_pppoe_config().map(|p| p.wan_iface));
         #[allow(clippy::cast_possible_truncation)]
@@ -238,7 +242,7 @@ impl ClientContext {
             table: cfg.table_name,
             active_wan,
             lan_ifaces,
-            last_applied_secs_ago: None,
+            last_applied_secs_ago: self.ctx.firewall_applied_ago().map(|d| d.as_secs()),
             open_ports_count,
             rules_count,
             enabled: cfg.enabled,

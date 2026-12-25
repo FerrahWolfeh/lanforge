@@ -683,7 +683,7 @@ fn render_status_dashboard(
     println!("    {:<22} {}", "Default WAN Ingress:".dimmed(), drop_str);
 
     let applied_str = status.last_applied_secs_ago.map_or_else(
-        || "never".to_string(),
+        || "no ruleset running".to_string(),
         |s| format!("{} ago", format_duration_secs(s)),
     );
     println!("    {:<22} {}", "Last Applied:".dimmed(), applied_str);
