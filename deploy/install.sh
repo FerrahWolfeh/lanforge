@@ -69,20 +69,10 @@ if [ -f "$DEPLOY_DIR/pull-update.sh" ]; then
     install -m 0755 "$DEPLOY_DIR/pull-update.sh" /usr/local/bin/lanforge-update
 fi
 
-# 4. Copy default configuration templates if absent
-echo "--> [4/7] Checking /etc/lanforge/ configuration templates..."
-if [ ! -f /etc/lanforge/lanforge.toml ]; then
-    echo "    Installing default /etc/lanforge/lanforge.toml..."
-    cp "$PROJECT_ROOT/contrib/lanforge.toml" /etc/lanforge/lanforge.toml
-    chown root:lanforge /etc/lanforge/lanforge.toml
-    chmod 0640 /etc/lanforge/lanforge.toml
-else
+# 4. The configuration itself is written by `lanforge setup`: without it the daemon waits
+echo "--> [4/7] Checking /etc/lanforge/..."
+if [ -f /etc/lanforge/lanforge.toml ]; then
     echo "    Existing /etc/lanforge/lanforge.toml preserved."
-fi
-
-# The template's [adblock] rules file
-if [ ! -f /etc/lanforge/adblock/global.rules ]; then
-    install -D -m 0640 -g lanforge "$PROJECT_ROOT/contrib/adblock/global.rules" /etc/lanforge/adblock/global.rules
 fi
 
 if [ ! -f /etc/lanforge/lanforge.env ]; then
@@ -121,9 +111,14 @@ echo "    Lanforge installation completed successfully!     "
 echo "======================================================"
 echo ""
 echo "Recommended next steps:"
-echo " 1. Review and configure your network interfaces in: /etc/lanforge/lanforge.toml"
-echo " 2. Enable and start the service:"
+echo " 1. Enable and start the service:"
 echo "      sudo systemctl enable --now lanforge"
+if [ ! -f /etc/lanforge/lanforge.toml ]; then
+    echo " 2. Set it up (it does nothing on the network until then):"
+    echo "      sudo lanforge setup"
+else
+    echo " 2. Review the configuration: /etc/lanforge/lanforge.toml"
+fi
 echo " 3. Follow live service logs:"
 echo "      journalctl -u lanforge -f"
 echo " 4. Inspect detailed status and watchdog health:"

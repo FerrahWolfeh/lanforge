@@ -186,7 +186,7 @@ sudo ./deploy/install.sh
 
 The installer creates the `lanforge` group (members can use the CLI without `sudo`, as full
 administrators, like the `docker` group), installs the
-binaries from the release build, a configuration template, the systemd unit and, when SELinux is active,
+binaries from the release build, the systemd unit and, when SELinux is active,
 its policy. Existing configuration is never overwritten. If you build with `CARGO_TARGET_DIR`, run it as
 `sudo --preserve-env=CARGO_TARGET_DIR ./deploy/install.sh` so it finds the binaries. See the [**deployment guide**](deploy/README.md)
 for the directory layout, remote deploys, and updates.
@@ -195,22 +195,24 @@ for the directory layout, remote deploys, and updates.
 
 ```bash
 sudo systemctl enable --now lanforge
+sudo lanforge setup
 ```
 
-On a fresh install Lanforge starts in **provisioning mode**: DNS and the WebUI come up, but DHCP, RA and
-PPPoE stay dormant so a half-configured router cannot take over the LAN. Open
-`http://<router-ip>:8088/`: it lands on the onboarding wizard, which creates the admin account and sets up
-the LAN, WAN, DNS and adblock. The same wizard runs in a terminal with `lanforge setup`.
+Until `/etc/lanforge/lanforge.toml` exists Lanforge only waits to be set up: no DNS, DHCP, RA, PPPoE or
+firewall runs, so a half-configured router cannot take over the LAN or lock you out. `lanforge setup` creates
+the admin account, writes the file, and the services start.
 
-If you configure everything in the file instead, set `auto_provision = true` in `[system]` (or start
-the daemon with `--auto-provision`) and create the admin from the shell:
+If you would rather write the file yourself, start from [`contrib/lanforge.toml`](contrib/lanforge.toml),
+restart the daemon and create the admin from the shell:
 
 ```bash
-lanforge user add admin
+sudo systemctl restart lanforge
+sudo lanforge user add admin
 ```
 
 > [!WARNING]
-> Until the first user exists the HTTP API asks for no login. Create the admin right away.
+> While it waits, the setup wizard also answers at `http://<router-ip>:8088/` without a login: whoever
+> opens it first creates the admin. Run setup right after starting the service.
 
 ### 4. Configuration
 

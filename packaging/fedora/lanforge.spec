@@ -51,8 +51,8 @@ sed 's|/usr/local/bin/|%{_bindir}/|g' deploy/systemd/lanforge.service \
 install -Dpm0644 deploy/systemd/lanforge.sysusers %{buildroot}%{_sysusersdir}/lanforge.conf
 install -Dpm0644 deploy/selinux/lanforge_fdstore.cil \
     %{buildroot}%{_datadir}/lanforge/selinux/lanforge_fdstore.cil
-# Templates only: the live config is the admin's (and the daemon writes to it),
-# so %post seeds it once and the package never owns, replaces or removes it.
+# Templates only: the live config is written by `lanforge setup` (without it the daemon waits
+# to be set up), so the package never creates, owns, replaces or removes it.
 install -Dpm0644 contrib/lanforge.toml %{buildroot}%{_datadir}/lanforge/lanforge.toml.example
 install -Dpm0644 contrib/adblock/global.rules %{buildroot}%{_datadir}/lanforge/adblock/global.rules
 install -Dpm0644 deploy/config/lanforge.env %{buildroot}%{_datadir}/lanforge/lanforge.env.example
@@ -60,14 +60,6 @@ install -dm0755 %{buildroot}%{_sysconfdir}/lanforge
 
 %post
 %systemd_post lanforge.service
-if [ ! -e %{_sysconfdir}/lanforge/lanforge.toml ]; then
-    install -m0640 -g lanforge %{_datadir}/lanforge/lanforge.toml.example \
-        %{_sysconfdir}/lanforge/lanforge.toml || :
-fi
-if [ ! -e %{_sysconfdir}/lanforge/adblock/global.rules ]; then
-    install -Dm0640 -g lanforge %{_datadir}/lanforge/adblock/global.rules \
-        %{_sysconfdir}/lanforge/adblock/global.rules || :
-fi
 # Lets systemd (init_t) receive the PPPoE descriptors, so a restart keeps the session.
 if [ -x /usr/sbin/selinuxenabled ] && /usr/sbin/selinuxenabled; then
     semodule -i %{_datadir}/lanforge/selinux/lanforge_fdstore.cil >/dev/null 2>&1 || \

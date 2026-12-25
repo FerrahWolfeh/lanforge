@@ -45,8 +45,8 @@ With the RPM (section 3), the binaries live in `/usr/bin` and the unit in `/usr/
 
 `packaging/fedora/` builds one package with the daemon (API-only) and the CLI, so the two always match. It
 ships the systemd unit, the sysusers file and the PPPoE fd store SELinux module, which `%post` loads. It never
-owns `/etc/lanforge/lanforge.toml`: the first install seeds it from `/usr/share/lanforge/lanforge.toml.example`
-when it is missing, and upgrades or removals leave it alone. The WebUI is not in the package; ship it with `--ui`.
+creates or owns `/etc/lanforge/lanforge.toml`: `sudo lanforge setup` writes it, the daemon waits for it without
+touching the network, and upgrades or removals leave it alone. A commented example is in `/usr/share/lanforge/`. The WebUI is not in the package; ship it with `--ui`.
 
 ```bash
 # Build the RPM from HEAD (uncommitted changes are left out) and install it on the gateway
