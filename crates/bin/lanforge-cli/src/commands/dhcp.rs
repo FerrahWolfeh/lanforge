@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{self, IsTerminal};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use color_eyre::eyre::{Result, bail, eyre};
@@ -8,7 +8,7 @@ use colored::Colorize;
 use inquire::{Confirm, Select};
 
 use lanforge_api::api::{
-    DhcpPoolEntry, DhcpPoolType, DhcpPoolsConfigResponse, DhcpPoolsResponse, LeaseKind,
+    DhcpPoolEntry, DhcpPoolType, DhcpPoolsConfigResponse, DhcpPoolsResponse, LeaseEntry, LeaseKind,
 };
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::network::dhcp::{
@@ -273,14 +273,14 @@ async fn show_status(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         }));
     }
 
-    render_dhcp_status(&pools, &options.options, leases.leases.len(), printer);
+    render_dhcp_status(&pools, &options.options, &leases.leases, printer);
     Ok(())
 }
 
 fn render_dhcp_status(
     pools: &DhcpPoolsResponse,
     options: &DhcpOptionsConfig,
-    active_leases_count: usize,
+    leases: &[LeaseEntry],
     printer: &Printer,
 ) {
     println!();
@@ -342,10 +342,11 @@ fn render_dhcp_status(
     }
 
     println!();
+    let v4 = leases.iter().filter(|l| l.kind == LeaseKind::V4).count();
     println!(
         "  {:<16} {}",
         "Active Leases:".dimmed(),
-        format!("{active_leases_count} dynamic leases currently active")
+        format!("{} ({v4} IPv4, {} IPv6)", leases.len(), leases.len() - v4)
             .cyan()
             .bold()
     );
@@ -419,16 +420,6 @@ fn render_progress_bar(percent: f32, width: usize, ascii: bool) -> String {
     }
 }
 
-#[derive(Default)]
-struct MergedLease {
-    hostname: String,
-    mac: MacAddr,
-    v4: Option<Ipv4Addr>,
-    v6: Option<Ipv6Addr>,
-    v6_prefix: Option<Ipv6Addr>,
-    remaining_secs: u64,
-}
-
 async fn list_leases(client: &LanforgeClient, printer: &Printer, args: LeasesArgs) -> Result<()> {
     let resp = client.leases().await?;
 
@@ -436,126 +427,76 @@ async fn list_leases(client: &LanforgeClient, printer: &Printer, args: LeasesArg
         return printer.print_json(&resp);
     }
 
-    let mut merged: HashMap<MacAddr, MergedLease> = HashMap::new();
-    for l in &resp.leases {
-        if args.v4 && l.kind != LeaseKind::V4 {
-            continue;
-        }
-        if args.v6 && l.kind == LeaseKind::V4 {
-            continue;
-        }
-
-        let entry = merged.entry(l.mac).or_insert_with(|| MergedLease {
-            hostname: if l.hostname.is_empty() {
-                "—".to_string()
-            } else {
-                l.hostname.clone()
-            },
-            mac: l.mac,
-            v4: None,
-            v6: None,
-            v6_prefix: None,
-            remaining_secs: l.remaining_secs,
-        });
-
-        entry.remaining_secs = entry.remaining_secs.max(l.remaining_secs);
-
-        match l.kind {
-            LeaseKind::V4 => {
-                if let IpAddr::V4(ip) = l.address {
-                    entry.v4 = Some(ip);
-                }
-            }
-            LeaseKind::V6 => {
-                if let IpAddr::V6(ip) = l.address {
-                    entry.v6 = Some(ip);
-                }
-            }
-            LeaseKind::V6Prefix => {
-                if let IpAddr::V6(ip) = l.address {
-                    entry.v6_prefix = Some(ip);
-                }
-            }
-        }
-    }
-
-    let mut list: Vec<MergedLease> = merged.into_values().collect();
+    let mut list = resp.leases;
+    list.retain(|l| {
+        let is_v4 = l.kind == LeaseKind::V4;
+        (!args.v4 || is_v4) && (!args.v6 || !is_v4)
+    });
 
     if let Some(needle_raw) = &args.filter {
         let needle = needle_raw.to_lowercase();
-        list.retain(|m| {
-            m.hostname.to_lowercase().contains(&needle)
-                || m.mac.to_string().to_lowercase().contains(&needle)
-                || m.v4.is_some_and(|ip| ip.to_string().contains(&needle))
-                || m.v6
-                    .is_some_and(|ip| ip.to_string().to_lowercase().contains(&needle))
-                || m.v6_prefix
-                    .is_some_and(|ip| ip.to_string().to_lowercase().contains(&needle))
+        list.retain(|l| {
+            l.hostname.to_lowercase().contains(&needle)
+                || l.mac.to_string().to_lowercase().contains(&needle)
+                || l.address.to_string().contains(&needle)
         });
     }
 
     match args.sort.as_deref().unwrap_or("expires") {
-        "ip" | "v4" => list.sort_by_key(|m| m.v4),
-        "mac" => list.sort_by_key(|m| m.mac),
-        "host" | "hostname" => list.sort_by_key(|m| m.hostname.to_lowercase()),
-        _ => list.sort_by_key(|m| m.remaining_secs),
+        "ip" | "v4" => list.sort_by_key(|l| l.address),
+        "mac" => list.sort_by_key(|l| (l.mac, l.address)),
+        "host" | "hostname" => list.sort_by_key(|l| (l.hostname.to_lowercase(), l.address)),
+        _ => list.sort_by_key(|l| (l.expires, l.address)),
     }
 
     render_leases_table(&list, printer);
     Ok(())
 }
 
-fn render_leases_table(leases: &[MergedLease], printer: &Printer) {
+/// One row per lease: a device holds several, each with its own expiry.
+fn render_leases_table(leases: &[LeaseEntry], printer: &Printer) {
+    println!();
     if leases.is_empty() {
-        println!();
         printer.info("No active DHCP leases found.");
         println!();
         return;
     }
 
-    println!();
+    let devices = leases.iter().map(|l| l.mac).collect::<HashSet<_>>().len();
     println!(
         " {} {}",
         "●".bright_cyan(),
-        format!("ACTIVE DHCP LEASES ({} total)", leases.len())
+        format!("DHCP LEASES ({} on {devices} devices)", leases.len())
             .bold()
             .white()
     );
     println!();
 
     let mut table = printer.new_table();
-    table.set_header(vec![
-        "Hostname",
-        "MAC Address",
-        "IPv4 Lease",
-        "IPv6 Lease",
-        "Remaining",
-    ]);
+    table.set_header(vec!["Hostname", "MAC Address", "Address", "Expires"]);
 
     for l in leases {
-        let host = if l.hostname == "—" {
+        let host = if l.hostname.is_empty() {
             "—".dimmed().to_string()
         } else {
             l.hostname.bold().white().to_string()
         };
-
-        let mac = l.mac.to_string().cyan().to_string();
-
-        let v4 = l.v4.map_or_else(
-            || "-".dimmed().to_string(),
-            |ip| ip.to_string().green().to_string(),
-        );
-
-        let v6 = match (l.v6, l.v6_prefix) {
-            (Some(v6_ip), Some(pfx)) => format!("{} / {}/64", v6_ip.to_string().yellow(), pfx),
-            (Some(v6_ip), None) => v6_ip.to_string().yellow().to_string(),
-            (None, Some(pfx)) => format!("{pfx}/64").yellow().to_string(),
-            (None, None) => "-".dimmed().to_string(),
+        let address = match l.kind {
+            LeaseKind::V4 => l.address.to_string().green(),
+            LeaseKind::V6 => l.address.to_string().yellow(),
+            LeaseKind::V6Prefix => format!("{}/64", l.address).yellow(),
         };
-
-        let remaining = format_remaining_time(l.remaining_secs).dimmed().to_string();
-
-        table.add_row(vec![host, mac, v4, v6, remaining]);
+        let expires = if l.never_expires() {
+            "never".to_string()
+        } else {
+            format_remaining_time(l.remaining_secs)
+        };
+        table.add_row(vec![
+            host,
+            l.mac.to_string().cyan().to_string(),
+            address.to_string(),
+            expires.dimmed().to_string(),
+        ]);
     }
 
     println!("{table}");
@@ -1297,13 +1238,13 @@ pub fn format_remaining_time(secs: u64) -> String {
     if secs == 0 {
         "expired".to_string()
     } else if secs < 60 {
-        format!("{secs}s remaining")
+        format!("in {secs}s")
     } else if secs < 3600 {
-        format!("{}m remaining", secs / 60)
+        format!("in {}m", secs / 60)
     } else if secs < 86400 {
-        format!("{}h {:02}m remaining", secs / 3600, (secs % 3600) / 60)
+        format!("in {}h {:02}m", secs / 3600, (secs % 3600) / 60)
     } else {
-        format!("{}d {}h remaining", secs / 86400, (secs % 86400) / 3600)
+        format!("in {}d {}h", secs / 86400, (secs % 86400) / 3600)
     }
 }
 

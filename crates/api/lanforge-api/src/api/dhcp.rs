@@ -23,12 +23,21 @@ pub struct LeaseEntry {
     pub address: IpAddr,
     /// Type of lease (v4, v6, prefix).
     pub kind: LeaseKind,
-    /// Expiration timestamp in seconds since epoch.
+    /// Expiration timestamp in seconds since epoch; `u32::MAX` never expires (a static host's
+    /// ULA).
     pub expires: u64,
     /// Remaining lifetime in seconds.
     pub remaining_secs: u64,
     /// `IA_NA`/`IA_PD` identifier; `None` for `DHCPv4`.
     pub iaid: Option<u32>,
+}
+
+impl LeaseEntry {
+    /// The lease is infinite (RFC 8415 §7.7): `remaining_secs` means nothing.
+    #[must_use]
+    pub const fn never_expires(&self) -> bool {
+        self.expires >= u32::MAX as u64
+    }
 }
 
 /// Supported DHCP lease types.

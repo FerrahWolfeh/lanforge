@@ -1331,7 +1331,8 @@ address: string,
  */
 kind: LeaseKind, 
 /**
- * Expiration timestamp in seconds since epoch.
+ * Expiration timestamp in seconds since epoch; `u32::MAX` never expires (a static host's
+ * ULA).
  */
 expires: number, 
 /**
