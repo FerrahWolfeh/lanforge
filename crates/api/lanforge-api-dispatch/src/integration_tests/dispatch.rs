@@ -62,7 +62,7 @@ async fn init_test_context() -> ClientContext {
     let table = State::new();
     let db = Arc::new(
         LanforgeDb::open(&DatabaseConfig {
-            config_path: "memory".to_string(),
+            state_path: "memory".to_string(),
             ..Default::default()
         })
         .unwrap(),

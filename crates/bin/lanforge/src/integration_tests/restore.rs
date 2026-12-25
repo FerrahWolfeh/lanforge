@@ -66,7 +66,7 @@ fn bundle() -> BackupBundle {
 
 fn open(path: &str) -> LanforgeDb {
     LanforgeDb::open(&DatabaseConfig {
-        config_path: path.to_string(),
+        state_path: path.to_string(),
         ..DatabaseConfig::default()
     })
     .expect("open")
@@ -115,7 +115,7 @@ fn the_database_path_comes_from_the_backups_own_config_when_not_given() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("from-config.redb");
     let mut b = bundle();
-    b.files[0].content = format!("[database]\nconfig_path = \"{}\"\n", db_path.display());
+    b.files[0].content = format!("[database]\nstate_path = \"{}\"\n", db_path.display());
     restore_offline(&b, &dir.path().join("lanforge.toml"), None).expect("restore");
     assert_eq!(
         open(&db_path.to_string_lossy()).list_users().unwrap(),

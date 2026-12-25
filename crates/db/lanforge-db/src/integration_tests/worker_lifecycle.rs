@@ -208,7 +208,7 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
     let runtime_db_file = dir.path().join("runtime.redb");
 
     let cfg = DatabaseConfig {
-        config_path: config_db_file.to_string_lossy().to_string(),
+        state_path: config_db_file.to_string_lossy().to_string(),
         runtime_path: runtime_db_file.to_string_lossy().to_string(),
         flush_interval: 60,
         ..DatabaseConfig::default()

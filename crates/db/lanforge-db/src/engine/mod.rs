@@ -47,7 +47,7 @@ impl LanforgeDb {
         if has_url_scheme(&path.to_string_lossy()) {
             return Err(DbError::Validation(format!(
                 "unsupported database URL '{}': expected a file path or redb://",
-                cfg.config_path
+                cfg.state_path
             )));
         }
         let db = RedbDatabase::open(path)?;

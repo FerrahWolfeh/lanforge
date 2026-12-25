@@ -20,7 +20,7 @@ async fn init_test_context() -> (LanforgeContext, Arc<lanforge_db::RedbDatabase>
     let bus = Arc::new(EventBus::new());
     let table = State::new();
     let db = LanforgeDb::open(&DatabaseConfig {
-        config_path: "memory".to_string(),
+        state_path: "memory".to_string(),
         ..Default::default()
     })
     .unwrap();

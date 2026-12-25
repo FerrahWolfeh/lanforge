@@ -45,7 +45,7 @@ async fn test_client_with_storage() -> ClientContext {
     let ctx = LanforgeContext::new(Arc::new(EventBus::new()), State::new(), None);
     let db = Arc::new(
         LanforgeDb::open(&DatabaseConfig {
-            config_path: "memory".to_string(),
+            state_path: "memory".to_string(),
             ..Default::default()
         })
         .unwrap(),

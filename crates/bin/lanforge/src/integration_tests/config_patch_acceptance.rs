@@ -33,7 +33,7 @@ async fn test_acceptance_reload_noop() {
     // Setup DB worker so storage handle is available
     let db_dir = tempfile::tempdir().unwrap();
     let db_cfg = DatabaseConfig {
-        config_path: db_dir.path().join("test.redb").display().to_string(),
+        state_path: db_dir.path().join("test.redb").display().to_string(),
         runtime_path: db_dir.path().join("test_log.jsonl").display().to_string(),
         ..Default::default()
     };

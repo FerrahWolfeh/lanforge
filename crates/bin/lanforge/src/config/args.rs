@@ -20,14 +20,15 @@ pub struct CliArgs {
     )]
     pub config_dir: Option<String>,
 
-    /// Persistent configuration database path (e.g. `/var/lib/lanforge/config.redb`).
+    /// Persistent state database path (e.g. `/var/lib/lanforge/state.redb`).
     #[arg(
-        long = "config-db-path",
+        long = "state-db-path",
+        alias = "config-db-path",
         alias = "db-path",
         alias = "db-url",
-        env = "LANFORGE_CONFIG_DB_PATH"
+        env = "LANFORGE_STATE_DB_PATH"
     )]
-    pub config_db_path: Option<String>,
+    pub state_db_path: Option<String>,
 
     /// Volatile runtime database path (e.g. `/run/lanforge/runtime.redb` or `/tmp/lanforge/runtime.redb`).
     #[arg(

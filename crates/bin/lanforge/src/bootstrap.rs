@@ -14,6 +14,7 @@ use lanforge_core::bus::EventBus;
 use lanforge_core::context::state::State;
 use lanforge_core::context::{ConfigPatch, LanforgeContext};
 use lanforge_core::logging::LogLevels;
+use lanforge_db::config::DatabaseConfig;
 use lanforge_db::{
     LanforgeDb, LinkedAddressStore, LogDb, LogFilterStore, LogStore, NameBindingStore, PrefixStore,
     UserStore,
@@ -496,19 +497,25 @@ impl Bootstrapper {
     }
 
     fn open_databases(cfg: &Config) -> Result<(LanforgeDb, LogDb)> {
-        let db_target = if cfg.database.is_in_memory() {
+        let mut db_cfg = cfg.database.clone();
+        db_cfg.state_path = resolve_state_db_path(
+            &db_cfg.state_path,
+            Path::new(DatabaseConfig::DEFAULT_STATE_PATH),
+            Path::new(DatabaseConfig::LEGACY_CONFIG_PATH),
+        );
+        let db_target = if db_cfg.is_in_memory() {
             "in-memory".to_string()
         } else {
-            lanforge_db::sanitize_db_url(&cfg.database.config_path)
+            lanforge_db::sanitize_db_url(&db_cfg.state_path)
         };
         info!("Loading database from {db_target}");
 
-        let db = match LanforgeDb::open(&cfg.database) {
+        let db = match LanforgeDb::open(&db_cfg) {
             Ok(db) => db,
             Err(e) => {
                 warn!(
                     "Database: Persistent database unavailable at '{}' ({e})",
-                    lanforge_db::sanitize_db_url(&cfg.database.config_path)
+                    lanforge_db::sanitize_db_url(&db_cfg.state_path)
                 );
                 warn!(
                     "Database: Entering RECOVERY MODE — running in-memory without disk persistence"
@@ -1041,6 +1048,20 @@ impl Bootstrapper {
     }
 }
 
+/// Keeps existing installs that omitted `[database]` on their legacy `config.redb` file instead
+/// of silently starting an empty `state.redb` beside it.
+fn resolve_state_db_path(configured: &str, default_path: &Path, legacy_path: &Path) -> String {
+    if Path::new(configured) == default_path && !default_path.exists() && legacy_path.exists() {
+        info!(
+            legacy = %legacy_path.display(),
+            default = %default_path.display(),
+            "Database: using existing legacy state database"
+        );
+        return legacy_path.display().to_string();
+    }
+    configured.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,10 +1076,46 @@ mod tests {
 
     fn config_with_db(path: &Path) -> Config {
         let mut cfg = Config::default();
-        cfg.database.config_path = path.display().to_string();
+        cfg.database.state_path = path.display().to_string();
         cfg.database.runtime_path = "memory".to_string();
         cfg.system.auto_provision = false;
         cfg
+    }
+
+    #[test]
+    fn default_state_db_falls_back_to_legacy_config_redb_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_path = dir.path().join("state.redb");
+        let legacy_path = dir.path().join("config.redb");
+        let explicit_path = dir.path().join("custom.redb");
+
+        fs::write(&legacy_path, b"legacy").unwrap();
+        assert_eq!(
+            resolve_state_db_path(
+                &default_path.display().to_string(),
+                &default_path,
+                &legacy_path
+            ),
+            legacy_path.display().to_string()
+        );
+        assert_eq!(
+            resolve_state_db_path(
+                &explicit_path.display().to_string(),
+                &default_path,
+                &legacy_path
+            ),
+            explicit_path.display().to_string()
+        );
+
+        fs::write(&default_path, b"new").unwrap();
+        assert_eq!(
+            resolve_state_db_path(
+                &default_path.display().to_string(),
+                &default_path,
+                &legacy_path
+            ),
+            default_path.display().to_string()
+        );
     }
 
     #[test]
@@ -1088,7 +1145,7 @@ mod tests {
     #[test]
     fn memory_only_by_config_is_a_first_run() {
         let mut cfg = Config::default();
-        cfg.database.config_path = "memory".to_string();
+        cfg.database.state_path = "memory".to_string();
         cfg.database.runtime_path = "memory".to_string();
         cfg.system.auto_provision = false;
         assert!(cfg.database.is_in_memory());
@@ -1109,7 +1166,7 @@ mod tests {
     fn blank_or_legacy_db_path_is_recovery_not_memory_only() {
         for path in ["", "  ", "sqlite:///var/lib/lanforge/lanforge.db"] {
             let mut cfg = Config::default();
-            cfg.database.config_path = path.to_string();
+            cfg.database.state_path = path.to_string();
             cfg.database.runtime_path = "memory".to_string();
             cfg.system.auto_provision = false;
 

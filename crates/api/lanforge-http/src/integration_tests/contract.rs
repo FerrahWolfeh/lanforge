@@ -1583,7 +1583,7 @@ fn bare_state(db: &Arc<LanforgeDb>) -> AppState {
 fn in_memory_db() -> Arc<LanforgeDb> {
     Arc::new(
         LanforgeDb::open(&DatabaseConfig {
-            config_path: "memory".to_string(),
+            state_path: "memory".to_string(),
             ..Default::default()
         })
         .unwrap(),
