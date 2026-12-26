@@ -10,6 +10,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::AsRawFd;
 use tracing::warn;
 
+/// Metric of the default routes through the session. A route replaces the one with the same
+/// destination and metric, whatever its interface: below 100, the metric `NetworkManager` gives an
+/// Ethernet port, the session is preferred and the other uplink's route survives it.
+const DEFAULT_ROUTE_METRIC: u32 = 50;
+
 nix::ioctl_write_ptr_bad!(siocsifaddr, 0x8916, libc::ifreq);
 nix::ioctl_write_ptr_bad!(siocsifdstaddr, 0x8918, libc::ifreq);
 nix::ioctl_write_ptr_bad!(siocsifnetmask, 0x891c, libc::ifreq);
@@ -123,7 +128,7 @@ pub async fn add_ipv4_default_route(handle: &rtnetlink::Handle, ifindex: u32, pe
         .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
         .gateway(peer)
         .output_interface(ifindex)
-        .priority(100)
+        .priority(DEFAULT_ROUTE_METRIC)
         .build();
     let result = handle.route().add(route).replace().execute().await;
     if let Err(e) = result
@@ -160,7 +165,7 @@ pub async fn add_ipv6_link_local(
     let mut route_builder = RouteMessageBuilder::<Ipv6Addr>::new()
         .destination_prefix(Ipv6Addr::UNSPECIFIED, 0)
         .output_interface(ifindex)
-        .priority(100);
+        .priority(DEFAULT_ROUTE_METRIC);
     if let Some(peer) = peer_v6_ll {
         route_builder = route_builder.gateway(peer);
     }
@@ -172,6 +177,7 @@ pub async fn add_ipv6_link_local(
 mod tests {
     use super::*;
     use std::net::UdpSocket;
+    use std::process::Command;
 
     #[test]
     #[ignore = "needs CAP_NET_ADMIN (run inside `unshare -rn`)"]
@@ -184,5 +190,42 @@ mod tests {
         // Binding succeeds only for a local address: proves the sockaddr_in bytes are in order.
         UdpSocket::bind((local, 0)).expect("10.99.0.1 must be assigned to lo");
         assert!(UdpSocket::bind((Ipv4Addr::new(1, 0, 99, 10), 0)).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs CAP_NET_ADMIN (run inside `unshare -rn`)"]
+    async fn the_session_is_preferred_and_leaves_another_default_route_alone() {
+        let ip = |args: &str| {
+            let out = Command::new("ip")
+                .args(args.split(' '))
+                .output()
+                .expect("ip");
+            assert!(out.status.success(), "ip {args}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        for (dev, net) in [("lfother", "10.98.0"), ("lfsession", "10.97.0")] {
+            ip(&format!("link add {dev} type dummy"));
+            ip(&format!("link set {dev} up"));
+            ip(&format!("addr add {net}.1/24 dev {dev}"));
+        }
+        ip("-4 route add default via 10.98.0.2 dev lfother metric 100");
+        ip("-6 route add default via fe80::98 dev lfother metric 100");
+
+        let (conn, handle, _) = rtnetlink::new_connection().unwrap();
+        tokio::spawn(conn);
+        let ifindex = sys::if_name_to_index("lfsession").unwrap();
+        add_ipv4_default_route(&handle, ifindex, Ipv4Addr::new(10, 97, 0, 2)).await;
+        let (local, peer) = ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
+        add_ipv6_link_local(&handle, ifindex, local, Some(peer)).await;
+
+        // The kernel lists the routes of a destination by metric, the preferred one first.
+        for family in ["-4", "-6"] {
+            let routes = ip(&format!("{family} route show default"));
+            let devs: Vec<_> = routes
+                .lines()
+                .map(|l| (l.contains("dev lfsession"), l.contains("dev lfother")))
+                .collect();
+            assert_eq!(devs, [(true, false), (false, true)], "{routes}");
+        }
     }
 }

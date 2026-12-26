@@ -97,3 +97,5 @@ daemon written in Rust.
 - The machine no longer hears its own Router Advertisements, which made NetworkManager
   configure the LAN port as a client.
 - A configuration file lanforge creates is `0640`, and an existing one keeps its permissions.
+- The PPPoE default routes no longer replace the one of another port with metric 100
+  (NetworkManager's default): they now have metric 50.

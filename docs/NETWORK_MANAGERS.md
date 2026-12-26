@@ -48,8 +48,9 @@ nmcli con add con-name lan type ethernet ifname enp2s0 \
   ```
 
   Then set `[ipv6_pd] enabled = true` and run `lanforge reload`.
-- Another port with a default route must not use metric 100, the metric of lanforge's (it is also what NetworkManager
-  gives the first Ethernet port): the kernel would share IPv6 traffic between the two.
+- The default routes of lanforge's PPPoE session have metric 50, so they win over another port's (NetworkManager gives
+  the first Ethernet port 100), which stays as this machine's way out when the session is down. Do not give another
+  default route metric 50: the session's would replace it.
 
 ## systemd-networkd
 
