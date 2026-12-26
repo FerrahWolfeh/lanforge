@@ -728,6 +728,16 @@ pub struct RaStatusResponse {
     pub uptime_secs: Option<u64>,
 }
 
+/// Load of one Tokio runtime of the daemon.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct RuntimeTasks {
+    /// The runtime's name: `Main` or the service that owns it.
+    pub name: String,
+    pub workers: usize,
+    /// Tasks spawned and not finished; a count that only grows points at a task leak.
+    pub alive_tasks: usize,
+}
+
 #[cfg(test)]
 mod cap_tests {
     use super::Cap;
@@ -748,14 +758,4 @@ mod cap_tests {
             );
         }
     }
-}
-
-/// Load of one Tokio runtime of the daemon.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct RuntimeTasks {
-    /// The runtime's name: `Main` or the service that owns it.
-    pub name: String,
-    pub workers: usize,
-    /// Tasks spawned and not finished; a count that only grows points at a task leak.
-    pub alive_tasks: usize,
 }
