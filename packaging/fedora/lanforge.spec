@@ -1,7 +1,9 @@
 # Fedora package for lanforged (daemon) and lanforge (CLI). Built by
 # packaging/fedora/build-rpm.sh from the last commit, with the user's rustup
-# toolchain, so cargo/rust are not BuildRequires. The WebUI is not in here: it
-# ships on its own (deploy/deploy-remote.sh --ui) and the daemon is API-only.
+# toolchain, so cargo/rust are not BuildRequires (nor pnpm, for the WebUI).
+# The daemon serves the WebUI itself, unless built with `--without webui`: then
+# it is API-only and the WebUI ships on its own (deploy/deploy-remote.sh --ui).
+%bcond webui 1
 
 # Release binaries are stripped by the cargo profile: no -debuginfo package.
 %global debug_package %{nil}
@@ -29,8 +31,13 @@ Requires(postun): policycoreutils
 lanforge turns a Linux machine into a home router: DHCPv4/v6, router
 advertisements, a caching DNS resolver with ad blocking, PPPoE, an nftables
 firewall, SQM and device discovery, managed from the lanforge CLI or the
-HTTP API. This package ships the daemon (API-only, no embedded WebUI) and the
-CLI; the PPPoE session survives a service restart through systemd's fd store.
+HTTP API.
+%if %{with webui}
+This package ships the daemon with the WebUI in it, and the CLI;
+%else
+This package ships the daemon (API-only, no WebUI) and the CLI;
+%endif
+the PPPoE session survives a service restart through systemd's fd store.
 
 %prep
 %autosetup -p1
@@ -40,7 +47,12 @@ CLI; the PPPoE session survives a service restart through systemd's fd store.
 # (opt-level=3, no strip) and C flags would override the release profile.
 unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS
 export CARGO_TARGET_DIR="%{lf_target_dir}"
-cargo build --release --locked --offline -p lanforge -p lanforge-cli
+%if %{with webui}
+# Built here, not by the crate's build script: that one embeds a placeholder when pnpm fails.
+(cd web && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
+export LANFORGE_SKIP_WEB_BUILD=1
+%endif
+cargo build --release --locked --offline -p lanforge -p lanforge-cli %{?with_webui:--features lanforge/webui}
 
 %install
 install -Dpm0755 -t %{buildroot}%{_bindir} \

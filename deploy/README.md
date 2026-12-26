@@ -41,19 +41,33 @@ With the RPM (section 3), the binaries live in `/usr/bin` and the unit in `/usr/
 
 ## 3. Remote Deployment Workflows
 
+Two choices, in any combination: how the binaries get there, and where the WebUI lives.
+
+| `deploy-remote.sh` | WebUI embedded | WebUI on another web server (`WEBUI_DEST=<dir>`) | No WebUI |
+|:-------------------|:---------------|:-------------------------------------------------|:---------|
+| **RPM** | `--rpm --webui=embedded` | `--rpm --webui=separate` | `--rpm` |
+| **Binaries** | `--all --webui=embedded` | `--all --webui=separate` | `--all --webui=none` |
+| **WebUI alone** | `--ui` (binaries again) | `--ui` (no restart) | |
+
+Without `--webui`, binaries take `separate` when `WEBUI_DEST` is set and `embedded` otherwise; `--rpm` is API-only and
+does not touch a separate WebUI. A gateway that runs the RPM refuses the binaries: remove the package first.
+
 ### RPM on Fedora (Recommended)
 
-`packaging/fedora/` builds one package with the daemon (API-only) and the CLI, so the two always match. It
+`packaging/fedora/` builds one package with the daemon and the CLI, so the two always match. The daemon serves the
+WebUI itself; built with `--no-webui` it is API-only, for a WebUI served by another web server. It
 ships the systemd unit, the sysusers file and the PPPoE fd store SELinux module, which `%post` loads. It never
 creates or owns `/etc/lanforge/lanforge.toml`: `sudo lanforge setup` writes it, the daemon waits for it without
-touching the network, and upgrades or removals leave it alone. A commented example is in `/usr/share/lanforge/`. The WebUI is not in the package; ship it with `--ui`.
+touching the network, and upgrades or removals leave it alone. A commented example is in `/usr/share/lanforge/`.
 
 ```bash
 # Build the RPM from HEAD (uncommitted changes are left out) and install it on the gateway
-TARGET=user@gateway ./deploy/deploy-remote.sh --rpm
+TARGET=user@gateway ./deploy/deploy-remote.sh --rpm --webui=embedded   # everything in the package
+TARGET=user@gateway ./deploy/deploy-remote.sh --rpm                    # API-only
 
 # Only build it (output: /mnt/ram/lanforge-rpm/RPMS, or ~/rpmbuild without /mnt/ram)
 ./packaging/fedora/build-rpm.sh
+./packaging/fedora/build-rpm.sh --no-webui
 ```
 
 The build needs `rpm-build` and `systemd-rpm-macros` and runs with the workstation's rustup toolchain; the

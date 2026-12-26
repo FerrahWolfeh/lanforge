@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
-# Builds the lanforge RPM (daemon + CLI, no WebUI) from the last commit;
-# uncommitted changes are left out. Needs: sudo dnf install rpm-build systemd-rpm-macros
+# Builds the lanforge RPM (daemon with the WebUI in it, and the CLI) from the last
+# commit; uncommitted changes are left out.
+#   ./build-rpm.sh             # the package for everyone
+#   ./build-rpm.sh --no-webui  # API-only daemon, for a WebUI served by another web server
+# Needs: sudo dnf install rpm-build systemd-rpm-macros (and pnpm for the WebUI)
 #
 # Output in $LANFORGE_RPM_TOPDIR: by default /mnt/ram/lanforge-rpm (RAM disk), or
 # ~/rpmbuild without /mnt/ram. The cargo target dir lives there too ("target"),
 # so later builds only recompile the workspace crates.
 # Prints the path of the built RPM as the last line of output.
 set -euo pipefail
+
+webui=yes
+case "${1:-}" in
+    "") ;;
+    --no-webui) webui=no ;;
+    *)
+        echo "usage: $0 [--no-webui]" >&2
+        exit 1
+        ;;
+esac
 
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$repo"
@@ -31,6 +44,13 @@ else
     release="1.$(git log -1 --format=%cd --date=format:%Y%m%d%H%M HEAD).g$(git rev-parse --short HEAD)"
 fi
 
+# Another file name than the full package of the same commit: install-rpm.sh keeps both.
+bcond=()
+if [ "$webui" = no ]; then
+    release="$release.api"
+    bcond=(--without webui)
+fi
+
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "warning: uncommitted changes; the package uses only the last commit ($(git rev-parse --short HEAD))" >&2
 fi
@@ -50,7 +70,7 @@ rpmbuild --define "_topdir $topdir" \
     --define "lf_version $version" \
     --define "lf_release $release" \
     --define "lf_target_dir $topdir/target" \
-    -bb "$topdir/SPECS/lanforge.spec" >&2
+    "${bcond[@]}" -bb "$topdir/SPECS/lanforge.spec" >&2
 
-rpm_file=$(ls -1 "$topdir"/RPMS/*/lanforge-"$version"-"$release".*.rpm)
+rpm_file=$(ls -1 "$topdir"/RPMS/*/lanforge-"$version"-"$release$(rpm --eval '%{?dist}')".*.rpm)
 echo "$rpm_file"
