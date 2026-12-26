@@ -577,7 +577,7 @@ impl LanforgeService for DbWorker {
     }
 
     fn describe(&self) -> String {
-        format!("Database Worker ({})", self.cfg.config_path)
+        format!("Database Worker ({})", self.cfg.state_path)
     }
 }
 

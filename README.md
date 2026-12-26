@@ -106,10 +106,10 @@ See [**ARCHITECTURE.md**](docs/ARCHITECTURE.md) and [**NETWORKING_ARCH.md**](doc
 
 ## Status
 
-Lanforge is pre-1.0 (`0.x`). It runs 24/7 as the maintainer's home router, but configuration keys,
-the HTTP API, and the CLI can still change between minor versions. The CLI and the daemon talk over a
-private UDS protocol that is not kept compatible across versions: **always upgrade `lanforge` and
-`lanforged` together.**
+Lanforge `1.0` commits to stability for `/etc/lanforge/lanforge.toml` and the `/api/v1` HTTP API
+across `1.x` releases. It runs 24/7 as the maintainer's home router. The local UDS protocol between
+`lanforge` and `lanforged` remains private and is not kept compatible across versions: **always
+upgrade `lanforge` and `lanforged` together.**
 
 ---
 
@@ -122,8 +122,8 @@ private UDS protocol that is not kept compatible across versions: **always upgra
 - **Something else manages the interfaces.** The ports, the LAN's IPv4 address and its ULA come from
   whatever manages the system's interfaces (NetworkManager, systemd-networkd, ifupdown, ...). Lanforge
   detects them, advertises and leases from them. The LAN's IPv6 prefix comes from the ISP either through
-  the OS or through lanforge's own DHCPv6-PD client (`[ipv6_pd]`, off by default), and is followed when
-  it changes. Examples: [docs/NETWORK_MANAGERS.md](docs/NETWORK_MANAGERS.md).
+  the OS or through lanforge's own DHCPv6-PD client (`[ipv6_pd]`, which setup turns on if the ISP offers
+  IPv6), and is followed when it changes. Examples: [docs/NETWORK_MANAGERS.md](docs/NETWORK_MANAGERS.md).
 - **SELinux** (Fedora, RHEL): `deploy/install.sh` installs the required policy from `deploy/selinux/`.
 
 ### Conflicting services
@@ -144,75 +144,32 @@ Lanforge takes over ports and duties that other daemons usually hold. Stop or re
 
 ## Quick Start
 
-### 1. Build
-
-Requires a recent stable Rust toolchain (Edition 2024), Node.js with pnpm (for the WebUI), and standard Linux build tools.
-
-```bash
-# Install the WebUI dependencies (once per clone)
-pnpm --prefix web install
-
-# Build the release binaries (lanforged daemon and lanforge CLI) with the WebUI embedded.
-# The lanforge-webui build script runs the WebUI build and embeds the assets.
-cargo build --release --features lanforge/webui
-
-# Or API-only (the default): serve web/build from your own web server, proxying /api to lanforge
-cargo build --release
-```
-
-Every service is a Cargo feature, so small boards can build only what they use:
+On the machine that will be the router, with Fedora and the package from the
+[releases page](https://github.com/FerrahWolfeh/lanforge/releases):
 
 ```bash
-# Daemon only, default features: every service, DoT/DoH upstreams, adblock (API-only, no WebUI)
-cargo build --release -p lanforge
-
-# Only DNS + DHCP + RA, controlled through the CLI (no HTTP server, no WebUI)
-cargo build --release -p lanforge --no-default-features --features dns,dhcp,ra,uds
+sudo dnf install ./lanforge-*.rpm
+sudo lanforge setup
 ```
 
-Services: `dhcp`, `dns`, `ra`, `tftp`, `pppoe`, `nft`, `traffic`, `discovery`, `http`, `uds`, `webui`.
-Extras: `https`, `dns-dot`, `dns-doq`, `dns-doh`, `doh-server`, `adblock`, and the TLS provider
-(`ring` or `aws-lc`). See `[features]` in [`crates/bin/lanforge/Cargo.toml`](crates/bin/lanforge/Cargo.toml).
-For aarch64 boards, `cross build --release --target aarch64-unknown-linux-gnu` uses the image in
-[`cross/`](cross/) (build the WebUI on the host first).
+`lanforge setup` asks which parts you want and which port is which, starts the service, and checks that each part
+really works. It ends with the address of the web panel. On another distribution, [build it](#building-from-source)
+first.
 
-### 2. Install
+Until then Lanforge touches nothing on the network, so a half-configured router cannot take over the LAN or lock
+you out. Setup shows the commands for anything your system still needs, and never happens over the network.
+For a full step-by-step walkthrough (both a full router and a DNS + adblock-only setup), see
+[**docs/GETTING_STARTED.md**](docs/GETTING_STARTED.md).
 
-On the gateway, from the repository root:
+If you would rather write the file yourself, start from [`contrib/lanforge.toml`](contrib/lanforge.toml),
+restart the daemon and create the admin from the shell:
 
 ```bash
-sudo ./deploy/install.sh
+sudo systemctl restart lanforge
+sudo lanforge user add admin
 ```
 
-The installer creates the `lanforge` group (members can use the CLI without `sudo`, as full
-administrators, like the `docker` group), installs the
-binaries from the release build, a configuration template, the systemd unit and, when SELinux is active,
-its policy. Existing configuration is never overwritten. If you build with `CARGO_TARGET_DIR`, run it as
-`sudo --preserve-env=CARGO_TARGET_DIR ./deploy/install.sh` so it finds the binaries. See the [**deployment guide**](deploy/README.md)
-for the directory layout, remote deploys, and updates.
-
-### 3. First run
-
-```bash
-sudo systemctl enable --now lanforge
-```
-
-On a fresh install Lanforge starts in **provisioning mode**: DNS and the WebUI come up, but DHCP, RA and
-PPPoE stay dormant so a half-configured router cannot take over the LAN. Open
-`http://<router-ip>:8088/`: it lands on the onboarding wizard, which creates the admin account and sets up
-the LAN, WAN, DNS and adblock. The same wizard runs in a terminal with `lanforge setup`.
-
-If you configure everything in the file instead, set `auto_provision = true` in `[system]` (or start
-the daemon with `--auto-provision`) and create the admin from the shell:
-
-```bash
-lanforge user add admin
-```
-
-> [!WARNING]
-> Until the first user exists the HTTP API asks for no login. Create the admin right away.
-
-### 4. Configuration
+### Configuration
 
 `/etc/lanforge/lanforge.toml` is the single source of configuration; the WebUI and CLI write their
 changes back to it. A minimal file:
@@ -247,12 +204,62 @@ Every key is documented in [`contrib/lanforge.toml`](contrib/lanforge.toml); sec
 live in [`docs/config/`](docs/config/). `lanforge reload` applies edits without a restart. An invalid
 entry is skipped and reported (`lanforge status`, WebUI) instead of taking the network down.
 
-### 5. Remote access
+### Remote access
 
 On the LAN, the WebUI on port 8088 is fine as is (enable HTTPS in `[http]` if you want it). For access
 from outside, use a VPN or Tailscale and reach the router through it. **Never forward the WebUI/API port
 from the WAN.** The firewall's `external` zone drops inbound traffic by default, so the WebUI is not
 reachable from the WAN unless you add a host rule for it.
+
+---
+
+## Building from Source
+
+Requires a recent stable Rust toolchain (Edition 2024), Node.js with pnpm (for the WebUI), and standard Linux build tools.
+On distributions without the RPM, install `nftables` through your package manager as well (the RPM pulls it in automatically).
+
+```bash
+# Install the WebUI dependencies (once per clone)
+pnpm --prefix web install
+
+# Build the release binaries (lanforged daemon and lanforge CLI) with the WebUI embedded.
+# The lanforge-webui build script runs the WebUI build and embeds the assets.
+cargo build --release --features lanforge/webui
+
+# Or API-only (the default): serve web/build from your own web server, proxying /api to lanforge
+cargo build --release
+```
+
+Every service is a Cargo feature, so small boards can build only what they use:
+
+```bash
+# Daemon only, default features: every service, DoT/DoH upstreams, adblock (API-only, no WebUI)
+cargo build --release -p lanforge
+
+# Only DNS + DHCP + RA, controlled through the CLI (no HTTP server, no WebUI)
+cargo build --release -p lanforge --no-default-features --features dns,dhcp,ra,uds
+```
+
+Services: `dhcp`, `dns`, `ra`, `tftp`, `pppoe`, `nft`, `traffic`, `discovery`, `http`, `uds`, `webui`.
+Extras: `https`, `dns-dot`, `dns-doq`, `dns-doh`, `doh-server`, `adblock`, and the TLS provider
+(`ring` or `aws-lc`). See `[features]` in [`crates/bin/lanforge/Cargo.toml`](crates/bin/lanforge/Cargo.toml).
+For aarch64 boards, `cross build --release --target aarch64-unknown-linux-gnu` uses the image in
+[`cross/`](cross/) (build the WebUI on the host first).
+
+Then install it on the gateway, from the repository root:
+
+```bash
+sudo ./deploy/install.sh
+```
+
+The installer creates the `lanforge` group (members can use the CLI without `sudo`, as full
+administrators, like the `docker` group), installs the
+binaries from the release build, the systemd unit and, when SELinux is active,
+its policy. Existing configuration is never overwritten. If you build with `CARGO_TARGET_DIR`, run it as
+`sudo --preserve-env=CARGO_TARGET_DIR ./deploy/install.sh` so it finds the binaries. See the [**deployment guide**](deploy/README.md)
+for the directory layout, remote deploys, and updates.
+
+Then run `sudo lanforge setup`.
 
 ---
 
@@ -284,7 +291,9 @@ See [**CLI.md**](docs/CLI.md) for full CLI command references and [**WEBUI.md**]
 
 | Topic | Document |
 |:--|:--|
+| Getting started & installation | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) |
 | Deployment, systemd, updates | [deploy/README.md](deploy/README.md) |
+| OS network managers (NetworkManager, networkd) | [docs/NETWORK_MANAGERS.md](docs/NETWORK_MANAGERS.md) |
 | Configuration reference | [contrib/lanforge.toml](contrib/lanforge.toml), [docs/config/](docs/config/) |
 | CLI | [docs/CLI.md](docs/CLI.md) |
 | WebUI | [docs/WEBUI.md](docs/WEBUI.md) |
@@ -294,6 +303,7 @@ See [**CLI.md**](docs/CLI.md) for full CLI command references and [**WEBUI.md**]
 | DNS internals and rewrites | [docs/DNS_LIBRARY_ARCH.md](docs/DNS_LIBRARY_ARCH.md), [docs/dns_rewrites.md](docs/dns_rewrites.md) |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Reporting security issues | [SECURITY.md](SECURITY.md) |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) |
 
 ---
 

@@ -31,7 +31,7 @@ use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
     FirewallValidationReport, RulesetFormat,
 };
-use lanforge_types::network::ipv6_pd::Ipv6PdStatus;
+use lanforge_types::network::ipv6_pd::{Ipv6PdConfig, Ipv6PdStatus};
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
 use lanforge_types::network::traffic::TrafficTelemetryResponse;
@@ -687,6 +687,15 @@ impl LanforgeClient {
         rpc.ipv6_pd().await.map_err(|e| eyre!("{e}"))
     }
 
+    pub async fn update_ipv6_pd(&self, cfg: Ipv6PdConfig) -> Result<SimpleSuccess> {
+        #[cfg(feature = "remote")]
+        if self.remote.is_some() {
+            return self.http_post("/ipv6_pd", &cfg).await;
+        }
+        let mut rpc = self.connect_rpc().await?;
+        rpc.update_ipv6_pd(cfg).await.map_err(|e| eyre!("{e}"))
+    }
+
     pub async fn pppoe_reconnect(&self) -> Result<SimpleSuccess> {
         #[cfg(feature = "remote")]
         if self.remote.is_some() {
@@ -967,21 +976,24 @@ impl LanforgeClient {
 
     // --- First-Run Setup & Onboarding ---
 
-    pub async fn system_setup_status(&self) -> Result<Box<SetupStatusResponse>> {
+    /// Setup only talks to the daemon of this machine, never to a saved remote one.
+    async fn connect_setup(&self) -> Result<LanforgeRpcClient<UnixStream>> {
         #[cfg(feature = "remote")]
         if self.remote.is_some() {
-            return Ok(Box::new(self.http_get("/system/setup-status").await?));
+            return Err(eyre!(
+                "Setup runs on the machine itself: log in there and run `sudo lanforge setup`"
+            ));
         }
-        let mut rpc = self.connect_rpc().await?;
+        self.connect_rpc().await
+    }
+
+    pub async fn system_setup_status(&self) -> Result<Box<SetupStatusResponse>> {
+        let mut rpc = self.connect_setup().await?;
         rpc.system_setup_status().await.map_err(|e| eyre!("{e}"))
     }
 
     pub async fn system_setup(&self, payload: SetupPayload) -> Result<Box<SetupResponse>> {
-        #[cfg(feature = "remote")]
-        if self.remote.is_some() {
-            return Ok(Box::new(self.http_post("/system/setup", &payload).await?));
-        }
-        let mut rpc = self.connect_rpc().await?;
+        let mut rpc = self.connect_setup().await?;
         rpc.system_setup(Box::new(payload))
             .await
             .map_err(|e| eyre!("{e}"))

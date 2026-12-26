@@ -1547,7 +1547,8 @@ impl<'a> RulesetBuilder<'a> {
     /// Compiles the ruleset left in the kernel when the firewall stops (`FirewallStopAction::Lockdown`).
     ///
     /// Same zones and LAN rules as the live ruleset, but the WAN is a closed wall: no port
-    /// forwards or pinholes, no external host rules or forwardings, and none of the
+    /// forwards or pinholes, no external host rules (but those marked `keep_on_stop`) or
+    /// forwardings, and none of the
     /// interface-less DNS/VoWiFi bypasses. Default policies are forced to drop so the WAN stays
     /// closed even when its interface is unknown. Flow offload is left out: the lockdown must not
     /// fail to apply on a device the flowtable rejects.
@@ -1571,7 +1572,7 @@ impl<'a> RulesetBuilder<'a> {
         let faces_wan = |name: &str| is_external_zone(name) || wan_zones.iter().any(|z| z == name);
         cfg.forwardings.retain(|f| !faces_wan(&f.from));
         for zone in cfg.zones.iter_mut().filter(|z| z.faces_wan()) {
-            zone.open_ports.clear();
+            zone.open_ports.retain(|rule| rule.keep_on_stop);
             zone.input_policy = FirewallPolicy::Drop;
             zone.forward_policy = FirewallPolicy::Drop;
         }

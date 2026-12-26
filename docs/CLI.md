@@ -255,10 +255,31 @@ lanforge auth renew <id-or-name>       # Re-issue token with a fresh secret
 ```
 
 ### `setup`
-First-run router onboarding wizard that inspects physical interfaces and configures LAN IP, DHCP ranges, upstream DNS, firewall zones, and the initial administrator account.
+Sets up a new machine: which parts of lanforge to run, the port of the home network, how the internet
+arrives, and the password of the web panel. Runs on the machine itself, as root.
+It first checks what the chosen parts need from the system (nftables, a free port 53, no other firewall, traffic
+forwarding, an address on the home port, the ISP's VLAN) and shows the commands for whatever is missing. It never runs
+them. `setup apply` applies anyway and lists the same problems at the end.
+
+A router that gives out addresses also asks the ISP for IPv6 (`[ipv6_pd]`), unless the home port already has a public
+IPv6 address. `setup` turns that off again when no prefix comes; `setup apply` does not wait to find out.
 ```bash
-lanforge setup
+sudo lanforge setup                    # Ask the questions
+sudo lanforge setup status             # Is it set up? Which network ports are there?
+sudo lanforge setup apply setup.json   # The same without questions (`-` reads standard input)
 ```
+
+```json
+{
+  "parts": { "share_internet": true, "firewall": true, "addresses": true, "dns": true, "adblock": true },
+  "lan_iface": "lan0",
+  "internet": { "pppoe": { "interface": "wan0", "username": "client@isp.example", "password": "..." } },
+  "admin_password": "...",
+  "ssh": { "interface": "mgmt0", "port": 22 }
+}
+```
+`internet` is `{ "os": { "interface": "wan0" } }` when the operating system runs the connection. `ssh` keeps that
+port open in the firewall, for a machine managed through a port other than the home network's.
 
 ### `login`
 Saves remote daemon credentials to `$XDG_DATA_DIR/lanforge/login.json` for passwordless CLI access to remote routers.

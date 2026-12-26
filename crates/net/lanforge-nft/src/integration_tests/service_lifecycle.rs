@@ -301,6 +301,13 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
         comment: Some("host ssh on wan".into()),
         port: 2222,
         protocol: L4Protocol::Tcp,
+        keep_on_stop: false,
+    });
+    ext.open_ports.push(HostPortRule {
+        comment: Some("the way in".into()),
+        port: 2022,
+        protocol: L4Protocol::Tcp,
+        keep_on_stop: true,
     });
     ctx.update_firewall_config(cfg);
 
@@ -391,7 +398,7 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
                 "lockdown keeps a WAN opening ({leaked}): {rule}"
             );
         }
-        if rule.contains(IIF_PPP0) {
+        if rule.contains(IIF_PPP0) && !rule.contains("\"right\":2022}") {
             assert!(
                 !rule.contains("accept"),
                 "lockdown accepts WAN ingress: {rule}"
@@ -407,6 +414,14 @@ async fn test_firewall_stop_locks_down_wan_instead_of_removing_table() {
             }
         }
     }
+    let position = |what: &str| {
+        rules
+            .iter()
+            .position(|r| r.contains(IIF_PPP0) && r.contains(what) && !r.contains("\"fib\""))
+    };
+    let kept = position("\"right\":2022}").expect("a port marked keep_on_stop stays open");
+    assert!(rules[kept].contains("accept"));
+    assert!(position("drop").is_some_and(|drop| kept < drop));
     assert!(
         rules
             .iter()

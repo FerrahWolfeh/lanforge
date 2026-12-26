@@ -2,22 +2,29 @@
 set -euo pipefail
 
 # Automated Push Deployment Script from Development Workstation to Edge Gateway
-# Usage:
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --rpm      # Fedora: build the RPM (lanforged + CLI) from HEAD and install it
-#   TARGET=user@gateway ./deploy/deploy-remote.sh            # Build and deploy lanforged + lanforge (CLI), plus the WebUI with WEBUI_DEST
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --bins     # Build and deploy lanforged + lanforge (CLI), never the WebUI
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --daemon   # Build and deploy lanforged daemon only
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --cli      # Build and deploy lanforge CLI only
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --ui       # WebUI only (with WEBUI_DEST; else rebuild + embed + full deploy)
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --setup    # Run full initial installer on gateway
-#   TARGET=user@gateway ./deploy/deploy-remote.sh --selinux  # Apply the SELinux policy only (no restart)
+# Usage: TARGET=user@gateway ./deploy/deploy-remote.sh [WHAT] [--webui=WHERE]
 #
-# WebUI placement:
-#   WEBUI_DEST unset: the daemon is built with the `webui` feature and serves the WebUI embedded.
-#   WEBUI_DEST=/path/on/gateway: the daemon is built API-only and the static WebUI bundle is synced
-#     to that directory as the SSH user (no sudo) for a separate web server to serve, proxying
-#     /api to lanforge. `--ui` then ships the WebUI alone, without touching the daemon.
-#     Example: WEBUI_DEST=/srv/swag/www/lanforge
+# WHAT (default --all):
+#   --rpm      Fedora: build the RPM (lanforged + CLI) from HEAD and install it
+#   --all      Build lanforged + lanforge (CLI) and copy the binaries
+#   --bins     Same, but never syncs a separate WebUI
+#   --daemon   lanforged only
+#   --cli      lanforge (CLI) only
+#   --ui       The WebUI only (embedded: rebuilds it and copies the binaries again)
+#   --setup    Run the full initial installer on the gateway (binaries, not RPM)
+#   --selinux  Apply the SELinux policy only (no restart)
+#
+# WHERE the WebUI goes:
+#   embedded   Inside lanforged, which serves it
+#   separate   Synced to WEBUI_DEST (a directory on the gateway, written as the SSH user, no sudo)
+#              for another web server that proxies /api to lanforge; lanforged is API-only
+#   none       Nowhere; lanforged is API-only
+# Default: `separate` with WEBUI_DEST set, else `embedded`. --rpm alone is always API-only and
+# leaves a separate WebUI alone; ask for the rest: --rpm --webui=embedded, --rpm --webui=separate.
+#
+# Examples:
+#   TARGET=user@gateway ./deploy/deploy-remote.sh --rpm --webui=embedded
+#   TARGET=user@gateway WEBUI_DEST=/srv/swag/www/lanforge ./deploy/deploy-remote.sh --ui
 
 TARGET="${TARGET:-${GATEWAY_HOST:-}}"
 WEBUI_DEST="${WEBUI_DEST:-}"
@@ -65,13 +72,24 @@ build_binaries() {
     echo "==> [Build] Compiling ${packages[*]} in release mode..."
     cd "$PROJECT_ROOT"
     local build_args=("--release" "--locked")
-    if [ -z "$WEBUI_DEST" ] && [[ " ${packages[*]} " == *" lanforge "* ]]; then
+    if [ "$WEBUI" = embedded ] && [[ " ${packages[*]} " == *" lanforge "* ]]; then
+        # Without this a failed or missing web build would ship a placeholder page.
+        build_ui
         build_args+=("--features" "lanforge/webui")
     fi
     for pkg in "${packages[@]}"; do
         build_args+=("-p" "$pkg")
     done
     cargo build "${build_args[@]}"
+}
+
+# Binaries in /usr/local/bin would shadow the package's CLI while its unit keeps running
+# /usr/bin/lanforged.
+refuse_over_rpm() {
+    if ssh "$TARGET" "rpm -q lanforge >/dev/null 2>&1"; then
+        echo "Error: $TARGET runs the lanforge RPM. Use --rpm, or remove the package there first." >&2
+        exit 1
+    fi
 }
 
 deploy_daemon() {
@@ -165,7 +183,9 @@ deploy_rpm() {
     echo ""
     echo "==> [RPM] Building the package from HEAD..."
     local rpm_file
-    rpm_file="$("$PROJECT_ROOT/packaging/fedora/build-rpm.sh" | tail -n 1)"
+    local build_args=()
+    [ "$WEBUI" = embedded ] || build_args+=(--no-webui)
+    rpm_file="$("$PROJECT_ROOT/packaging/fedora/build-rpm.sh" "${build_args[@]}" | tail -n 1)"
     local name
     name="$(basename "$rpm_file")"
 
@@ -204,32 +224,65 @@ deploy_selinux() {
     echo "==> [SELinux] Policy applied (no restart)."
 }
 
-ACTION="${1:---all}"
+usage() {
+    echo "Usage: $0 [--rpm | --all | --bins | --daemon | --cli | --ui | --setup | --selinux] [--webui=embedded|separate|none]" >&2
+    exit 1
+}
+
+ACTION=""
+WEBUI=""
+for arg in "$@"; do
+    case "$arg" in
+        --webui=embedded | --webui=separate | --webui=none) WEBUI="${arg#--webui=}" ;;
+        --webui | --webui=*) usage ;;
+        *)
+            [ -z "$ACTION" ] || usage
+            ACTION="$arg"
+            ;;
+    esac
+done
+ACTION="${ACTION:---all}"
+if [ -z "$WEBUI" ]; then
+    case "$ACTION" in
+        --rpm | -r) WEBUI=none ;;
+        *) if [ -n "$WEBUI_DEST" ]; then WEBUI=separate; else WEBUI=embedded; fi ;;
+    esac
+fi
+if [ "$WEBUI" = separate ] && [ -z "$WEBUI_DEST" ]; then
+    echo "Error: --webui=separate needs WEBUI_DEST, the directory the web server on the gateway serves." >&2
+    exit 1
+fi
 
 case "$ACTION" in
     --rpm|-r)
-        # Daemon + CLI as one package; the WebUI ships separately with --ui.
         deploy_rpm
+        if [ "$WEBUI" = separate ]; then
+            deploy_ui
+        fi
         ;;
     --bins|-b)
-        # Without WEBUI_DEST the daemon still embeds the current web/build, unrebuilt.
+        refuse_over_rpm
         deploy_all
         ;;
     --daemon|-d)
+        refuse_over_rpm
         build_binaries "lanforge"
         deploy_daemon
         ;;
     --cli|-c)
+        refuse_over_rpm
         build_binaries "lanforge-cli"
         deploy_cli
         ;;
     --ui|-u)
-        if [ -n "$WEBUI_DEST" ]; then
-            deploy_ui
-        else
-            build_ui
-            deploy_all
-        fi
+        case "$WEBUI" in
+            separate) deploy_ui ;;
+            embedded)
+                refuse_over_rpm
+                deploy_all
+                ;;
+            none) usage ;;
+        esac
         ;;
     --setup)
         deploy_setup
@@ -238,15 +291,14 @@ case "$ACTION" in
         deploy_selinux
         ;;
     --all|-a)
+        refuse_over_rpm
         deploy_all
-        if [ -n "$WEBUI_DEST" ]; then
+        if [ "$WEBUI" = separate ]; then
             deploy_ui
         fi
         ;;
     *)
-        echo "Unknown option: $ACTION"
-        echo "Usage: $0 [--rpm | --all | --bins | --daemon | --cli | --ui | --setup | --selinux]"
-        exit 1
+        usage
         ;;
 esac
 

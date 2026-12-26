@@ -1,11 +1,10 @@
 use crate::identifiers::MacAddr;
-use crate::network::dns::AdblockUrlEntry;
 use crate::network::dns::upstream::UpstreamTarget;
 use crate::network::pppoe::AuthMethod;
 use crate::network::snapshot::TransportSnapshot;
 use crate::network::traffic::{SqmDiffserv, SqmOverhead};
 use crate::network::{
-    FirewallMode, Ipv6Prefix,
+    Ipv6Prefix,
     ra::{DnsslConfig, RAPrefix, RdnssConfig, RouterPriority},
 };
 use serde::{Deserialize, Serialize};
@@ -558,7 +557,7 @@ pub struct TrafficStatusResponse {
     pub flow_offload_suppressed: bool,
 }
 
-/// Discovered network interface information for setup and topology display.
+/// A network port of this machine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct NetworkInterfaceInfo {
     pub name: String,
@@ -566,151 +565,105 @@ pub struct NetworkInterfaceInfo {
     pub is_physical: bool,
     pub is_up: bool,
     pub carrier_up: bool,
+    /// Addresses in CIDR form.
     pub ips: Vec<String>,
     pub bus_type: String,
 }
 
-/// Setup status and environment discovery for the first-run onboarding wizard.
+/// The network ports to choose from in the settings.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SetupStatusResponse {
-    pub first_run: bool,
-    pub is_provisioned: bool,
-    pub detected_lan_iface: String,
-    pub detected_gateway: Option<Ipv4Addr>,
-    #[serde(default)]
-    pub detected_subnet_mask: Option<Ipv4Addr>,
-    pub detected_ula_prefix: String,
+pub struct NetworkInterfacesResponse {
+    /// The port of the home network.
+    pub lan_iface: String,
     pub interfaces: Vec<NetworkInterfaceInfo>,
 }
 
-const fn default_subnet_mask() -> Ipv4Addr {
-    Ipv4Addr::new(255, 255, 255, 0)
+/// What setup needs to know about the machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupStatusResponse {
+    /// The machine is not set up: the daemon waits for `SetupPayload`.
+    pub first_run: bool,
+    /// Users survive the loss of the configuration file; with one, the password is optional.
+    pub has_users: bool,
+    /// The port the operating system reaches the internet through.
+    pub internet_iface: Option<String>,
+    pub interfaces: Vec<NetworkInterfaceInfo>,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
-/// Router Advertisement (IPv6 SLAAC) configuration for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+/// The parts of lanforge the user wants on this machine.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
-pub struct SetupRaConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub auto_gua: bool,
-    #[serde(default = "default_true")]
-    pub auto_ula: bool,
-    #[serde(default = "default_true")]
-    pub ula_enabled: bool,
-    #[serde(default)]
-    pub ula_prefix: Option<String>,
-    #[serde(default = "default_true")]
-    pub managed: bool,
-    #[serde(default = "default_true")]
-    pub other_config: bool,
+#[serde(deny_unknown_fields)]
+pub struct SetupParts {
+    pub share_internet: bool,
+    pub firewall: bool,
+    /// `DHCPv4`, `DHCPv6` and Router Advertisements.
+    pub addresses: bool,
+    pub dns: bool,
+    /// Needs `dns`.
+    pub adblock: bool,
 }
 
-impl Default for SetupRaConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            auto_gua: true,
-            auto_ula: true,
-            ula_enabled: true,
-            ula_prefix: None,
-            managed: true,
-            other_config: true,
-        }
-    }
-}
-
-/// `PPPoE` firewall / nftables tuning options for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[allow(clippy::struct_excessive_bools)]
-pub struct SetupPppoeNftables {
-    #[serde(default = "default_true")]
-    pub mss_clamping: bool,
-    #[serde(default)]
-    pub flow_offload: bool,
-    #[serde(default = "default_true")]
-    pub masquerade: bool,
-    #[serde(default = "default_true")]
-    pub bypass_dns: bool,
-    #[serde(default = "default_true")]
-    pub bypass_vowifi: bool,
-}
-
-impl Default for SetupPppoeNftables {
-    fn default() -> Self {
-        Self {
-            mss_clamping: true,
-            flow_offload: false,
-            masquerade: true,
-            bypass_dns: true,
-            bypass_vowifi: true,
-        }
-    }
-}
-
-/// WAN uplink configuration for initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum SetupWanConfig {
+/// How the internet arrives.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SetupInternet {
+    /// The operating system already runs the connection.
+    Os { interface: String },
     Pppoe {
         interface: String,
         username: String,
         password: String,
         #[serde(default)]
         vlan_id: Option<u16>,
-        #[serde(default)]
-        mtu: Option<u16>,
-        #[serde(default)]
-        nftables: Option<SetupPppoeNftables>,
-    },
-    SystemGateway {
-        gateway_ip: Ipv4Addr,
     },
 }
 
-/// Consolidated payload submitted by the initial setup wizard.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+impl SetupInternet {
+    /// The port the connection runs on: the VLAN's when there is one.
+    #[must_use]
+    pub fn port(&self) -> String {
+        match self {
+            Self::Pppoe {
+                interface,
+                vlan_id: Some(id),
+                ..
+            } => format!("{interface}.{id}"),
+            Self::Os { interface } | Self::Pppoe { interface, .. } => interface.clone(),
+        }
+    }
+}
+
+/// An SSH server the firewall must leave reachable: the one the user is connected through.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SetupSsh {
+    pub interface: String,
+    pub port: u16,
+}
+
+/// What the user chose in setup. The daemon derives everything else.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SetupPayload {
-    pub admin_username: String,
-    pub admin_password: String,
+    pub parts: SetupParts,
+    /// The port of the home network. It must have an IPv4 address already.
     pub lan_iface: String,
-    pub lan_ip: Ipv4Addr,
-    #[serde(default = "default_subnet_mask")]
-    pub subnet_mask: Ipv4Addr,
-    pub domain_name: String,
-    pub dhcp_enabled: bool,
-    pub dhcp_pool_start: Ipv4Addr,
-    pub dhcp_pool_end: Ipv4Addr,
+    /// Needed to share the internet.
     #[serde(default)]
-    pub dhcp_router: Option<Ipv4Addr>,
-    #[serde(default = "default_true")]
-    pub dhcp_v6_enabled: bool,
+    pub internet: Option<SetupInternet>,
+    /// Password of `admin`. Optional on a machine that already has users.
     #[serde(default)]
-    pub dhcp_v6_pool_range: Option<String>,
-    pub adblock_enabled: bool,
+    pub admin_password: Option<String>,
     #[serde(default)]
-    pub adblock_sources: Vec<AdblockUrlEntry>,
-    #[serde(default)]
-    pub upstream_dns: Vec<String>,
-    #[serde(default)]
-    pub ra: Option<SetupRaConfig>,
-    pub wan: Option<SetupWanConfig>,
-    #[serde(default)]
-    pub firewall_mode: Option<FirewallMode>,
+    pub ssh: Option<SetupSsh>,
 }
 
-/// Response returned after successfully applying the initial setup.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+/// The configuration is written and the services are starting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetupResponse {
-    pub success: bool,
-    pub token: String,
-    pub username: String,
-    pub message: String,
+    /// The machine's address in the home network.
+    pub lan_ip: Ipv4Addr,
 }
 
 /// Status, metrics, and active configuration response payload for Router Advertisement (RA) server.
@@ -775,6 +728,16 @@ pub struct RaStatusResponse {
     pub uptime_secs: Option<u64>,
 }
 
+/// Load of one Tokio runtime of the daemon.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct RuntimeTasks {
+    /// The runtime's name: `Main` or the service that owns it.
+    pub name: String,
+    pub workers: usize,
+    /// Tasks spawned and not finished; a count that only grows points at a task leak.
+    pub alive_tasks: usize,
+}
+
 #[cfg(test)]
 mod cap_tests {
     use super::Cap;
@@ -795,14 +758,4 @@ mod cap_tests {
             );
         }
     }
-}
-
-/// Load of one Tokio runtime of the daemon.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct RuntimeTasks {
-    /// The runtime's name: `Main` or the service that owns it.
-    pub name: String,
-    pub workers: usize,
-    /// Tasks spawned and not finished; a count that only grows points at a task leak.
-    pub alive_tasks: usize,
 }

@@ -41,6 +41,7 @@
 				port: portNumber,
 				protocol: newProto,
 				comment: newComment.trim() ? newComment.trim() : null,
+				keep_on_stop: false,
 			};
 			return { ...z, open_ports: [...z.open_ports, newRule] };
 		});

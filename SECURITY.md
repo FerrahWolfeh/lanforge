@@ -4,9 +4,9 @@
 
 | Version | Supported |
 |:--------|:----------|
-| `main` / latest git | :white_check_mark: |
+| `1.x` / `main` | :white_check_mark: |
 
-Lanforge is an actively evolving project. Security fixes and patches are applied to the `main` branch.
+Security fixes and patches are applied to `main` and released on the current `1.x` line.
 
 ---
 
@@ -31,10 +31,10 @@ We appreciate responsible disclosure and will acknowledge receipt promptly.
 Lanforge operates as a network edge orchestrator with strict boundary controls:
 
 ### 1. Kernel Capabilities & Privilege Dropping
-The daemon executes with bounded Linux capabilities (`CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE`, `CAP_BPF`), dropping all other privileges. Systemd units apply strict filesystem sandboxing (`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`).
+The daemon executes with bounded Linux capabilities (`CAP_NET_ADMIN`, `CAP_NET_RAW`, `CAP_NET_BIND_SERVICE`), dropping all other privileges. Systemd units apply strict filesystem sandboxing (`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`).
 
 ### 2. Local Control Socket (UDS)
-The administrative Unix Domain Socket at `/run/lanforge/control.sock` is restricted to `root:lanforge` with `0750` permissions. Sensitive operations (such as new API token generation) are locked to local socket access.
+The administrative Unix Domain Socket at `/run/lanforge/control.sock` is restricted to `root:lanforge` with `0660` permissions (inside `/run/lanforge`, `0750`). Every member of the `lanforge` group is a full administrator on the local socket. Over HTTP, sensitive operations (such as user management and API token creation/renewal) require the `admin` role plus a recent re-authentication elevation (`X-Lanforge-Elevation`).
 
 ### 3. Remote HTTP & Web API
 - Remote access requires valid Bearer tokens or signed JWT session cookies.

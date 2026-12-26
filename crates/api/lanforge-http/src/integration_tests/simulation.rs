@@ -20,7 +20,7 @@ async fn init_test_context() -> (LanforgeContext, Arc<lanforge_db::RedbDatabase>
     let bus = Arc::new(EventBus::new());
     let table = State::new();
     let db = LanforgeDb::open(&DatabaseConfig {
-        config_path: "memory".to_string(),
+        state_path: "memory".to_string(),
         ..Default::default()
     })
     .unwrap();
@@ -71,7 +71,7 @@ async fn test_http_simulation_basic() {
     }
 
     let client = default_http_client();
-    let uri: hyper::Uri = format!("http://127.0.0.1:{port}/api/v1/status")
+    let uri: hyper::Uri = format!("http://127.0.0.1:{port}/api/v1/auth/status")
         .parse()
         .unwrap();
     let req = hyper::Request::builder()

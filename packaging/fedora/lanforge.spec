@@ -1,7 +1,9 @@
 # Fedora package for lanforged (daemon) and lanforge (CLI). Built by
 # packaging/fedora/build-rpm.sh from the last commit, with the user's rustup
-# toolchain, so cargo/rust are not BuildRequires. The WebUI is not in here: it
-# ships on its own (deploy/deploy-remote.sh --ui) and the daemon is API-only.
+# toolchain, so cargo/rust are not BuildRequires (nor pnpm, for the WebUI).
+# The daemon serves the WebUI itself, unless built with `--without webui`: then
+# it is API-only and the WebUI ships on its own (deploy/deploy-remote.sh --ui).
+%bcond webui 1
 
 # Release binaries are stripped by the cargo profile: no -debuginfo package.
 %global debug_package %{nil}
@@ -22,6 +24,10 @@ URL:            https://github.com/FerrahWolfeh/lanforge
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  systemd-rpm-macros
+# The firewall applies its rules through `nft`.
+Requires:       nftables
+# Tunes the network ports; without it they keep the driver's defaults.
+Recommends:     ethtool
 Requires(post): policycoreutils
 Requires(postun): policycoreutils
 
@@ -29,8 +35,13 @@ Requires(postun): policycoreutils
 lanforge turns a Linux machine into a home router: DHCPv4/v6, router
 advertisements, a caching DNS resolver with ad blocking, PPPoE, an nftables
 firewall, SQM and device discovery, managed from the lanforge CLI or the
-HTTP API. This package ships the daemon (API-only, no embedded WebUI) and the
-CLI; the PPPoE session survives a service restart through systemd's fd store.
+HTTP API.
+%if %{with webui}
+This package ships the daemon with the WebUI in it, and the CLI;
+%else
+This package ships the daemon (API-only, no WebUI) and the CLI;
+%endif
+the PPPoE session survives a service restart through systemd's fd store.
 
 %prep
 %autosetup -p1
@@ -40,7 +51,15 @@ CLI; the PPPoE session survives a service restart through systemd's fd store.
 # (opt-level=3, no strip) and C flags would override the release profile.
 unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS
 export CARGO_TARGET_DIR="%{lf_target_dir}"
-cargo build --release --locked --offline -p lanforge -p lanforge-cli
+# The sources carry the date of their commit and the target dir is shared between builds: after
+# building a newer commit, cargo would take its crates for up to date and mix them in.
+find crates -type f -exec touch {} +
+%if %{with webui}
+# Built here, not by the crate's build script: that one embeds a placeholder when pnpm fails.
+(cd web && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
+export LANFORGE_SKIP_WEB_BUILD=1
+%endif
+cargo build --release --locked --offline -p lanforge -p lanforge-cli %{?with_webui:--features lanforge/webui}
 
 %install
 install -Dpm0755 -t %{buildroot}%{_bindir} \
@@ -51,8 +70,8 @@ sed 's|/usr/local/bin/|%{_bindir}/|g' deploy/systemd/lanforge.service \
 install -Dpm0644 deploy/systemd/lanforge.sysusers %{buildroot}%{_sysusersdir}/lanforge.conf
 install -Dpm0644 deploy/selinux/lanforge_fdstore.cil \
     %{buildroot}%{_datadir}/lanforge/selinux/lanforge_fdstore.cil
-# Templates only: the live config is the admin's (and the daemon writes to it),
-# so %post seeds it once and the package never owns, replaces or removes it.
+# Templates only: the live config is written by `lanforge setup` (without it the daemon waits
+# to be set up), so the package never creates, owns, replaces or removes it.
 install -Dpm0644 contrib/lanforge.toml %{buildroot}%{_datadir}/lanforge/lanforge.toml.example
 install -Dpm0644 contrib/adblock/global.rules %{buildroot}%{_datadir}/lanforge/adblock/global.rules
 install -Dpm0644 deploy/config/lanforge.env %{buildroot}%{_datadir}/lanforge/lanforge.env.example
@@ -60,14 +79,6 @@ install -dm0755 %{buildroot}%{_sysconfdir}/lanforge
 
 %post
 %systemd_post lanforge.service
-if [ ! -e %{_sysconfdir}/lanforge/lanforge.toml ]; then
-    install -m0640 -g lanforge %{_datadir}/lanforge/lanforge.toml.example \
-        %{_sysconfdir}/lanforge/lanforge.toml || :
-fi
-if [ ! -e %{_sysconfdir}/lanforge/adblock/global.rules ]; then
-    install -Dm0640 -g lanforge %{_datadir}/lanforge/adblock/global.rules \
-        %{_sysconfdir}/lanforge/adblock/global.rules || :
-fi
 # Lets systemd (init_t) receive the PPPoE descriptors, so a restart keeps the session.
 if [ -x /usr/sbin/selinuxenabled ] && /usr/sbin/selinuxenabled; then
     semodule -i %{_datadir}/lanforge/selinux/lanforge_fdstore.cil >/dev/null 2>&1 || \

@@ -18,7 +18,7 @@ use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::snapshot::{TransportSnapshot, WanSnapshot, WanState};
 use lanforge_types::system::{DegradedReason, ServiceId, ServiceState, StateDetail};
 use smallvec::smallvec;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket as TokioUdpSocket};
@@ -415,6 +415,21 @@ async fn a_taken_tcp_port_degrades_the_service() {
     );
     assert!(detail(&ctx).contains("tcp listener"), "{}", detail(&ctx));
 
+    run.stop().await;
+
+    // The same for UDP/53 taken over IPv4 only: `[::]` still binds, and answers just IPv6.
+    // Regression: `Online`, with no DNS for any IPv4 client.
+    let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("ephemeral port");
+    let port = held.local_addr().expect("bound").port();
+    let ctx = init_test_context();
+    listen_on(&ctx, SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)));
+    let run = ServiceRun::spawn(&ctx);
+    wait_for_degraded(&ctx).await;
+    assert!(
+        detail(&ctx).contains("no answers over IPv4"),
+        "{}",
+        detail(&ctx)
+    );
     run.stop().await;
 }
 

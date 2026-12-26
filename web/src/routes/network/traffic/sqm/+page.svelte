@@ -6,14 +6,14 @@
 		trafficTelemetryFeed,
 		trafficConfig,
 		trafficUpdateConfig,
-		getSetupStatus,
+		getInterfaces,
 		pppoeConfig,
 	} from "$lib/api/client";
 	import type {
 		TrafficConfig,
 		TrafficTelemetryResponse,
 		NetworkInterfaceInfo,
-		SetupStatusResponse,
+		NetworkInterfacesResponse,
 		PppoeConfig,
 		SqmOverhead,
 		SqmDiffserv,
@@ -35,7 +35,7 @@
 	let telemetry = $state<TrafficTelemetryResponse | null>(null);
 	let serverConfig = $state<TrafficConfig | null>(null);
 	let availableInterfaces = $state<NetworkInterfaceInfo[]>([]);
-	let setupStatus = $state<SetupStatusResponse | null>(null);
+	let ports = $state<NetworkInterfacesResponse | null>(null);
 	let pppoeCfg = $state<PppoeConfig | null>(null);
 
 	let loading = $state(true);
@@ -71,7 +71,7 @@
 
 	// Physical LAN port
 	const detectedLan = $derived(
-		setupStatus?.detected_lan_iface ||
+		ports?.lan_iface ||
 		status?.tuned_interfaces?.find((i) => i.startsWith("lan") || i === "eth0") ||
 		"lan0"
 	);
@@ -93,20 +93,20 @@
 	async function loadAll(silent = false) {
 		if (!silent) loading = true;
 		try {
-			const fetchSetup = !silent || availableInterfaces.length === 0;
-			const [c, setupRes, pppoeRes, telemRes] = await Promise.all([
+			const fetchPorts = !silent || availableInterfaces.length === 0;
+			const [c, portsRes, pppoeRes, telemRes] = await Promise.all([
 				trafficConfig().catch(() => null),
-				fetchSetup ? getSetupStatus().catch(() => null) : Promise.resolve(null),
+				fetchPorts ? getInterfaces().catch(() => null) : Promise.resolve(null),
 				// The PPPoE config holds the password (config_write); it only names the WAN here.
 				canEdit ? pppoeConfig().catch(() => null) : Promise.resolve(null),
 				trafficTelemetry().catch(() => null),
 			]);
-			if (setupRes) setupStatus = setupRes;
+			if (portsRes) ports = portsRes;
 			pppoeCfg = pppoeRes;
 			telemetry = telemRes;
 
-			if (setupRes?.interfaces) {
-				availableInterfaces = setupRes.interfaces;
+			if (portsRes?.interfaces) {
+				availableInterfaces = portsRes.interfaces;
 			}
 			if (c) {
 				serverConfig = c;

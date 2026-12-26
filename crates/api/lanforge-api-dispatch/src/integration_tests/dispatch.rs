@@ -62,7 +62,7 @@ async fn init_test_context() -> ClientContext {
     let table = State::new();
     let db = Arc::new(
         LanforgeDb::open(&DatabaseConfig {
-            config_path: "memory".to_string(),
+            state_path: "memory".to_string(),
             ..Default::default()
         })
         .unwrap(),
@@ -1747,7 +1747,7 @@ async fn a_fresh_query_is_in_the_log_at_once() {
     };
     // The worker answers storage calls only from `serve`, after it subscribed to the bus.
     storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .unwrap();
     // The periodic flush ticks once at start; let it pass so only the 60 s tick is left.
@@ -1816,7 +1816,7 @@ async fn query_log_names_a_client_from_its_transient_host() {
         yield_now().await;
     };
     storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .unwrap();
     sleep(Duration::from_millis(20)).await;
@@ -1879,7 +1879,7 @@ async fn served_client() -> ClientContext {
         yield_now().await;
     };
     storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .unwrap();
     sleep(Duration::from_millis(20)).await;

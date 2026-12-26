@@ -8,14 +8,14 @@ use axum::http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY,
 };
 #[cfg(feature = "webui")]
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, Uri};
 use axum::{
     Router,
     body::Body,
     extract::{FromRef, State},
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, StatusCode},
     middleware::{from_fn, from_fn_with_state},
-    response::{IntoResponse, Response as AxumResponse},
+    response::{Html, IntoResponse, Response as AxumResponse},
     routing::get,
 };
 use axum_server::{Handle, tls_rustls::RustlsConfig};
@@ -29,6 +29,7 @@ use lanforge_core::{
         Activation, AsyncService, Condition, Edge, LanforgeService, RestartPolicy, RuntimeClass,
         ServiceCommand, ServiceHandle, ServiceSpec,
     },
+    setup::PendingSetup,
 };
 use lanforge_crypto::tls as tls_utils;
 use lanforge_db_core::{DatabaseStore, LogStore};
@@ -104,6 +105,9 @@ impl FromRef<AppState> for LanforgeContext {
     }
 }
 
+/// What every address answers until setup. It reloads itself, so it turns into the panel.
+const NOT_SET_UP_PAGE: &str = include_str!("not_set_up.html");
+
 // `After` only: the DB is never a hard dependency (D-4). With the DB down, auth fails
 // closed with 503 while in-memory sessions stay valid (D-11).
 const HTTP_DEPS: &[Edge] = &[Edge::after(ServiceId::Db)];
@@ -135,6 +139,11 @@ impl HttpService {
     }
 
     pub(crate) fn build_router(state: AppState, cfg: &HttpConfig) -> Router {
+        if state.ctx.get_shared::<PendingSetup>().is_some() {
+            // Not set up: whoever is on the network only learns what to do next.
+            return Router::new()
+                .fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, Html(NOT_SET_UP_PAGE)) });
+        }
         let mut app = Router::new()
             .nest("/api", api_router(&state))
             .route("/metrics", get(handle_metrics));

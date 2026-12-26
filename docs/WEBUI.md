@@ -39,6 +39,7 @@ graph TD
 - **Icons**: [Lucide Svelte](https://lucide.dev/).
 - **Charts & Data Visualization**: LayerChart / D3 for real-time traffic graphs and query analytics.
 - **Embedded Asset Distribution** (optional `webui` feature): `crates/webui/lanforge-webui` embeds the production static bundle, gzip-compressed by its build script.
+- **Generated API Types**: TypeScript DTOs in `web/src/lib/api/generated.ts` are generated directly from the Rust structs via `ts-rs` (`cargo test -p lanforge-http ts_bindings`).
 
 ---
 
@@ -67,26 +68,36 @@ A global event listener consumes `GET /api/v1/events` using Server-Sent Events (
 |:------|:-------|:-----------------|
 | `/` | **Dashboard** | Router health, interface vitals, WAN/LAN status banners, and live bandwidth throughput. |
 | `/network/devices` | **Device Inventory** | Connected device table, MAC OUI vendor resolution, whois detail dialogs, static promotion, adblock groups and linked addresses (a device's tailnet addresses, counted as it in DNS stats). |
+| `/network/devices/[mac]` | **Device Detail** | Per-device identity, leases, IPv6 addresses, DNS activity, adblock group membership, and linked addresses. |
 | `/network/hosts` | **Static Hosts** | Fixed IP reservations and manual host mappings. |
+| `/network/ipv6` | **IPv6 Prefix** | Opt-in DHCPv6-PD WAN client settings (`[ipv6_pd]`), delegated prefix, and LAN GUA status. |
 | `/network/pppoe` | **PPPoE WAN** | WAN session state, IPCP/IPv6CP negotiation, LCP echo keepalives, and hardware acceleration tabs. |
 | `/network/ra` | **IPv6 Router Advertisements** | SLAAC prefixes, RDNSS/DNSSL settings, and unsolicited RA triggers. |
-| `/network/traffic` | **Traffic & SQM** | Bufferbloat elimination with CAKE and fq_codel, hardware offload tuning (GRO/TSO), and rates. |
+| `/network/traffic` | **Traffic & SQM** | Live bandwidth chart, interface stats, and SQM/tuning overview. |
+| `/network/traffic/sqm` | **SQM Shaping** | Bufferbloat elimination with CAKE/fq_codel parameters and live qdisc telemetry. |
+| `/network/traffic/tuning` | **NIC Tuning** | Hardware offload controls (GRO/GSO/TSO), RPS/RFS masks, ring buffers, and EEE toggles. |
 | `/dns/resolver` | **DNS Resolver** | Performance metrics, query type distribution, top domains/clients, and upstream server latency. |
 | `/dns/log` | **DNS Query Log** | Real-time live query tail with instant search and client/domain filtering. |
+| `/dns/domains/[domain]` | **Domain Detail** | Per-domain query history, client breakdown, and quick allow/block actions. |
 | `/dns/cache` | **DNS Cache** | In-memory record cache inspection, TTL monitoring, and instant cache flushing. |
-| `/dns/adblock` | **Adblock Engine** | 3-tier domain sinkholing, blocklist/allowlist management, source URLs, and temporary pause timers. |
+| `/dns/adblock` | **Adblock Engine** | Domain sinkholing status, blocking mode, refresh schedule, and temporary pause timers. |
+| `/dns/adblock/lists` | **Adblock Lists** | Remote blocklist/allowlist source URLs and compilation status. |
+| `/dns/adblock/rules` | **Adblock Rules** | Local manual block/allow rules (`adblock/*.rules`). |
+| `/dns/adblock/groups` | **Adblock Groups** | Per-client filtering groups and bypass assignments. |
 | `/dns/rewrites` | **DNS Rewrites** | Custom local overrides, hardware-linked dynamic devices (`dev:`), and SRV service discovery (`srv:`). |
 | `/dhcp/leases` | **DHCP Leases** | Active IPv4/IPv6 leases, lease extension/release modals, and static lease conversion. |
 | `/dhcp/pools` | **DHCP Pools** | Dynamic address pool utilization visualizer. |
 | `/dhcp/server` | **DHCP Options** | Network bootloader options (PXE Option 66/67) and raw DHCP option code definitions. |
 | `/firewall` | **Firewall Orchestrator** | Stateful Netlink/nftables zones, inter-zone policy matrix, host rules, and unified port forwards / IPv6 pinholes. |
 | `/tftp` | **TFTP Boot Server** | PXE bootloader file serving over UDP port 69 and transfer statistics. |
-| `/system/database` | **Database Maintenance** | Embedded `redb` database stats, transactional backups, and retention pruning. |
+| `/system` | **System Overview** | Daemon build/runtime info, memory breakdown, runtime log level controls, and configuration diagnostics. |
+| `/system/database` | **Database Overview** | Embedded `redb` database stats and storage usage. |
+| `/system/database/backup` | **Backup & Restore** | Client-side encrypted backup/restore (ChaCha20-Poly1305 + Argon2id) and config export/import. |
+| `/system/database/maintenance` | **Database Maintenance** | Log cleanup, retention pruning, and database reset. |
 | `/system/events` | **System Events** | Central audit log of all system transitions and hardware events. |
 | `/system/users` | **User Accounts** | Router administrative accounts, password updates, and role-based permissions (`admin`, `operator`, `viewer`). |
 | `/system/keys` | **API Tokens** | Token generation, scope assignment, and lifecycle management. |
 | `/system/services` | **Service Control** | Supervision dashboard to view, start, stop, and restart background daemon services. |
-| `/setup` | **Onboarding Wizard** | First-run setup sequence for LAN interface, addressing, and administrator credentials. |
 | `/login` | **Authentication** | Secure login portal. |
 
 ---
@@ -109,4 +120,4 @@ pnpm check
 pnpm build
 ```
 
-When building the full release binary with `cargo build --release`, the compiled bundle in `web/build/` is embedded directly into the executable.
+When building the release binary with `cargo build --release --features lanforge/webui`, the compiled bundle in `web/build/` is embedded directly into the executable. A plain `cargo build --release` builds an API-only daemon.

@@ -108,13 +108,20 @@ impl FirewallFile {
                 let open_ports = zone
                     .open_ports
                     .iter()
-                    .map(|p| match &p.comment {
-                        None => OpenPortFile::Short(format!("{}/{}", p.port, p.protocol.as_str())),
-                        Some(comment) => OpenPortFile::Full {
+                    .map(|p| {
+                        if p.comment.is_none() && !p.keep_on_stop {
+                            return OpenPortFile::Short(format!(
+                                "{}/{}",
+                                p.port,
+                                p.protocol.as_str()
+                            ));
+                        }
+                        OpenPortFile::Full {
                             port: p.port,
                             proto: p.protocol.as_str().to_string(),
-                            comment: Some(comment.clone()),
-                        },
+                            comment: p.comment.clone(),
+                            keep_on_stop: p.keep_on_stop,
+                        }
                     })
                     .collect();
                 let file_zone = FirewallZoneFile {
@@ -231,22 +238,26 @@ impl FirewallFile {
             );
             let mut open_ports = Vec::new();
             for p in &z.open_ports {
-                let (port, proto, comment) = match p {
+                let (port, proto, comment, keep_on_stop) = match p {
                     OpenPortFile::Short(text) => match text.split_once('/') {
-                        Some((port, proto)) => (port.trim().parse::<u16>().ok(), proto, None),
-                        None => (None, "", None),
+                        Some((port, proto)) => {
+                            (port.trim().parse::<u16>().ok(), proto, None, false)
+                        }
+                        None => (None, "", None, false),
                     },
                     OpenPortFile::Full {
                         port,
                         proto,
                         comment,
-                    } => (Some(*port), proto.as_str(), comment.clone()),
+                        keep_on_stop,
+                    } => (Some(*port), proto.as_str(), comment.clone(), *keep_on_stop),
                 };
                 match (port, parse_l4(proto)) {
                     (Some(port), Some(protocol)) => open_ports.push(HostPortRule {
                         port,
                         protocol,
                         comment,
+                        keep_on_stop,
                     }),
                     _ => issues.push(format!(
                         "[firewall.zones.{name}] open port {} is not valid (\"22/tcp\", \"53/udp\" or \"53/tcp/udp\"); not opened",

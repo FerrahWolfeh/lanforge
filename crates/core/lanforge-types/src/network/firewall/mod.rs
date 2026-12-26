@@ -50,6 +50,10 @@ pub struct HostPortRule {
     pub comment: Option<String>,
     pub port: u16,
     pub protocol: L4Protocol,
+    /// Stays open on a WAN zone in the ruleset left when the firewall stops
+    /// ([`FirewallStopAction::Lockdown`]): the way into a machine managed through its WAN.
+    #[serde(default)]
+    pub keep_on_stop: bool,
 }
 
 /// Dynamic inbound port requested at runtime by internal services (HTTP `WebUI`, DNS, DHCP, etc.).
@@ -316,7 +320,7 @@ pub enum FirewallMode {
 #[serde(rename_all = "snake_case")]
 pub enum FirewallStopAction {
     /// Replace the ruleset with a closed-WAN baseline: no port forwards, pinholes or WAN host
-    /// rules; LAN keeps reaching the router and the internet.
+    /// rules but those marked `keep_on_stop`; LAN keeps reaching the router and the internet.
     #[default]
     Lockdown,
     /// Delete the table, leaving the host to whatever other ruleset is loaded.
@@ -386,31 +390,37 @@ impl Default for FirewallConfig {
                             port: 22,
                             protocol: L4Protocol::Tcp,
                             comment: Some("SSH host management".into()),
+                            keep_on_stop: false,
                         },
                         HostPortRule {
                             port: 53,
                             protocol: L4Protocol::Udp,
                             comment: Some("DNS server (UDP)".into()),
+                            keep_on_stop: false,
                         },
                         HostPortRule {
                             port: 53,
                             protocol: L4Protocol::Tcp,
                             comment: Some("DNS server (TCP)".into()),
+                            keep_on_stop: false,
                         },
                         HostPortRule {
                             port: 67,
                             protocol: L4Protocol::Udp,
                             comment: Some("DHCPv4 server".into()),
+                            keep_on_stop: false,
                         },
                         HostPortRule {
                             port: 8088,
                             protocol: L4Protocol::Tcp,
                             comment: Some("Web Console & REST API".into()),
+                            keep_on_stop: false,
                         },
                         HostPortRule {
                             port: 9090,
                             protocol: L4Protocol::Tcp,
                             comment: Some("Fedora Cockpit".into()),
+                            keep_on_stop: false,
                         },
                     ],
                     input_policy: FirewallPolicy::Accept,

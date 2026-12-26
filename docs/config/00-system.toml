@@ -13,7 +13,8 @@ search_domains = ["lan", "homelab.local"]
 
 [database]
 # State only (devices, leases, users, statistics): configuration lives in lanforge.toml.
-config_path = "/var/lib/lanforge/config.redb"
+# `config_path` is accepted as a legacy alias.
+state_path = "/var/lib/lanforge/state.redb"
 # Volatile data in tmpfs (query log, event history).
 runtime_path = "/run/lanforge/runtime.redb"
 # How often state in memory is written to disk ("30s", "1m", or seconds).

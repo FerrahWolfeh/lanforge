@@ -39,7 +39,7 @@ pub(super) fn with_file(text: &str) -> (ClientContext, TempDir, PathBuf) {
     let ctx = out.0.ctx.clone();
     let db = Arc::new(
         LanforgeDb::open(&DatabaseConfig {
-            config_path: "memory".to_string(),
+            state_path: "memory".to_string(),
             ..Default::default()
         })
         .unwrap(),

@@ -1,6 +1,5 @@
 use std::future::{Future, ready};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -16,7 +15,6 @@ use axum::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use lanforge_core::context::LanforgeContext;
 use lanforge_crypto::hmac::{HmacSha256, TAG_LEN};
 use lanforge_db_core::DatabaseStore;
 use lanforge_types::auth::ApiScopes;
@@ -24,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 
 use crate::authz;
-use crate::config::HttpConfig;
 use crate::error::{HttpError, Result as HttpResult};
 use crate::throttle::LoginThrottle;
 
@@ -83,7 +80,6 @@ pub enum AuthMethod {
 pub struct AuthManager {
     /// Signs session and elevation tokens (HS256, RFC 7515 §3.3).
     key: HmacSha256,
-    has_users: Arc<AtomicBool>,
     /// Password-guess throttling, shared by every clone.
     pub throttle: Arc<LoginThrottle>,
 }
@@ -122,18 +118,8 @@ impl AuthManager {
     pub fn from_secret(secret: &[u8]) -> Self {
         Self {
             key: HmacSha256::new(secret),
-            has_users: Arc::new(AtomicBool::new(false)),
             throttle: Arc::new(LoginThrottle::default()),
         }
-    }
-
-    #[must_use]
-    pub fn has_users_cached(&self) -> bool {
-        self.has_users.load(Ordering::Relaxed)
-    }
-
-    pub fn set_has_users(&self, val: bool) {
-        self.has_users.store(val, Ordering::Relaxed);
     }
 
     pub fn generate_token(&self, username: &str, role: &str, version: i64) -> HttpResult<String> {
@@ -419,10 +405,6 @@ fn is_public_auth_path(path: &str) -> bool {
             | "/api/auth/status"
             | "/api/v1/auth/status"
             | "/api/v1/auth/validate"
-            | "/api/system/setup-status"
-            | "/api/v1/system/setup-status"
-            | "/api/system/setup"
-            | "/api/v1/system/setup"
             | "/api/capabilities"
             | "/api/v1/capabilities"
             | "/api/system/capabilities"
@@ -434,44 +416,11 @@ fn is_public_auth_path(path: &str) -> bool {
             | "/auth/status"
             | "/v1/auth/status"
             | "/v1/auth/validate"
-            | "/system/setup-status"
-            | "/v1/system/setup-status"
-            | "/system/setup"
-            | "/v1/system/setup"
             | "/capabilities"
             | "/v1/capabilities"
             | "/system/capabilities"
             | "/v1/system/capabilities"
     )
-}
-
-/// Whether requests must carry credentials. Fails closed (D-11).
-///
-/// Authentication is off only when no password hash is configured and the user table is
-/// readable and empty. Recovery mode (an in-memory stand-in for a database that did not
-/// open) never counts as empty.
-pub fn auth_required(
-    cfg: &HttpConfig,
-    auth_manager: &AuthManager,
-    db: &dyn DatabaseStore,
-    recovery: bool,
-) -> HttpResult<bool> {
-    if cfg.auth_password_hash.is_some() || auth_manager.has_users_cached() || recovery {
-        return Ok(true);
-    }
-    match db.count_users() {
-        Ok(0) => Ok(false),
-        Ok(_) => {
-            auth_manager.set_has_users(true);
-            Ok(true)
-        }
-        Err(e) => {
-            error!("Database error counting users: {e}");
-            Err(HttpError::ServiceUnavailable(
-                "persistence unavailable".into(),
-            ))
-        }
-    }
 }
 
 /// Sensitive actions need a password session that re-authenticated recently: a stolen
@@ -497,11 +446,11 @@ fn check_elevation(
     }
 }
 
+/// Every route but the public ones needs credentials, whether or not a user exists yet: the
+/// first one is created by setup or over the control socket.
 pub async fn middleware(
-    State(cfg): State<Arc<HttpConfig>>,
     State(db): State<Arc<dyn DatabaseStore>>,
     State(auth_manager): State<AuthManager>,
-    State(ctx): State<LanforgeContext>,
     mut req: Request<Body>,
     next: Next,
 ) -> HttpResult<AxumResponse> {
@@ -510,10 +459,6 @@ pub async fn middleware(
     }
 
     if is_public_auth_path(req.uri().path()) {
-        return Ok(next.run(req).await);
-    }
-
-    if !auth_required(&cfg, &auth_manager, db.as_ref(), ctx.is_recovery_mode())? {
         return Ok(next.run(req).await);
     }
 

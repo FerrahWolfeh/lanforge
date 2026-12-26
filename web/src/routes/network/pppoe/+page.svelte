@@ -9,7 +9,7 @@ import { errorMessage } from "$lib/utils";
 		pppoeUpdateConfig,
 		pppoeReconnect,
 		pppoeDisconnect,
-		getSetupStatus,
+		getInterfaces,
 	} from "$lib/api/client";
 	import type {
 		PppoeConfig,
@@ -151,16 +151,16 @@ import { errorMessage } from "$lib/utils";
 	async function loadAll(silent = false, withConfig = true) {
 		if (!silent) loading = true;
 		try {
-			const fetchSetup = !silent || availableInterfaces.length === 0;
-			const [s, c, setupRes] = await Promise.all([
+			const fetchPorts = !silent || availableInterfaces.length === 0;
+			const [s, c, portsRes] = await Promise.all([
 				pppoeStatus().catch(() => null),
 				canEdit && withConfig ? pppoeConfig().catch(() => null) : Promise.resolve(null),
-				fetchSetup ? getSetupStatus().catch(() => null) : Promise.resolve(null),
+				fetchPorts ? getInterfaces().catch(() => null) : Promise.resolve(null),
 			]);
 			status = s;
 
-			if (setupRes?.interfaces) {
-				availableInterfaces = setupRes.interfaces;
+			if (portsRes?.interfaces) {
+				availableInterfaces = portsRes.interfaces;
 			}
 
 			if (c) {

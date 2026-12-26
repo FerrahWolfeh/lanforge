@@ -40,6 +40,8 @@ use lanforge_ra::RaService;
 use lanforge_tftp::TftpService;
 #[cfg(feature = "traffic")]
 use lanforge_traffic::TrafficService;
+#[cfg(feature = "nft")]
+use lanforge_types::network::firewall::FirewallMode;
 #[cfg(feature = "uds")]
 use lanforge_uds::server::ControlService;
 
@@ -71,6 +73,12 @@ impl Daemon {
         let net_rx = self.ctx.bus_ref().subscribe_network();
 
         self.validate_features();
+        #[cfg(feature = "nft")]
+        if let Some(fw) = self.ctx.get_firewall_config()
+            && (!fw.enabled || fw.mode == FirewallMode::Disabled)
+        {
+            NftService::cleanup_table(&fw.table_name).await;
+        }
         self.spawn_services();
         let expected = self.registry.registered_ids();
         let registry = mem::take(&mut self.registry);
@@ -126,9 +134,9 @@ impl Daemon {
         }
 
         // Database checks
-        if cfg.database.config_path.starts_with("sqlite")
-            || cfg.database.config_path.starts_with("postgres")
-            || cfg.database.config_path.starts_with("postgresql")
+        if cfg.database.state_path.starts_with("sqlite")
+            || cfg.database.state_path.starts_with("postgres")
+            || cfg.database.state_path.starts_with("postgresql")
         {
             tracing::warn!(
                 "External SQL databases are no longer supported. Lanforge uses embedded redb storage."

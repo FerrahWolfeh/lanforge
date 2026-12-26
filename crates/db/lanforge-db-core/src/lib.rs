@@ -2,16 +2,14 @@
 #![allow(clippy::type_complexity)]
 
 pub use lanforge_types::auth::{ApiScopes, ApiTokenEntry, UserEntry, UserInfo, UserRole};
-use lanforge_types::device::{Device, Origin};
+use lanforge_types::device::Device;
 use lanforge_types::events::TimedEvent;
 use lanforge_types::identifiers::MacAddr;
 use lanforge_types::logging::LogFilter;
 use lanforge_types::network::Ipv6Prefix;
 use lanforge_types::network::dns::{DnsLifetimeStats, DnsRecordType};
 use lanforge_types::network::ipv6_pd::DelegationRecord;
-use lanforge_types::network::{
-    Hostname, Ipv6AddrOrSuffix, QueryLogEntry, QueryResult, TrafficHistorySample,
-};
+use lanforge_types::network::{QueryLogEntry, QueryResult, TrafficHistorySample};
 use lanforge_types::storage::{
     DnsAnalyticsData, DnsClientActivity, DnsDomainActivity, StorageUsage,
 };
@@ -21,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::io;
 use std::marker::PhantomData;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -159,16 +157,6 @@ pub trait DeviceStore: Send + Sync {
         false
     }
 
-    /// Checks whether the system has completed the onboarding provisioning.
-    fn is_provisioned(&self) -> Result<bool, DbError> {
-        Ok(true)
-    }
-
-    /// Sets the onboarding provisioning state flag.
-    fn set_provisioned(&self, _provisioned: bool) -> Result<(), DbError> {
-        Ok(())
-    }
-
     /// Loads all devices stored in the database.
     fn load_all_devices(&self) -> Result<Vec<Device>, DbError>;
 
@@ -208,20 +196,6 @@ pub trait DeviceStore: Send + Sync {
         }
         Ok(())
     }
-}
-
-/// How a static host was stored until 0.76: only its reservation and DNS log switches, so its
-/// leases, class and DUID were lost on every restart. Read for records written before; a static
-/// host is now a full device row like any other.
-#[derive(Clone, Debug, Serialize, serde::Deserialize)]
-pub struct StaticHostEntry {
-    pub mac: MacAddr,
-    pub hostname: Hostname,
-    pub origin: Origin,
-    pub v4_fixed: Option<Ipv4Addr>,
-    pub v6_suffix: Option<Ipv6AddrOrSuffix>,
-    pub ignore_dns_log: bool,
-    pub ignored_log_domains: Vec<String>,
 }
 
 /// Strongly typed configuration key representing a distinct persistent section or item.
@@ -324,8 +298,6 @@ pub trait ConfigStore: PrefixStore + Send + Sync {
 
     fn get_meta(&self, key: &str) -> Result<Option<Vec<u8>>, DbError>;
     fn set_meta(&self, key: &str, value: &[u8]) -> Result<(), DbError>;
-
-    fn load_static_hosts(&self) -> Result<Vec<StaticHostEntry>, DbError>;
 }
 
 /// Device and lease state persistence contract.

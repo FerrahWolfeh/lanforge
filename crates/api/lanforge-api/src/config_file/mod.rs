@@ -2,8 +2,9 @@ use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::traffic::TrafficConfig;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Error, ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process;
 use toml::{de, ser};
@@ -18,6 +19,7 @@ pub mod patch;
 pub mod secrets;
 pub mod section;
 pub mod sections;
+pub mod setup;
 
 pub use adblock::{AdblockFile, AdblockGroup, AdblockSettings};
 pub use convert::DhcpSettings;
@@ -37,6 +39,7 @@ pub use secrets::{
 };
 pub use section::{Section, SectionSet};
 pub use sections::*;
+pub use setup::SetupLan;
 pub use toml_edit;
 
 /// Root configuration file representation for `lanforge.toml`.
@@ -168,7 +171,12 @@ pub fn persist_sections(
     write_toml_atomically(path, &doc.to_string())
 }
 
-/// Atomically writes content to a file using a temporary file in the same directory.
+/// Mode of a configuration file lanforge creates: usernames and the network's layout are not for
+/// every local user.
+const NEW_FILE_MODE: u32 = 0o640;
+
+/// Atomically writes content to a file using a temporary file in the same directory. An existing
+/// file keeps its permissions; a new one is readable by its owner and group only.
 ///
 /// # Errors
 /// Creating the parent directory, writing or syncing the temporary file, or renaming it over
@@ -187,8 +195,17 @@ pub fn write_toml_atomically(path: &Path, content: &str) -> Result<(), io::Error
         process::id()
     ));
 
+    let mode = fs::metadata(path).map_or(NEW_FILE_MODE, |m| m.permissions().mode() & 0o777);
+
     {
-        let mut file = File::create(&tmp_path)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&tmp_path)?;
+        // The umask, or a temporary file left by a crash, may have changed the mode.
+        file.set_permissions(Permissions::from_mode(mode))?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
     }

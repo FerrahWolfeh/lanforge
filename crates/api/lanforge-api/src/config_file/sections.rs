@@ -13,8 +13,8 @@ const fn default_false() -> bool {
     false
 }
 
-fn default_database_config_path() -> String {
-    "/var/lib/lanforge/config.redb".to_string()
+fn default_database_state_path() -> String {
+    "/var/lib/lanforge/state.redb".to_string()
 }
 
 fn default_database_runtime_path() -> String {
@@ -129,6 +129,7 @@ pub struct SystemFile {
     pub tls_cert: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
+    /// Accepted and ignored: a machine that has the file is set up.
     #[serde(default = "default_false")]
     pub auto_provision: bool,
     #[serde(default = "default_false")]
@@ -139,8 +140,8 @@ pub struct SystemFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseFile {
-    #[serde(default = "default_database_config_path")]
-    pub config_path: String,
+    #[serde(default = "default_database_state_path", alias = "config_path")]
+    pub state_path: String,
     #[serde(default = "default_database_runtime_path")]
     pub runtime_path: String,
     #[serde(default = "default_flush_interval")]
@@ -150,7 +151,7 @@ pub struct DatabaseFile {
 impl Default for DatabaseFile {
     fn default() -> Self {
         Self {
-            config_path: default_database_config_path(),
+            state_path: default_database_state_path(),
             runtime_path: default_database_runtime_path(),
             flush_interval: default_flush_interval(),
         }
@@ -742,7 +743,7 @@ impl Default for FirewallFile {
 }
 
 /// A port the router accepts in a zone: `"22/tcp"`, or `{ port = 22, proto = "tcp", comment =
-/// "SSH" }` when it carries a comment.
+/// "SSH" }` when it carries a comment or stays open while the firewall is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OpenPortFile {
@@ -753,6 +754,9 @@ pub enum OpenPortFile {
         proto: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        /// Stays open on a WAN zone while the firewall is stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_on_stop: bool,
     },
 }
 
@@ -841,4 +845,25 @@ pub struct HostFileEntry {
     /// ignored, never written.
     #[serde(default, skip_serializing)]
     pub dns: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_file_accepts_state_path_and_legacy_config_path_alias() {
+        let from_new: DatabaseFile = toml::from_str("state_path = \"/srv/lanforge/state.redb\"\n")
+            .expect("parse state_path");
+        assert_eq!(from_new.state_path, "/srv/lanforge/state.redb");
+
+        let from_legacy: DatabaseFile =
+            toml::from_str("config_path = \"/srv/lanforge/old.redb\"\n")
+                .expect("parse config_path");
+        assert_eq!(from_legacy.state_path, "/srv/lanforge/old.redb");
+
+        let serialized = toml::to_string(&from_new).expect("serialize DatabaseFile");
+        assert!(serialized.contains("state_path = \"/srv/lanforge/state.redb\""));
+        assert!(!serialized.contains("config_path"));
+    }
 }

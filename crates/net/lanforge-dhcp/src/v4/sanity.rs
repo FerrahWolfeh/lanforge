@@ -28,66 +28,25 @@ pub struct DerivedDhcpDefaults {
 #[must_use]
 pub fn derive_dhcp_defaults_from_v4(v4: &Ipv4Network) -> DerivedDhcpDefaults {
     let addr = v4.ip();
-    let mask = v4.mask();
-    let prefix = v4.prefix();
-    let net_u32 = u32::from_be_bytes(v4.network().octets());
-    let bcast_u32 = u32::from_be_bytes(v4.broadcast().octets());
-
-    let subnet_mask = mask;
-
-    // For prefix > 30 (/31 or /32), no usable dynamic pool range exists.
-    if prefix > 30 {
+    let Some((range_start, range_end)) = Dhcpv4Pool::default_range(addr, v4.prefix()) else {
         return DerivedDhcpDefaults {
             router: Ipv4Addr::new(192, 168, 1, 1),
             range_start: Ipv4Addr::new(192, 168, 1, 100),
             range_end: Ipv4Addr::new(192, 168, 1, 240),
             subnet_mask: Ipv4Addr::new(255, 255, 255, 0),
         };
-    }
-
-    if prefix == 24 {
-        // Standard /24: preserve .100 - .240 baseline
-        let octets = addr.octets();
-        let base0 = octets[0];
-        let base1 = octets[1];
-        let base2 = octets[2];
-        let router = if octets[3] == 1 {
-            addr
-        } else {
-            Ipv4Addr::new(base0, base1, base2, 1)
-        };
-        return DerivedDhcpDefaults {
-            router,
-            range_start: Ipv4Addr::new(base0, base1, base2, 100),
-            range_end: Ipv4Addr::new(base0, base1, base2, 240),
-            subnet_mask: mask,
-        };
-    }
-
-    let usable_start = net_u32 + 1;
-    let usable_end = bcast_u32 - 1;
-    let total_usable = usable_end.saturating_sub(usable_start) + 1;
-
-    let (range_start_u32, range_end_u32) = if prefix < 24 {
-        // Larger networks (e.g. /22 with 1022 hosts, /16 with 65534 hosts)
-        // Reserve lower 50 IPs for routers, switches, infrastructure.
-        // End 10 IPs before broadcast.
-        let start = usable_start + 50.min(total_usable / 4);
-        let end = usable_end - 10.min(total_usable / 20);
-        (start, end)
-    } else {
-        // Smaller networks (/25 to /30)
-        let offset = (total_usable / 4).max(1);
-        let start = usable_start + offset;
-        let end = usable_end.saturating_sub(1).max(start);
-        (start, end)
     };
-
+    let router = if v4.prefix() == 24 {
+        let [a, b, c, _] = addr.octets();
+        Ipv4Addr::new(a, b, c, 1)
+    } else {
+        addr
+    };
     DerivedDhcpDefaults {
-        router: addr,
-        range_start: Ipv4Addr::from(range_start_u32),
-        range_end: Ipv4Addr::from(range_end_u32),
-        subnet_mask,
+        router,
+        range_start,
+        range_end,
+        subnet_mask: v4.mask(),
     }
 }
 

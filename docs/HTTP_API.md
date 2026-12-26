@@ -463,13 +463,12 @@ This route is unauthenticated alongside `/login` and `/status`. Used by CLI and 
 
 ---
 
-### System Services & Setup
+### System Services
 
 | Method | Path | RPC | Description |
 |:-------|:-----|:----|:-----------|
-| `GET` | `/api/v1/system/setup-status` | `system_setup_status` | Check first-run onboarding status |
-| `POST` | `/api/v1/system/setup` | `system_setup` | Complete first-run setup wizard |
 | `GET` | `/api/v1/system/service_banners` | `service_banners` | Real-time status banners of all services |
+| `GET` | `/api/v1/system/interfaces` | — | Network ports of this machine and which one is the home network |
 | `POST` | `/api/v1/system/service/{id}/control` | `service_control` | Start, stop, or restart a background service |
 | `GET` | `/api/v1/system/service/{id}/stop-impact` | `service_stop_impact` | Dry-run of a stop: running services that require it and their loss outcome |
 | `GET` | `/api/v1/system/log-level` | `log_level` | The daemon's log filter (`active`, `source`, `saved`, `boot`, `expires_in_secs`) |

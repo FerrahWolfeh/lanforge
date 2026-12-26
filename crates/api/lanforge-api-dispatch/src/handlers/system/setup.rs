@@ -1,611 +1,304 @@
-use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::fmt::Display;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, mem};
 
 use lanforge_api::api::{
-    NetworkInterfaceInfo, Response, SetupPayload, SetupResponse, SetupStatusResponse,
-    SetupWanConfig,
+    NetworkInterfaceInfo, NetworkInterfacesResponse, Response, SetupInternet, SetupPayload,
+    SetupResponse, SetupStatusResponse,
 };
 use lanforge_api::config_file::{
-    AdblockFile, AdblockSettings, ConfigFile, DhcpSettings, DnsFile, DnsSettings, FirewallFile,
-    NamedUpstream, RaFile, SecretsFile, write_toml_atomically,
+    ConfigFile, SecretsFile, SecretsState, SetupLan, write_secrets_text, write_toml_atomically,
 };
-use lanforge_core::context::ConfigPatch;
-use lanforge_crypto::{hash_password, stable_id_or_hash};
-use lanforge_db_core::Stores;
+use lanforge_core::setup::PendingSetup;
+use lanforge_crypto::hash_password;
+use lanforge_db_core::{DbError, Stores};
 use lanforge_types::auth::UserRole;
-use lanforge_types::device::Ipv6AddrOrSuffix;
 use lanforge_types::identifiers::MacAddr;
-use lanforge_types::network::dhcp::{Dhcpv4Pool, Dhcpv6Pool};
-use lanforge_types::network::dns::AdblockUrlEntry;
-use lanforge_types::network::dns::adblock::{AdblockDbConfig, AdblockSourceFormat, AdblockUrlKind};
-use lanforge_types::network::dns::upstream::{UpstreamProtocol, UpstreamTarget};
-use lanforge_types::network::firewall::{FirewallConfig, ZoneForwarding};
-use lanforge_types::network::pppoe::PppoeConfig;
-use lanforge_types::network::ra::{DnsslConfig, RAPrefix, RaServerConfig};
-use lanforge_types::network::{Ipv6Prefix, is_ula};
-use pnet::datalink::interfaces;
+use lanforge_types::network::ipv6_pd::DelegationRecord;
+use pnet::datalink::{NetworkInterface, interfaces};
 use pnet::ipnetwork::IpNetwork;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::ClientContext;
 
+/// The user setup creates.
+const ADMIN: &str = "admin";
+
 impl ClientContext {
-    /// Inspects the host environment to report first-run readiness and discovered network interfaces.
+    /// What setup needs to know about this machine.
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_setup_status(&self) -> Response {
-        let is_provisioned = if let Some(storage) = self.ctx.storage_handle() {
-            let prov = storage
-                .call(|s: &Stores| s.db().is_provisioned())
-                .await
-                .unwrap_or(false);
-            let has_users = storage
-                .call(|s: &Stores| s.auth().list_users())
-                .await
-                .map(|u| !u.is_empty())
-                .unwrap_or(false);
-            prov || has_users
-        } else {
-            false
-        };
-        let first_run = !is_provisioned;
-
-        let status = self.ctx.get_status();
-        let detected_lan_iface = status
-            .as_ref()
-            .map(|s| s.lan_iface.clone())
-            .unwrap_or_default();
-        let detected_gateway = detect_system_gateway();
-
-        let all_interfaces = interfaces();
-        let mut detected_subnet_mask = None;
-        // The ULA the admin put on the LAN interface (lanforge never assigns one); none found
-        // leaves the choice to `auto_ula`.
-        let mut detected_ula_prefix = String::new();
-        if !detected_lan_iface.is_empty()
-            && let Some(lan) = all_interfaces.iter().find(|i| i.name == detected_lan_iface)
-        {
-            for ip in &lan.ips {
-                match ip {
-                    IpNetwork::V4(v4) if detected_subnet_mask.is_none() => {
-                        detected_subnet_mask = Some(v4.mask());
-                    }
-                    IpNetwork::V6(v6) if detected_ula_prefix.is_empty() && is_ula(&v6.ip()) => {
-                        let prefix = Ipv6Prefix::from_addr(v6.ip());
-                        detected_ula_prefix = format!("{}/64", prefix.to_addr());
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let mut iface_infos = Vec::new();
-        for iface in all_interfaces {
-            if iface.is_loopback()
-                || iface.name.starts_with("ifb")
-                || iface.name.starts_with("teql")
-            {
-                continue;
-            }
-            let is_phys = is_physical_interface(&iface.name);
-            let carrier = is_carrier_up(&iface.name) || (iface.is_up() && !iface.ips.is_empty());
-            let bus = detect_bus_type(&iface.name);
-
-            iface_infos.push(NetworkInterfaceInfo {
-                name: iface.name.clone(),
-                mac: iface.mac.map(|m| MacAddr::from(m.octets())),
-                is_physical: is_phys,
-                is_up: iface.is_up(),
-                carrier_up: carrier,
-                ips: iface.ips.iter().map(ToString::to_string).collect(),
-                bus_type: bus,
-            });
-        }
-
-        // Sort so physical interfaces with active links appear first
-        iface_infos.sort_by(|a, b| {
-            b.carrier_up
-                .cmp(&a.carrier_up)
-                .then_with(|| b.is_physical.cmp(&a.is_physical))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-
         Response::SetupStatus(Box::new(SetupStatusResponse {
-            first_run,
-            is_provisioned,
-            detected_lan_iface,
-            detected_gateway,
-            detected_subnet_mask,
-            detected_ula_prefix,
-            interfaces: iface_infos,
+            first_run: self.ctx.get_shared::<PendingSetup>().is_some(),
+            has_users: self.has_users().await.unwrap_or(false),
+            internet_iface: default_route().map(|(iface, _)| iface),
+            interfaces: network_interfaces(),
         }))
     }
 
-    /// Atomically applies the initial configuration payload submitted by the setup wizard.
+    /// The network ports to choose from in the settings.
+    #[must_use]
+    pub fn network_interfaces(&self) -> NetworkInterfacesResponse {
+        NetworkInterfacesResponse {
+            lan_iface: self
+                .ctx
+                .get_status()
+                .map(|s| s.lan_iface.clone())
+                .unwrap_or_default(),
+            interfaces: network_interfaces(),
+        }
+    }
+
+    async fn has_users(&self) -> Result<bool, Response> {
+        let Some(storage) = self.ctx.storage_handle() else {
+            return Err(Response::Unavailable {
+                error: "Storage service not available".into(),
+            });
+        };
+        storage
+            .call(|s: &Stores| s.auth().count_users())
+            .await
+            .map(|n| n > 0)
+            .map_err(|e: DbError| {
+                error!("Setup: could not read the users: {e}");
+                Response::Unavailable {
+                    error: "Could not read the users".into(),
+                }
+            })
+    }
+
+    /// Sets the machine up: writes the configuration derived from the user's choices.
     #[cfg_attr(feature = "hotpath", hotpath::measure)]
     pub async fn handle_setup(&self, payload: SetupPayload) -> Response {
-        let Some(storage) = self.ctx.storage_handle() else {
-            return Response::Unavailable {
-                error: "Storage service not available".into(),
-            };
+        let rejected = |error: String| Response::Rejected { error };
+        let Some(pending) = self.ctx.get_shared::<PendingSetup>() else {
+            return rejected("Lanforge is already set up on this machine".to_string());
         };
-
-        // Fails closed: an unreadable flag or user table must not reopen first-run setup.
-        let prov = storage.call(|s: &Stores| s.db().is_provisioned()).await;
-        let users = storage.call(|s: &Stores| s.auth().list_users()).await;
-        let is_provisioned = match (prov, users) {
-            (Ok(prov), Ok(users)) => prov || !users.is_empty(),
-            _ => {
-                return Response::Error {
-                    error: "persistence unavailable".to_string(),
-                };
-            }
-        };
-        if is_provisioned || self.ctx.is_recovery_mode() {
-            return Response::Rejected {
-                error: "Forbidden: Initial onboarding setup has already been completed and locked."
+        if self.ctx.is_recovery_mode() {
+            return rejected(
+                "The database could not be opened, so nothing would be kept: fix it and restart \
+                 lanforge before setup"
                     .to_string(),
+            );
+        }
+        let has_users = match self.has_users().await {
+            Ok(has_users) => has_users,
+            Err(response) => return response,
+        };
+        let holds_prefix = match self.ctx.storage_handle() {
+            Some(storage) => storage
+                .call(|s: &Stores| s.db().load_delegation())
+                .await
+                .is_ok_and(|record: DelegationRecord| record.lease.is_some()),
+            None => false,
+        };
+        match &payload.admin_password {
+            Some(p) if p.len() < 8 => {
+                return rejected("The password needs at least 8 characters".to_string());
+            }
+            None if !has_users => return rejected("A password is needed".to_string()),
+            _ => {}
+        }
+        let planned = lan_of(&payload).and_then(|mut lan| {
+            // On a machine that only lost its file the address may be lanforge's own.
+            lan.has_ipv6 &= !holds_prefix;
+            Ok((lan.addr, ConfigFile::from_setup(&payload, lan)?))
+        });
+        let (lan_ip, config) = match planned {
+            Ok(planned) => planned,
+            Err(reason) => return rejected(reason),
+        };
+        let Some(target_path) = self.ctx.config_path() else {
+            return Response::Error {
+                error: "The configuration file path is not known".to_string(),
             };
+        };
+
+        if let Some(password) = &payload.admin_password
+            && let Err(response) = self.save_admin(&target_path, password).await
+        {
+            return response;
         }
 
-        let username = payload.admin_username.trim().to_lowercase();
-        if username.is_empty() {
-            return Response::Rejected {
-                error: "Administrator username cannot be empty".to_string(),
+        // Everything the daemon must keep goes to disk before the configuration file: that file
+        // is what says "set up", so a failure on the way leaves setup open.
+        let _ = self.flush_now().await;
+        if let Err(e) = write_setup(&target_path, config) {
+            error!("Setup: could not write {}: {e}", target_path.display());
+            return Response::Error {
+                error: format!("Could not write {}: {e}", target_path.display()),
             };
         }
-        if payload.admin_password.len() < 8 {
-            return Response::Rejected {
-                error: "Administrator password must be at least 8 characters long".to_string(),
-            };
-        }
+        info!("Setup: configuration written to {}", target_path.display());
+        pending.finish();
+        Response::Setup(Box::new(SetupResponse { lan_ip }))
+    }
 
+    /// Creates `admin`, or gives an existing one the new password (a machine that lost its
+    /// configuration file keeps its users).
+    async fn save_admin(&self, config_path: &Path, password: &str) -> Result<(), Response> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let password_hash = hash_password(&payload.admin_password);
-
-        // 1. Create or update root admin user in database
-        let u_clone = username.clone();
-        let pass_clone = password_hash.clone();
-        if let Err(e) = storage
+        let password_hash = hash_password(password);
+        let failed = |e: &dyn Display| {
+            error!("Setup: could not save the administrator: {e}");
+            Response::Error {
+                error: "Could not save the administrator account".to_string(),
+            }
+        };
+        let Some(storage) = self.ctx.storage_handle() else {
+            return Err(failed(&"no storage"));
+        };
+        let hash = password_hash.clone();
+        storage
             .call(move |s: &Stores| {
                 s.auth()
-                    .create_user(&u_clone, &pass_clone, UserRole::Admin, now)
+                    .create_user(ADMIN, &hash, UserRole::Admin, now)
+                    .map(drop)
+                    .or_else(|_| {
+                        s.auth().update_user_password(ADMIN, &hash, now)?;
+                        s.auth().update_user_role(ADMIN, UserRole::Admin, now)
+                    })
             })
             .await
-        {
-            // If user already exists, update password
-            let u_clone2 = username.clone();
-            let pass_clone2 = password_hash.clone();
-            let _ = storage
-                .call(move |s: &Stores| s.auth().update_user_password(&u_clone2, &pass_clone2, now))
-                .await;
-            info!("Setup: updated existing admin credentials ({e})");
+            .map_err(|e: DbError| failed(&e))?;
+
+        // The password hash file beside the configuration: the login of last resort when the
+        // database does not open.
+        let hash_path = config_path.with_file_name("api_password.hash");
+        if let Err(e) = write_secrets_text(&hash_path, &format!("{password_hash}\n")) {
+            warn!("Setup: could not write {}: {e}", hash_path.display());
         }
+        Ok(())
+    }
+}
 
-        // 2. Persist to API password hash file if directory is accessible
-        let hash_paths = ["/etc/lanforge/api_password.hash", "api_password.hash"];
-        for path in hash_paths {
-            if let Some(parent) = Path::new(path).parent()
-                && parent.exists()
-                && fs::write(path, format!("{password_hash}\n")).is_ok()
-            {
-                info!("Setup: wrote password hash to {path}");
-                break;
-            }
+/// The machine's ports, the connected physical ones first.
+fn network_interfaces() -> Vec<NetworkInterfaceInfo> {
+    let mut iface_infos = Vec::new();
+    for iface in interfaces() {
+        if iface.is_loopback() || iface.name.starts_with("ifb") || iface.name.starts_with("teql") {
+            continue;
         }
-
-        // 3. Configure DHCPv4 & DHCPv6 Pools and Options
-        let mut patch = ConfigPatch::new();
-
-        let router_ip = payload.dhcp_router.unwrap_or(payload.lan_ip);
-        let subnet_mask = payload.subnet_mask;
-        let mut opts = self.ctx.get_dhcp_options();
-
-        let v4_pool = Dhcpv4Pool {
-            name: Some("Primary LAN Scope".to_string()),
-            range_start: payload.dhcp_pool_start,
-            range_end: payload.dhcp_pool_end,
-            lease_time: Some(86400),
-            router: Some(router_ip),
-            subnet_mask: Some(subnet_mask),
-            dns_servers: vec![payload.lan_ip],
-            ..Default::default()
-        };
-        opts.v4.enabled = payload.dhcp_enabled;
-        opts.v4.router = Some(router_ip);
-        opts.v4.subnet_mask = Some(subnet_mask);
-        opts.v4.dns_servers = vec![payload.lan_ip];
-        opts.v4.domain_name = Some(payload.domain_name.clone());
-
-        let v6_range_str = payload
-            .dhcp_v6_pool_range
-            .as_deref()
-            .unwrap_or("::100-::1fff");
-        let (v6_start, v6_end) = parse_v6_pool_from_range(v6_range_str);
-        let v6_pool = Dhcpv6Pool {
-            name: Some("Primary LAN IPv6 Scope".to_string()),
-            range_start: v6_start,
-            range_end: v6_end,
-            ..Default::default()
-        };
-        opts.v6.enabled = payload.dhcp_v6_enabled;
-        opts.v6.search_domains = vec![payload.domain_name.clone()];
-
-        // 4. Configure IPv6 Router Advertisement (RA)
-        let mut prefixes = Vec::new();
-        if let Some(ref ra) = payload.ra {
-            if ra.enabled {
-                if ra.auto_ula {
-                    prefixes.push(RAPrefix::ula_dynamic());
-                } else if ra.ula_enabled
-                    && let Some(ref ula) = ra.ula_prefix
-                {
-                    let raw_ula = ula.split('/').next().unwrap_or(ula);
-                    prefixes.push(RAPrefix::ula(raw_ula));
-                }
-                if ra.auto_gua {
-                    prefixes.push(RAPrefix::gua_dynamic());
-                }
-            }
-        } else {
-            prefixes.push(RAPrefix::ula_dynamic());
-            prefixes.push(RAPrefix::gua_dynamic());
-        }
-
-        let dnssl = vec![DnsslConfig {
-            domains: vec![payload.domain_name.clone()],
-            lifetime: Some(600),
-        }];
-        patch = patch
-            .with_ra_prefixes(prefixes.clone())
-            .with_ra_dnssl(dnssl.clone());
-        // File-owned: written with the rest of the setup TOML below.
-        let (ra_enabled, managed, other_config) = payload
-            .ra
-            .as_ref()
-            .map_or((true, payload.dhcp_v6_enabled, true), |ra| {
-                (ra.enabled, ra.managed, ra.other_config)
-            });
-        let ra = RaServerConfig {
-            enabled: ra_enabled,
-            managed,
-            other_config,
-            max_interval_secs: 100,
-            lifetime_secs: Some(300),
-            mtu: Some(1492),
-            prefixes,
-            dnssl,
-            ..Default::default()
-        };
-
-        // 5. Configure Upstream DNS & Adblock
-        let mut upstreams = Vec::new();
-        if !payload.upstream_dns.is_empty() {
-            for server in &payload.upstream_dns {
-                let s = server.trim();
-                if !s.is_empty() {
-                    let addr = if let Ok(sa) = s.parse::<SocketAddr>() {
-                        Some(sa)
-                    } else if let Ok(ip) = s.parse::<IpAddr>() {
-                        Some(SocketAddr::new(ip, 53))
-                    } else {
-                        None
-                    };
-                    if let Some(addr) = addr {
-                        upstreams.push(UpstreamTarget::at(addr, UpstreamProtocol::Udp, None));
-                    }
-                }
-            }
-        }
-        patch = patch.with_dns_upstreams(upstreams.clone());
-
-        let mut adblock_sources = if payload.adblock_sources.is_empty() {
-            vec![
-                AdblockUrlEntry {
-                    id: None,
-                    name: Some("StevenBlack Unified".to_string()),
-                    url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-                        .to_string(),
-                    kind: AdblockUrlKind::Blocklist,
-                    format: AdblockSourceFormat::Hosts,
-                },
-                AdblockUrlEntry {
-                    id: None,
-                    name: Some("OISD Basic".to_string()),
-                    url: "https://big.oisd.nl/domainswg".to_string(),
-                    kind: AdblockUrlKind::Blocklist,
-                    format: AdblockSourceFormat::Domains,
-                },
-            ]
-        } else {
-            payload.adblock_sources.clone()
-        };
-        // `[adblock]` is file-owned: written with the rest of the setup TOML below, every
-        // source in the global layer.
-        for entry in &mut adblock_sources {
-            entry.id = None;
-            entry.name = Some(stable_id_or_hash(
-                entry.name.as_deref(),
-                entry.url.as_bytes(),
-                "src",
-            ));
-        }
-        let adblock = AdblockSettings {
-            config: AdblockDbConfig {
-                enabled: payload.adblock_enabled,
-                ..Default::default()
-            },
-            lists: adblock_sources
-                .iter()
-                .filter_map(|s| s.name.clone())
-                .collect(),
-            sources: adblock_sources,
-            ..Default::default()
-        };
-        patch = patch
-            .with_dns_adblock(adblock.config.clone())
-            .with_dns_adblock_urls(adblock.global_sources().cloned().collect());
-
-        // 6. Configure WAN / Uplink
-        if let Some(ref wan) = payload.wan {
-            match wan {
-                SetupWanConfig::Pppoe { .. } => {
-                    // File-owned: written with the rest of the setup TOML below.
-                    if let Some(pppoe_cfg) = setup_pppoe_config(&payload) {
-                        patch = patch.with_pppoe(pppoe_cfg);
-                    }
-                }
-                SetupWanConfig::SystemGateway { gateway_ip } => {
-                    opts.v4.router = Some(*gateway_ip);
-                }
-            }
-        }
-
-        // File-owned: written with the rest of the setup TOML below.
-        let dhcp = DhcpSettings {
-            options: opts,
-            v4_pools: vec![v4_pool],
-            v6_pools: vec![v6_pool],
-        };
-        patch = patch
-            .with_dhcp_options(dhcp.options.clone())
-            .with_dhcp_v4_pools(dhcp.v4_pools.clone())
-            .with_dhcp_v6_pools(dhcp.v6_pools.clone());
-
-        // 7. Seed initial Firewall configuration
-        let wan_interface = if let Some(ref wan) = payload.wan {
-            match wan {
-                SetupWanConfig::Pppoe {
-                    interface, vlan_id, ..
-                } => {
-                    if let Some(vid) = vlan_id {
-                        Some(format!("{interface}.{vid}"))
-                    } else {
-                        Some(interface.clone())
-                    }
-                }
-                SetupWanConfig::SystemGateway { .. } => None,
-            }
-        } else {
-            None
-        };
-
-        let mut initial_firewall = FirewallConfig::default();
-        if let Some(mode) = payload.firewall_mode {
-            initial_firewall.mode = mode;
-        }
-        if let Some(SetupWanConfig::Pppoe {
-            nftables: Some(nft),
-            ..
-        }) = payload.wan.as_ref()
-        {
-            initial_firewall.flow_offload = nft.flow_offload;
-            initial_firewall.bypass_dns = nft.bypass_dns;
-            initial_firewall.bypass_vowifi = nft.bypass_vowifi;
-        }
-        if let Some(internal_zone) = initial_firewall
-            .zones
-            .iter_mut()
-            .find(|z| z.name == "internal")
-        {
-            internal_zone.interfaces = vec![payload.lan_iface.clone()];
-        }
-        if let Some(wan_if) = wan_interface
-            && let Some(external_zone) = initial_firewall
-                .zones
-                .iter_mut()
-                .find(|z| z.name == "external")
-        {
-            external_zone.interfaces = vec![wan_if];
-        }
-        if !initial_firewall
-            .forwardings
-            .iter()
-            .any(|f| f.from == "internal" && f.to == "external")
-        {
-            initial_firewall.forwardings.push(ZoneForwarding {
-                from: "internal".into(),
-                to: "external".into(),
-            });
-        }
-        // File-owned: written with the rest of the setup TOML below.
-        patch = patch.with_firewall(initial_firewall.clone());
-        self.ctx.apply_config(patch);
-
-        // 8. Write complete declarative TOML file atomically to authoritative path
-        let target_path = self.resolve_config_path().unwrap_or_else(|| {
-            let etc = PathBuf::from("/etc/lanforge/lanforge.toml");
-            if etc.parent().is_some_and(|p| p.exists())
-                || fs::create_dir_all("/etc/lanforge").is_ok()
-            {
-                etc
-            } else {
-                PathBuf::from("lanforge.toml")
-            }
+        iface_infos.push(NetworkInterfaceInfo {
+            is_physical: is_physical_interface(&iface.name),
+            carrier_up: is_carrier_up(&iface.name) || (iface.is_up() && !iface.ips.is_empty()),
+            bus_type: detect_bus_type(&iface.name),
+            mac: iface.mac.map(|m| MacAddr::from(m.octets())),
+            is_up: iface.is_up(),
+            ips: iface.ips.iter().map(ToString::to_string).collect(),
+            name: iface.name,
         });
-
-        let toml_content = generate_setup_toml(
-            &payload,
-            &initial_firewall,
-            &dhcp,
-            &ra,
-            &upstreams,
-            &adblock,
-        );
-
-        if let Err(e) = write_toml_atomically(&target_path, &toml_content) {
-            error!(
-                "Setup: Failed to write configuration to {}: {e}",
-                target_path.display()
-            );
-        } else {
-            info!(
-                "Setup: Successfully generated and wrote configuration to {}",
-                target_path.display()
-            );
-            if let Some(pppoe) = setup_pppoe_config(&payload) {
-                let mut secrets = SecretsFile::default();
-                secrets.pppoe.password = Some(pppoe.password);
-                if let Err(e) = secrets.write(&target_path) {
-                    error!("Setup: Failed to write the PPPoE password to secrets.toml: {e}");
-                }
-            }
-            self.ctx.set_config_path(&target_path);
-            self.ctx.set_config_writable(true);
-        }
-
-        // 9. Permanently mark system as provisioned
-        if let Err(e) = storage
-            .call(|s: &Stores| s.db().set_provisioned(true))
-            .await
-        {
-            error!("Setup: failed to set provisioned flag: {e}");
-        }
-
-        // Flush all persisted changes and live config to disk immediately
-        let _ = self.flush_now().await;
-
-        Response::Setup(Box::new(SetupResponse {
-            success: true,
-            token: String::new(), // Will be populated with JWT by the HTTP layer
-            username,
-            message: "Lanforge initial setup completed successfully".to_string(),
-        }))
     }
-}
 
-fn parse_v6_pool_from_range(
-    range_str: &str,
-) -> (Option<Ipv6AddrOrSuffix>, Option<Ipv6AddrOrSuffix>) {
-    if let Some((start, end)) = range_str.split_once('-') {
-        let s = start.trim().parse().ok();
-        let e = end.trim().parse().ok();
-        (s, e)
-    } else {
-        (None, None)
-    }
-}
-
-/// The `PPPoE` client configuration the setup wizard asks for, if the WAN is `PPPoE`.
-fn setup_pppoe_config(payload: &SetupPayload) -> Option<PppoeConfig> {
-    let Some(SetupWanConfig::Pppoe {
-        interface,
-        username,
-        password,
-        vlan_id,
-        mtu,
-        nftables,
-    }) = &payload.wan
-    else {
-        return None;
-    };
-    let wan_iface = vlan_id.map_or_else(|| interface.clone(), |vid| format!("{interface}.{vid}"));
-    let mut cfg = PppoeConfig {
-        enabled: true,
-        wan_iface,
-        username: username.clone(),
-        password: password.clone(),
-        mru: mtu.unwrap_or(1492),
-        ..Default::default()
-    };
-    if let Some(nft) = nftables {
-        cfg.nftables.flow_offload = nft.flow_offload;
-        cfg.nftables.mss_clamping = nft.mss_clamping;
-        cfg.nftables.masquerade = nft.masquerade;
-        cfg.nftables.bypass_dns = nft.bypass_dns;
-        cfg.nftables.bypass_vowifi = nft.bypass_vowifi;
-        cfg.nftables.lan_ifaces = vec![payload.lan_iface.clone()];
-    }
-    Some(cfg)
-}
-
-fn generate_setup_toml(
-    payload: &SetupPayload,
-    firewall: &FirewallConfig,
-    dhcp: &DhcpSettings,
-    ra: &RaServerConfig,
-    upstreams: &[UpstreamTarget],
-    adblock: &AdblockSettings,
-) -> String {
-    let mut cfg = ConfigFile::default();
-    cfg.system.iface = payload.lan_iface.clone();
-    cfg.system.search_domains = vec![payload.domain_name.clone()];
-    cfg.system.debounce_secs = Some(2);
-    cfg.system.auto_provision = true;
-
-    // DHCP and TFTP: what setup applies.
-    cfg.set_dhcp_settings(dhcp);
-
-    // RA: what setup applies.
-    cfg.ra = RaFile::from_config(ra);
-
-    // DNS: the upstreams setup applies.
-    cfg.dns = DnsFile::from_config(&DnsSettings {
-        upstreams: upstreams
-            .iter()
-            .map(|target| NamedUpstream {
-                name: "default".to_string(),
-                target: target.clone(),
-            })
-            .collect(),
-        ..Default::default()
+    // Sort so physical interfaces with active links appear first
+    iface_infos.sort_by(|a, b| {
+        b.carrier_up
+            .cmp(&a.carrier_up)
+            .then_with(|| b.is_physical.cmp(&a.is_physical))
+            .then_with(|| a.name.cmp(&b.name))
     });
-
-    // DNS Adblock: what setup applies.
-    cfg.adblock = AdblockFile::from_config(adblock);
-
-    // Firewall: the same value the daemon applies (zones bound to the chosen interfaces).
-    cfg.firewall = FirewallFile::from_config(firewall);
-
-    // PPPoE: the same value the daemon applies, so the file holds every field.
-    if let Some(pppoe) = setup_pppoe_config(payload) {
-        cfg.pppoe = pppoe;
-    }
-
-    cfg.render_full().unwrap_or_default()
+    iface_infos
 }
 
-fn detect_system_gateway() -> Option<Ipv4Addr> {
-    let content = fs::read_to_string("/proc/net/route").ok()?;
-    for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() >= 4 {
-            let dest = fields[1];
-            let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
-            if dest == "00000000" && (flags & 0x2) != 0 {
-                let gateway_hex = fields[2];
-                if let Ok(num) = u32::from_str_radix(gateway_hex, 16) {
-                    let bytes = num.to_ne_bytes();
-                    return Some(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]));
+/// Writes the secrets, then the configuration without them.
+fn write_setup(path: &Path, mut config: ConfigFile) -> Result<(), String> {
+    if config.pppoe.enabled {
+        if let SecretsState::SetAside(reason) = SecretsFile::load(path) {
+            return Err(reason);
+        }
+        let mut secrets = SecretsFile::default();
+        secrets.pppoe.password = Some(mem::take(&mut config.pppoe.password));
+        secrets.write(path).map_err(|e| e.to_string())?;
+    }
+    let toml = config.render_full().map_err(|e| e.to_string())?;
+    write_toml_atomically(path, &toml).map_err(|e| e.to_string())
+}
+
+/// The home network on the chosen port. Checks that every port named exists: the operating
+/// system owns the links and addresses, lanforge creates none of them.
+fn lan_of(payload: &SetupPayload) -> Result<SetupLan, String> {
+    let all = interfaces();
+    let exists = |name: &str| all.iter().any(|i: &NetworkInterface| i.name == name);
+    let missing = |name: &str| format!("This machine has no network port {name}");
+    if let Some(internet) = payload
+        .internet
+        .as_ref()
+        .filter(|_| payload.parts.share_internet)
+    {
+        let port = internet.port();
+        if !exists(&port) {
+            return Err(match internet {
+                SetupInternet::Pppoe {
+                    interface,
+                    vlan_id: Some(id),
+                    ..
+                } if exists(interface) => {
+                    format!("{port} does not exist: create VLAN {id} on {interface} first")
                 }
-            }
+                _ => missing(&port),
+            });
         }
     }
-    None
+    if let Some(ssh) = payload.ssh.as_ref().filter(|ssh| !exists(&ssh.interface)) {
+        return Err(missing(&ssh.interface));
+    }
+    let lan = all
+        .iter()
+        .find(|i| i.name == payload.lan_iface)
+        .ok_or_else(|| missing(&payload.lan_iface))?;
+    let v4 = lan
+        .ips
+        .iter()
+        .find_map(|ip| match ip {
+            IpNetwork::V4(v4) => Some(*v4),
+            IpNetwork::V6(_) => None,
+        })
+        .ok_or_else(|| {
+            format!(
+                "{} has no IPv4 address: give it a fixed one first",
+                lan.name
+            )
+        })?;
+    Ok(SetupLan {
+        addr: v4.ip(),
+        prefix: v4.prefix(),
+        gateway: default_route()
+            .and_then(|(_, gateway)| gateway)
+            .filter(|gateway| v4.contains(*gateway)),
+        has_ipv6: lan
+            .ips
+            .iter()
+            .any(|ip| matches!(ip.ip(), IpAddr::V6(v6) if v6.segments()[0] & 0xe000 == 0x2000)),
+    })
+}
+
+/// The port of the IPv4 default route with the lowest metric, and its gateway (none on a
+/// point-to-point link).
+fn default_route() -> Option<(String, Option<Ipv4Addr>)> {
+    let content = fs::read_to_string("/proc/net/route").ok()?;
+    content
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let &[iface, dest, gateway, _flags, _, _, metric, mask, ..] = fields.as_slice() else {
+                return None;
+            };
+            if dest != "00000000" || mask != "00000000" {
+                return None;
+            }
+            // The kernel prints the address as a native-endian number.
+            let gateway = u32::from_str_radix(gateway, 16).ok()?.to_ne_bytes();
+            let gateway = Some(Ipv4Addr::from(gateway)).filter(|ip| !ip.is_unspecified());
+            Some((metric.parse::<u32>().ok()?, iface.to_string(), gateway))
+        })
+        .min_by_key(|(metric, ..)| *metric)
+        .map(|(_, iface, gateway)| (iface, gateway))
 }
 
 fn detect_bus_type(iface_name: &str) -> String {

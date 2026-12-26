@@ -47,7 +47,7 @@ impl LanforgeDb {
         if has_url_scheme(&path.to_string_lossy()) {
             return Err(DbError::Validation(format!(
                 "unsupported database URL '{}': expected a file path or redb://",
-                cfg.config_path
+                cfg.state_path
             )));
         }
         let db = RedbDatabase::open(path)?;
@@ -77,27 +77,12 @@ impl LanforgeDb {
         self.inner.schema_version()
     }
 
-    /// Checks whether the system has completed the initial onboarding provisioning.
-    pub fn is_provisioned(&self) -> Result<bool, DbError> {
-        self.inner.is_provisioned()
-    }
-
-    /// Sets the onboarding provisioning state flag.
-    pub fn set_provisioned(&self, provisioned: bool) -> Result<(), DbError> {
-        self.inner.set_provisioned(provisioned)
-    }
-
     /// Applies a set of config mutations atomically.
     pub fn write<R>(
         &self,
         operation: impl FnOnce(&mut WriteTx<'_>) -> Result<R, DbError>,
     ) -> Result<R, DbError> {
         self.inner.write(operation)
-    }
-
-    /// Names of the config keys an older binary left (see [`RedbDatabase::legacy_config_keys`]).
-    pub fn legacy_config_keys(&self) -> Result<Vec<String>, DbError> {
-        self.inner.legacy_config_keys()
     }
 
     /// Returns a reference to the inner `RedbDatabase`.

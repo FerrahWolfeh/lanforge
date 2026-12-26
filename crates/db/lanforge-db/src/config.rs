@@ -7,9 +7,9 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DatabaseConfig {
-    /// Persistent configuration database file path (e.g., "/var/lib/lanforge/config.redb").
-    #[serde(alias = "path", alias = "url")]
-    pub config_path: String,
+    /// Persistent state database file path (e.g., "/var/lib/lanforge/state.redb").
+    #[serde(alias = "config_path", alias = "path", alias = "url")]
+    pub state_path: String,
 
     /// Volatile runtime database file path (e.g., "/run/lanforge/runtime.redb" or "/tmp/lanforge/runtime.redb").
     #[serde(alias = "runtime_db_path", alias = "log_path", alias = "log_url")]
@@ -26,12 +26,18 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// Returns true if a memory-only config database was asked for by name. A blank path or
+    /// Default persistent state database path.
+    pub const DEFAULT_STATE_PATH: &str = "/var/lib/lanforge/state.redb";
+
+    /// Legacy persistent database path used before 1.0.
+    pub const LEGACY_CONFIG_PATH: &str = "/var/lib/lanforge/config.redb";
+
+    /// Returns true if a memory-only state database was asked for by name. A blank path or
     /// a leftover SQL-era URL is a broken persistent config, not a request: it must fail to
     /// open (recovery mode) instead of booting as a fresh install with setup open.
     #[must_use]
     pub fn is_in_memory(&self) -> bool {
-        let u = self.config_path.trim().to_lowercase();
+        let u = self.state_path.trim().to_lowercase();
         u == "memory"
             || u == "none"
             || u == "mock"
@@ -52,10 +58,10 @@ impl DatabaseConfig {
             || u.contains(":memory:")
     }
 
-    /// Resolves the config redb file path.
+    /// Resolves the persistent state redb file path.
     #[must_use]
     pub fn config_db_path(&self) -> PathBuf {
-        let trimmed = self.config_path.trim();
+        let trimmed = self.state_path.trim();
         let path_str = trimmed
             .strip_prefix("redb://")
             .or_else(|| trimmed.strip_prefix("file://"))
@@ -80,10 +86,10 @@ impl DatabaseConfig {
         self.config_db_path()
     }
 
-    /// Backwards compatibility accessor for `config_path`.
+    /// Backwards compatibility accessor for `state_path`.
     #[must_use]
     pub fn path(&self) -> &str {
-        &self.config_path
+        &self.state_path
     }
 
     /// Backwards compatibility accessor for `runtime_path`.
@@ -92,10 +98,10 @@ impl DatabaseConfig {
         &self.runtime_path
     }
 
-    /// Backwards compatibility accessor for `config_path`.
+    /// Backwards compatibility accessor for `state_path`.
     #[must_use]
     pub fn url(&self) -> &str {
-        &self.config_path
+        &self.state_path
     }
 
     /// Backwards compatibility accessor for `runtime_path`.
@@ -106,12 +112,12 @@ impl DatabaseConfig {
 }
 
 /// The packaged locations. No environment variable is read here: the daemon takes its
-/// overrides from `--config-db-path` / `--runtime-db-path` (`LANFORGE_CONFIG_DB_PATH` /
+/// overrides from `--state-db-path` / `--runtime-db-path` (`LANFORGE_STATE_DB_PATH` /
 /// `LANFORGE_RUNTIME_DB_PATH`), and a generic name such as `DATABASE_URL` belongs to other apps.
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            config_path: "/var/lib/lanforge/config.redb".to_string(),
+            state_path: Self::DEFAULT_STATE_PATH.to_string(),
             runtime_path: "/run/lanforge/runtime.redb".to_string(),
             flush_interval: 60,
             max_connections: 10,

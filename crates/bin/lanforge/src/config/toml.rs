@@ -126,7 +126,7 @@ pub struct SystemCfg {
     /// Global TLS private key path (inherited by DNS/HTTP).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_key: Option<String>,
-    /// Whether to skip first-run onboarding setup and boot directly with configured services.
+    /// No effect in the file: a machine that has one is set up. Set by `--auto-provision`.
     #[serde(default, alias = "skip_provisioning", alias = "provisioned")]
     pub auto_provision: bool,
     /// Allow running without root (EUID 0) privileges.
@@ -166,7 +166,7 @@ impl From<&ConfigFile> for TomlConfig {
                 allow_unprivileged: fc.system.allow_unprivileged,
             },
             database: DatabaseConfig {
-                config_path: fc.database.config_path.clone(),
+                state_path: fc.database.state_path.clone(),
                 runtime_path: fc.database.runtime_path.clone(),
                 flush_interval: fc.database.flush_interval.0,
                 max_connections: 10,
@@ -386,7 +386,7 @@ mod tests {
     #[ignore = "spawned by missing_file_ignores_foreign_db_env"]
     fn missing_file_db_paths_child() {
         let cfg = load_toml("/nonexistent/lanforge-test/lanforge.toml");
-        assert_eq!(cfg.database.config_path, "/var/lib/lanforge/config.redb");
+        assert_eq!(cfg.database.state_path, DatabaseConfig::DEFAULT_STATE_PATH);
         assert_eq!(cfg.database.runtime_path, "/run/lanforge/runtime.redb");
     }
 
@@ -404,6 +404,7 @@ mod tests {
             .env("DATABASE_URL", "postgres://other-app/db")
             .env("LANFORGE_DB_PATH", "/tmp/legacy-config.redb")
             .env("LANFORGE_LOG_DB_URL", "/tmp/legacy-runtime.redb")
+            .env_remove("LANFORGE_STATE_DB_PATH")
             .env_remove("LANFORGE_CONFIG_DB_PATH")
             .env_remove("LANFORGE_RUNTIME_DB_PATH")
             .output()
@@ -480,7 +481,7 @@ mod tests {
         assert_eq!(cfg.system.target_prefix, "");
         #[cfg(feature = "http")]
         assert_eq!(cfg.http.listen.port(), 8088);
-        assert!(!cfg.database.config_path.contains("sqlite"));
+        assert!(!cfg.database.state_path.contains("sqlite"));
 
         let file_cfg = ConfigFile::parse(&content)
             .unwrap_or_else(|e| panic!("ConfigFile::parse failed on contrib/lanforge.toml: {e}"));

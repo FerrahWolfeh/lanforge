@@ -19,16 +19,24 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 
 | Method | Parameters | Return Type | Description |
 |:-------|:-----------|:------------|:------------|
+| `build` | None | `String` | Daemon build token (`BuildInfo`). **Must stay variant 0** for CLI/daemon version checks. |
 | `status` | None | `StatusResponse` | Full router status (uptime, resources, active interfaces, database vitals). |
+| `memory` | None | `MemoryResponse` | Daemon memory breakdown by component/allocator. |
 | `service_banners` | None | `ServiceBannersResponse` | Real-time status banners and metrics from all registered background services. |
 | `service_control` | `id: String`, `action: ServiceAction` | `SimpleSuccess` | Controls a background service (`Start`, `Stop`, `Restart`). |
+| `service_stop_impact` | `id: String` | `ServiceStopImpactResponse` | Dry-run of stopping a service: lists running dependents that `Require` it and their loss policy (D-20). |
 | `reload` | None | `SimpleSuccess` | In-place configuration reload across active services. |
 | `shutdown` | None | `SimpleSuccess` | Gracefully shuts down the router daemon. |
 | `log` | `follow: bool`, `n: Option<usize>`, `filter: Option<Vec<EventKind>>` | `Stream<Event>` | Retrieves system event history and optionally streams live events. |
-| `system_setup_status` | None | `SetupStatusResponse` | Checks onboarding completion and network hardware readiness. |
-| `system_setup` | `payload: SetupPayload` | `SetupResponse` | Completes initial first-run router provisioning. |
-| `system_config_export` | None | `SystemConfigExport` | Exports entire database configuration (hosts, DNS, tokens, pools). |
-| `system_config_import` | `config: SystemConfigExport` | `SystemConfigImportResponse` | Bulk imports system configuration into the database. |
+| `log_level` | None | `LogLevelStatus` | Current log filter, its source, saved filter, `RUST_LOG` value, and remaining temporary duration. |
+| `set_log_level` | `req: SetLogLevelRequest` | `LogLevelStatus` | Updates the runtime log filter (saved in `redb` or temporary; `trace` capped at 1 h). |
+| `system_setup_status` | None | `SetupStatusResponse` | Whether the machine is set up, whether it has users, and its network ports. |
+| `system_setup` | `payload: SetupPayload` | `SetupResponse` | Sets up a new machine: writes the configuration derived from the user's choices. |
+| `system_config_toml` | None | `String` | Returns `/etc/lanforge/lanforge.toml` as stored on disk. |
+| `system_config_export` | None | `SystemConfigExport` | Exports TOML configuration sections (hosts, DNS, adblock, pools, RA, PPPoE, firewall, traffic, `[ipv6_pd]`). |
+| `system_config_import` | `config: SystemConfigExport` | `SystemConfigImportResponse` | Imports configuration sections into `lanforge.toml` and reloads affected services. |
+| `backup` | None | `BackupBundle` | Returns the plain backup bundle (config files, users, API token digests, device settings, name bindings, linked addresses; admin only, sealed client-side). |
+| `restore` | `bundle: BackupBundle` | `SimpleSuccess` | Restores a backup bundle atomically (refused as a whole on validation error) and reloads in place. |
 
 ---
 
@@ -84,6 +92,8 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 | `dns_upstreams` | None | `DnsUpstreamsResponse` | Health, latency, and status of configured upstream resolvers. |
 | `dns_upstream_add` | `addr: SocketAddr`, `protocol: UpstreamProtocol`, `domain: Option<String>` | `SimpleSuccess` | Adds an upstream forwarding resolver (UDP, DoT, DoQ, DoH). |
 | `dns_upstream_remove` | `addr: SocketAddr`, `protocol: UpstreamProtocol`, `domain: Option<String>` | `SimpleSuccess` | Removes an upstream forwarding resolver. |
+| `dns_upstream_mode_get` | None | `DnsUpstreamModeResponse` | Returns the configured upstream selection mode. |
+| `dns_upstream_mode_set` | `mode: UpstreamMode` | `DnsUpstreamModeResponse` | Updates the upstream selection mode (`sequential`, `parallel`, `fastest`, `roundrobin`). |
 | `dns_rewrites` | None | `DnsRewritesResponse` | Lists local DNS rewrite rules (including dynamic `dev:` and `srv:`). |
 | `dns_rewrite_add` | `rule: RewriteRule` | `SimpleSuccess` | Adds or updates a local DNS rewrite rule. |
 | `dns_rewrite_remove` | `id: i64` | `SimpleSuccess` | Deletes a DNS rewrite rule by ID. |
@@ -108,14 +118,21 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 | `dns_adblock_config_set` | `blocking_mode`, `ip_v4`, `ip_v6`, `refresh_time` | `SimpleSuccess` | Updates sinkhole blocking mode and daily update schedule. |
 | `dns_adblock_reload` | None | `SimpleSuccess` | Triggers background compilation of all filter list sources. |
 | `dns_adblock_url_list` | None | `DnsAdblockUrlsResponse` | Lists configured remote filter list sources. |
-| `dns_adblock_url_add` | `url: String`, `kind: AdblockUrlKind`, `format: Option<AdblockSourceFormat>` | `SimpleSuccess` | Adds a remote blocklist/allowlist source URL. |
+| `dns_adblock_url_add` | `name: Option<String>`, `url: String`, `kind: AdblockUrlKind`, `format: Option<AdblockSourceFormat>`, `group: Option<String>` | `SimpleSuccess` | Adds a remote blocklist/allowlist source URL. |
 | `dns_adblock_url_remove` | `url: String` | `SimpleSuccess` | Removes a remote filter list source. |
 | `dns_adblock_sources` | None | `DnsAdblockSourcesResponse` | Returns detailed metadata on loaded filter sources. |
-| `dns_adblock_check` | `domain: String` | `AdblockCheckResponse` | Tests whether a domain is blocked and identifies matching rules. |
-| `dns_allowlist` | None | `DnsAllowlistResponse` | Lists custom allowlist entries. |
-| `dns_block` | `domain: String` | `SimpleSuccess` | Adds a domain to the local custom blocklist. |
-| `dns_allow` | `domain: String` | `SimpleSuccess` | Adds a domain to the local custom allowlist. |
-| `dns_unallow` | `domain: String` | `SimpleSuccess` | Removes a domain from the custom allowlist. |
+| `dns_adblock_check` | `domain: String`, `client: Option<IpAddr>` | `AdblockCheckResponse` | Tests whether a domain is blocked (optionally for a specific client) and identifies matching rules. |
+| `dns_adblock_rules` | `group: Option<String>` | `DnsAdblockRulesResponse` | Lists manual block/allow rules (global or for a group). |
+| `dns_adblock_groups` | None | `DnsAdblockGroupsResponse` | Lists configured per-client adblock groups and bypass entries. |
+| `dns_adblock_group_create` | `name: String`, `lists: Vec<String>`, `clients: Vec<String>` | `SimpleSuccess` | Creates a new adblock group. |
+| `dns_adblock_group_change` | `name: String`, `change: AdblockGroupChange` | `SimpleSuccess` | Updates lists or client members of an adblock group. |
+| `dns_adblock_group_delete` | `name: String` | `SimpleSuccess` | Deletes an adblock group. |
+| `dns_adblock_bypass_change` | `add: Vec<String>`, `remove: Vec<String>` | `SimpleSuccess` | Adds or removes global adblock bypass entries. |
+| `dns_adblock_device_change` | `mac: MacAddr`, `join: Vec<String>`, `leave: Vec<String>`, `bypass: Option<bool>` | `SimpleSuccess` | Updates a device's adblock group memberships and bypass flag. |
+| `dns_allowlist` | `group: Option<String>` | `DnsAllowlistResponse` | Lists custom allowlist entries (global or for a group). |
+| `dns_block` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Adds a domain to the local custom blocklist. |
+| `dns_allow` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Adds a domain to the local custom allowlist. |
+| `dns_unallow` | `domain: String`, `group: Option<String>` | `SimpleSuccess` | Removes a domain from the custom allowlist. |
 
 ---
 
@@ -131,10 +148,11 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 | `firewall_commit` | `req: FirewallCommitRequest` | `FirewallCommitResponse` | Transactional two-phase commit for candidate firewall rules. |
 | `firewall_confirm` | `tx_id: String` | `SimpleSuccess` | Confirms transaction, preventing automatic rollback. |
 | `firewall_abort` | `tx_id: String` | `SimpleSuccess` | Aborts pending transaction and rolls back to previous state. |
+| `firewall_ruleset` | `format: RulesetFormat` | `String` | Exports the active nftables ruleset as held by the kernel. |
 
 ---
 
-### PPPoE WAN Client (`lanforge-pppoe`)
+### PPPoE WAN & IPv6-PD Clients (`lanforge-pppoe`, `lanforge-dhcp`)
 
 | Method | Parameters | Return Type | Description |
 |:-------|:-----------|:------------|:------------|
@@ -143,6 +161,7 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 | `update_pppoe_config` | `cfg: PppoeConfig` | `SimpleSuccess` | Updates PPPoE configuration. |
 | `pppoe_reconnect` | None | `SimpleSuccess` | Cooperatively terminates session (PADT) and renegotiates. |
 | `pppoe_disconnect` | None | `SimpleSuccess` | Tears down the WAN PPPoE session. |
+| `ipv6_pd` | None | `Ipv6PdStatus` | Opt-in DHCPv6-PD client settings, state, delegated prefix, and LAN GUA. |
 
 ---
 

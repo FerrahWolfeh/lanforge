@@ -1197,7 +1197,12 @@ boot_file: string | null, };
 /**
  * Authorized inbound port for host access.
  */
-export type HostPortRule = { comment: string | null, port: number, protocol: L4Protocol, };
+export type HostPortRule = { comment: string | null, port: number, protocol: L4Protocol, 
+/**
+ * Stays open on a WAN zone in the ruleset left when the firewall stops
+ * ([`FirewallStopAction::Lockdown`]): the way into a machine managed through its WAN.
+ */
+keep_on_stop: boolean, };
 
 export type HostSetPayload = { field: string, value: string, };
 
@@ -1500,9 +1505,22 @@ export type NetworkChange = { "V4Assigned": { ip: string, } } | { "LeaseExpired"
 export type NetworkEvent = { "PrefixChanged": PrefixChangeDetails } | { "InterfaceUpdated": { ifindex: number, } } | { "WolTriggered": { mac: MacAddr, ip_hint: string | null, } } | { "RsReceived": { mac: MacAddr, } } | { "LeaseRenewRequested": { mac: MacAddr, target: LeaseTarget | null, } } | { "LeaseReleaseRequested": { mac: MacAddr, target: LeaseTarget | null, } } | "RaTriggerRequested";
 
 /**
- * Discovered network interface information for setup and topology display.
+ * A network port of this machine.
  */
-export type NetworkInterfaceInfo = { name: string, mac: MacAddr | null, is_physical: boolean, is_up: boolean, carrier_up: boolean, ips: Array<string>, bus_type: string, };
+export type NetworkInterfaceInfo = { name: string, mac: MacAddr | null, is_physical: boolean, is_up: boolean, carrier_up: boolean, 
+/**
+ * Addresses in CIDR form.
+ */
+ips: Array<string>, bus_type: string, };
+
+/**
+ * The network ports to choose from in the settings.
+ */
+export type NetworkInterfacesResponse = { 
+/**
+ * The port of the home network.
+ */
+lan_iface: string, interfaces: Array<NetworkInterfaceInfo>, };
 
 /**
  * Information about the host's current network configuration.
@@ -2075,36 +2093,6 @@ filter: LogFilter | null,
  * Required for a filter with `trace` anywhere.
  */
 duration_secs: number | null, };
-
-/**
- * Consolidated payload submitted by the initial setup wizard.
- */
-export type SetupPayload = { admin_username: string, admin_password: string, lan_iface: string, lan_ip: string, subnet_mask: string, domain_name: string, dhcp_enabled: boolean, dhcp_pool_start: string, dhcp_pool_end: string, dhcp_router: string | null, dhcp_v6_enabled: boolean, dhcp_v6_pool_range: string | null, adblock_enabled: boolean, adblock_sources: Array<AdblockUrlEntry>, upstream_dns: Array<string>, ra: SetupRaConfig | null, wan: SetupWanConfig | null, firewall_mode: FirewallMode | null, };
-
-/**
- * `PPPoE` firewall / nftables tuning options for initial setup.
- */
-export type SetupPppoeNftables = { mss_clamping: boolean, flow_offload: boolean, masquerade: boolean, bypass_dns: boolean, bypass_vowifi: boolean, };
-
-/**
- * Router Advertisement (IPv6 SLAAC) configuration for initial setup.
- */
-export type SetupRaConfig = { enabled: boolean, auto_gua: boolean, auto_ula: boolean, ula_enabled: boolean, ula_prefix: string | null, managed: boolean, other_config: boolean, };
-
-/**
- * Response returned after successfully applying the initial setup.
- */
-export type SetupResponse = { success: boolean, token: string, username: string, message: string, };
-
-/**
- * Setup status and environment discovery for the first-run onboarding wizard.
- */
-export type SetupStatusResponse = { first_run: boolean, is_provisioned: boolean, detected_lan_iface: string, detected_gateway: string | null, detected_subnet_mask: string | null, detected_ula_prefix: string, interfaces: Array<NetworkInterfaceInfo>, };
-
-/**
- * WAN uplink configuration for initial setup.
- */
-export type SetupWanConfig = { "mode": "pppoe", interface: string, username: string, password: string, vlan_id: number | null, mtu: number | null, nftables: SetupPppoeNftables | null, } | { "mode": "system_gateway", gateway_ip: string, };
 
 /**
  * A simple success result containing a message.

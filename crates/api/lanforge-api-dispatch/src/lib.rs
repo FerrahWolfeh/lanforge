@@ -40,7 +40,7 @@ use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
     FirewallValidationReport, RulesetFormat,
 };
-use lanforge_types::network::ipv6_pd::Ipv6PdStatus;
+use lanforge_types::network::ipv6_pd::{Ipv6PdConfig, Ipv6PdStatus};
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
 use lanforge_types::network::traffic::TrafficTelemetryResponse;
@@ -860,6 +860,13 @@ impl LanforgeRpc for ClientContext {
     async fn ipv6_pd(&self) -> Result<Box<Ipv6PdStatus>, RpcCallError> {
         match self.handle_ipv6_pd().await {
             Response::Ipv6Pd(r) => Ok(r),
+            other => Err(Self::map_failure(other)),
+        }
+    }
+
+    async fn update_ipv6_pd(&self, cfg: Ipv6PdConfig) -> Result<SimpleSuccess, RpcCallError> {
+        match self.handle_update_ipv6_pd(cfg).await {
+            Response::Success(s) => Ok(s),
             other => Err(Self::map_failure(other)),
         }
     }

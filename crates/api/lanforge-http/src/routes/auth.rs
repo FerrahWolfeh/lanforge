@@ -17,8 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::auth::{
-    AuthMethod, AuthenticatedUser, ELEVATION_TTL_SECS, auth_required, authenticate_token,
-    extract_token,
+    AuthMethod, AuthenticatedUser, ELEVATION_TTL_SECS, authenticate_token, extract_token,
 };
 use crate::authz::{self, Permission};
 use crate::error::{HttpError, Result as HttpResult};
@@ -233,22 +232,11 @@ async fn handle_validate(
     })
 }
 
-fn check_auth_required(state: &AppState) -> bool {
-    auth_required(
-        &state.cfg,
-        &state.auth,
-        state.db.as_ref(),
-        state.ctx.is_recovery_mode(),
-    )
-    .unwrap_or(true)
-}
-
 fn build_login_response(
     token: String,
     user_name: String,
     method: &str,
     ttl_secs: u64,
-    auth_required: bool,
 ) -> AxumResponse {
     let cookie_header =
         format!("session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl_secs}");
@@ -264,7 +252,7 @@ fn build_login_response(
                 token,
                 username: user_name,
                 method: method.to_string(),
-                auth_required,
+                auth_required: true,
             },
         }),
     )
@@ -406,7 +394,6 @@ pub async fn handle_login(
 }
 
 async fn login(state: AppState, payload: LoginRequest) -> HttpResult<impl IntoResponse> {
-    let auth_required = check_auth_required(&state);
     let username = payload
         .username
         .as_deref()
@@ -421,13 +408,7 @@ async fn login(state: AppState, payload: LoginRequest) -> HttpResult<impl IntoRe
     };
 
     if let Some((session_token, name, method)) = authenticate_via_api_token(&state, &payload)? {
-        return Ok(build_login_response(
-            session_token,
-            name,
-            method,
-            ttl_secs,
-            auth_required,
-        ));
+        return Ok(build_login_response(session_token, name, method, ttl_secs));
     }
 
     let password = payload.password.as_deref().unwrap_or_default();
@@ -439,19 +420,16 @@ async fn login(state: AppState, payload: LoginRequest) -> HttpResult<impl IntoRe
         authed_user,
         method,
         ttl_secs,
-        auth_required,
     ))
 }
 
 async fn handle_status(State(state): State<AppState>, req: Request) -> impl IntoResponse {
-    let auth_required = check_auth_required(&state);
-
     let authenticated = extract_token(req.headers())
         .is_some_and(|token| authenticate_token(&token, &state.auth, state.db.as_ref()).is_ok());
 
     Json(AuthStatusResponse {
         data: AuthStatusData {
-            auth_required,
+            auth_required: true,
             authenticated,
         },
     })

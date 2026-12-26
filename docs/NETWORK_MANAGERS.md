@@ -11,7 +11,7 @@ Exactly one DHCPv6-PD client may run on the WAN:
 | | `[ipv6_pd]` | Network manager |
 |---|---|---|
 | **Lanforge** | `enabled = true` | Any. Its own DHCPv6 client off on the WAN |
-| **The OS** | `enabled = false` (default) | One that can run it on `ppp0`, e.g. systemd-networkd |
+| **The OS** | `enabled = false` (default without `lanforge setup`) | One that can run it on `ppp0`, e.g. systemd-networkd |
 
 With lanforge's client:
 
@@ -35,9 +35,22 @@ nmcli con add con-name lan type ethernet ifname enp2s0 \
 
 - The WAN port needs a profile: without one NetworkManager keeps trying DHCP on it, and the boot waits a minute for
   `NetworkManager-wait-online`.
+- PPPoE over a VLAN (`wan_iface = "enp1s0.10"`): lanforge uses the VLAN port, it does not create it:
+  `nmcli con add con-name wan-vlan type vlan ifname enp1s0.10 dev enp1s0 id 10 ipv4.method disabled ipv6.method disabled`
 - `ppp0` needs no rule: it shows as `disconnected` and is left alone.
-- Another port with a default route must not use metric 100, the metric of lanforge's (it is also what NetworkManager
-  gives the first Ethernet port): the kernel would share IPv6 traffic between the two.
+- Without PPPoE, when NetworkManager itself brings up the internet port: it may also be the DHCPv6 client there, and
+  then lanforge's never hears the ISP. To leave IPv6 on that port to the kernel and lanforge:
+
+  ```bash
+  nmcli con mod <wan profile> ipv6.method ignore
+  echo 'net.ipv6.conf.enp1s0.accept_ra=2' > /etc/sysctl.d/90-lanforge-wan.conf   # the default route
+  reboot   # NetworkManager keeps the value it finds when it starts
+  ```
+
+  Then set `[ipv6_pd] enabled = true` and run `lanforge reload`.
+- The default routes of lanforge's PPPoE session have metric 50, so they win over another port's (NetworkManager gives
+  the first Ethernet port 100), which stays as this machine's way out when the session is down. Do not give another
+  default route metric 50: the session's would replace it.
 
 ## systemd-networkd
 
@@ -58,6 +71,26 @@ Name=enp2s0
 [Network]
 Address=192.168.1.1/24
 Address=fd12:3456:789a::1/64
+IPv6AcceptRA=no
+```
+
+For PPPoE over a VLAN, add `VLAN=enp1s0.10` to `[Network]` in `10-wan.network` and create the port:
+
+```ini
+# 10-wan-vlan.netdev
+[NetDev]
+Name=enp1s0.10
+Kind=vlan
+[VLAN]
+Id=10
+
+# 11-wan-vlan.network
+[Match]
+Name=enp1s0.10
+[Link]
+RequiredForOnline=no
+[Network]
+LinkLocalAddressing=no
 IPv6AcceptRA=no
 ```
 

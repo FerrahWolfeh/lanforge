@@ -44,6 +44,7 @@ use lanforge_uds::config::ApiConfig;
 pub use toml::load_toml;
 
 use clap::Parser;
+use std::env;
 #[cfg(feature = "http")]
 use std::fs;
 use std::net::Ipv6Addr;
@@ -325,12 +326,17 @@ impl Config {
     }
 
     fn apply_database_overrides(mut database: DatabaseConfig, cli: &CliArgs) -> DatabaseConfig {
+        let legacy_env_path = env::var("LANFORGE_CONFIG_DB_PATH")
+            .ok()
+            .filter(|v| !v.is_empty());
         if cli.dev
-            && cli.config_db_path.is_none()
-            && (database.config_path.is_empty()
-                || database.config_path == "/var/lib/lanforge/config.redb")
+            && cli.state_db_path.is_none()
+            && legacy_env_path.is_none()
+            && (database.state_path.is_empty()
+                || database.state_path == DatabaseConfig::DEFAULT_STATE_PATH
+                || database.state_path == DatabaseConfig::LEGACY_CONFIG_PATH)
         {
-            database.config_path = "memory".to_string();
+            database.state_path = "memory".to_string();
         }
         if cli.dev
             && cli.runtime_db_path.is_none()
@@ -339,8 +345,10 @@ impl Config {
         {
             database.runtime_path = "memory".to_string();
         }
-        if let Some(ref path) = cli.config_db_path {
-            database.config_path.clone_from(path);
+        if let Some(ref path) = cli.state_db_path {
+            database.state_path.clone_from(path);
+        } else if let Some(path) = legacy_env_path {
+            database.state_path = path;
         }
         if let Some(ref path) = cli.runtime_db_path {
             database.runtime_path.clone_from(path);
@@ -641,7 +649,7 @@ impl Config {
     #[must_use]
     pub fn to_system_status(&self) -> SystemStatus {
         SystemStatus {
-            db_path: sanitize_db_url(&self.database.config_path),
+            db_path: sanitize_db_url(&self.database.state_path),
             log_db_path: sanitize_db_url(&self.database.runtime_path),
             lan_iface: self.system.iface.clone(),
             ula_prefix: self.resolve_ula_prefix(),

@@ -46,12 +46,10 @@ import type {
 	LoginRequest,
 	LoginResponseData,
 	MemoryResponse,
+	NetworkInterfacesResponse,
 	DnsReverseResolver,
 	RewriteRule,
 	DnsRecordType,
-	SetupPayload,
-	SetupResponse,
-	SetupStatusResponse,
 	StatusResponse,
 	ServiceBanner,
 	UserInfo,
@@ -140,8 +138,7 @@ function handleUnauthorized(path: string) {
 		setClientToken(null);
 		if (
 			typeof window !== 'undefined' &&
-			window.location.pathname !== '/login' &&
-			window.location.pathname !== '/setup'
+			window.location.pathname !== '/login'
 		) {
 			window.location.href = '/login';
 		}
@@ -831,11 +828,10 @@ export const trafficConfig = () => get<TrafficConfig>('/traffic/config');
 export const trafficUpdateConfig = (config: TrafficConfig) => post<void>('/traffic/config', config);
 
 // ---------------------------------------------------------------------------
-// Setup & Onboarding
+// Network ports
 // ---------------------------------------------------------------------------
 
-export const getSetupStatus = () => get<SetupStatusResponse>('/system/setup-status');
-export const submitSetup = (payload: SetupPayload) => post<SetupResponse>('/system/setup', payload);
+export const getInterfaces = () => get<NetworkInterfacesResponse>('/system/interfaces');
 
 // ---------------------------------------------------------------------------
 // Service Control

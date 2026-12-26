@@ -227,7 +227,7 @@ async fn exchange_padr(
     host_uniq: &[u8; 4],
     service_name: Option<&str>,
 ) -> Result<u16, PppoeError> {
-    let service_name_bytes = service_name.map_or_else(|| &[] as &[u8], str::as_bytes);
+    let service_name_bytes = service_name.map_or(&[] as &[u8], str::as_bytes);
     let mut padr_tags = smallvec![
         Tag {
             tag_type: TAG_SERVICE_NAME,

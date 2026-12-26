@@ -418,10 +418,12 @@ mod tests {
             fs::read_to_string(&secrets).unwrap(),
             "# mine\n[pppoe]\npassword = \"p\"\n"
         );
-        assert_eq!(
-            fs::metadata(&secrets).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&secrets), 0o600);
+        assert_eq!(mode(&target), 0o640, "a new file is not world-readable");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        read.write_files(&target).unwrap();
+        assert_eq!(mode(&target), 0o600, "the admin's choice is kept");
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub fn run(cli: &CliArgs, file: &str) -> Result<String> {
         &password,
         &text,
         &cli.resolved_config_path(),
-        cli.config_db_path.as_deref(),
+        cli.state_db_path.as_deref(),
     )
 }
 
@@ -53,9 +53,9 @@ pub fn restore_sealed(
 /// Writes `bundle` to the config directory of `config_path` and its redb part to the config
 /// database.
 ///
-/// The database is `db_path` if given, else the `[database] config_path` of the bundle's own
-/// `lanforge.toml`. A refused bundle, or a database that is already open (a running daemon),
-/// writes nothing.
+/// The database is `db_path` if given, else the `[database] state_path` (or legacy
+/// `config_path`) of the bundle's own `lanforge.toml`. A refused bundle, or a database that is
+/// already open (a running daemon), writes nothing.
 pub fn restore_offline(
     bundle: &BackupBundle,
     config_path: &Path,
@@ -66,7 +66,7 @@ pub fn restore_offline(
         bail!("backup refused, nothing restored: {}", issues.join("; "));
     }
     let db_config = DatabaseConfig {
-        config_path: match db_path {
+        state_path: match db_path {
             Some(path) => path.to_string(),
             None => bundle_database_path(bundle)?,
         },
@@ -125,12 +125,12 @@ pub fn restore_offline(
     ))
 }
 
-/// `[database] config_path` of the bundle's `lanforge.toml` (checked by `issues`).
+/// `[database] state_path` of the bundle's `lanforge.toml` (checked by `issues`).
 fn bundle_database_path(bundle: &BackupBundle) -> Result<String> {
     let file = bundle
         .files
         .iter()
         .find(|f| f.name == CONFIG_FILE_NAME)
         .context("lanforge.toml is missing from the backup")?;
-    Ok(ConfigFile::parse(&file.content)?.database.config_path)
+    Ok(ConfigFile::parse(&file.content)?.database.state_path)
 }

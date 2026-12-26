@@ -70,7 +70,7 @@ fn render() -> String {
             traffic::TrafficTelemetryResponse,
         };
         use lanforge_types::system::{
-            PppoeStatusResponse, RaStatusResponse, SetupPayload, TrafficStatusResponse,
+            NetworkInterfacesResponse, PppoeStatusResponse, RaStatusResponse, TrafficStatusResponse,
         };
 
         // Response payloads (the `Response` variants the HTTP routes unwrap).
@@ -84,7 +84,7 @@ fn render() -> String {
             ServiceBannersResponse, SystemConfigExport, BackupBundle, SystemConfigImportResponse,
             DnsReverseResolversResponse, TransientHostsResponse, PppoeStatusResponse, PppoeConfig,
             RaStatusResponse, RaServerConfig, Ipv6PdStatus, UserResponse, UserListResponse, DhcpOptionsResponse,
-            DhcpPoolsConfigResponse, SetupStatusResponse, SetupResponse, DhcpReconcileResponse,
+            DhcpPoolsConfigResponse, DhcpReconcileResponse, NetworkInterfacesResponse,
             FirewallStatus, FirewallConfig, FirewallValidationReport, FirewallCommitResponse,
             TrafficStatusResponse, TrafficConfig, TrafficTelemetryResponse, RulesImport,
             DnsAdblockGroupsResponse, ServiceStopImpactResponse, LogLevelStatus, DeviceDnsResponse,
@@ -93,7 +93,7 @@ fn render() -> String {
             HttpErrorResponse, LogMeta, CacheMeta,
             // Request bodies defined next to the DTOs.
             FirewallCommitRequest, SetLogLevelRequest, AdblockGroupChange, HostConfigEntry,
-            RewriteRule, SetupPayload,
+            RewriteRule,
             // The event log and its SSE stream.
             HttpEvent<'static>,
         );

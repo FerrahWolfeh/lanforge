@@ -55,7 +55,7 @@ async fn spawn_worker(
 
     let storage = ctx.storage_handle().expect("storage handle present");
     let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .expect("worker ready");
     (handle, storage)
@@ -208,7 +208,7 @@ async fn test_db_worker_full_persistence_and_bootstrap_roundtrip() {
     let runtime_db_file = dir.path().join("runtime.redb");
 
     let cfg = DatabaseConfig {
-        config_path: config_db_file.to_string_lossy().to_string(),
+        state_path: config_db_file.to_string_lossy().to_string(),
         runtime_path: runtime_db_file.to_string_lossy().to_string(),
         flush_interval: 60,
         ..DatabaseConfig::default()
@@ -365,7 +365,7 @@ async fn test_db_worker_service_control_and_restart_resilience() {
     // Barrier 1: ensure Run 1 is active and subscribed
     let storage = ctx.storage_handle().expect("storage handle present");
     let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .unwrap();
 
@@ -380,19 +380,21 @@ async fn test_db_worker_service_control_and_restart_resilience() {
         .expect("run 1 channel dropped");
 
     // Barrier 2: wait for Run 2 to install its fresh storage handle and answer queries
-    let res = timeout(Duration::from_secs(1), async {
+    timeout(Duration::from_secs(1), async {
         loop {
             if let Some(storage2) = ctx.storage_handle()
-                && let Ok(provisioned) = storage2.call(|s: &Stores| s.db.is_provisioned()).await
+                && storage2
+                    .call(|s: &Stores| s.auth().count_users())
+                    .await
+                    .is_ok()
             {
-                return provisioned;
+                return;
             }
             sleep(Duration::from_millis(2)).await;
         }
     })
     .await
     .expect("Run 2 storage handle did not become ready");
-    assert!(!res);
 
     shutdown_worker(&bus, handle).await;
 }
@@ -449,7 +451,6 @@ async fn the_worker_never_writes_configuration() {
 
     let written = fs::read_to_string(&config_path).unwrap();
     assert_eq!(written, original, "the worker wrote the config file");
-    assert_eq!(db.legacy_config_keys().unwrap(), Vec::<String>::new());
 }
 
 /// A filter saved through the API reaches redb, where the next boot reads it; saving `None`
@@ -534,7 +535,7 @@ async fn shutdown_saves_the_last_observation_of_every_device() {
     });
     let storage = ctx.storage_handle().expect("storage handle present");
     let _ = storage
-        .call(|s: &Stores| s.db.is_provisioned())
+        .call(|s: &Stores| s.auth().count_users())
         .await
         .expect("worker ready");
 
