@@ -5,7 +5,6 @@
 
 use crate::network::ra::RaServerConfig;
 use crate::network::traffic::{NicTuningConfig, SqmConfig, TrafficConfig};
-use crate::system::{SetupPppoeNftables, SetupRaConfig};
 use serde::de::DeserializeOwned;
 use std::fmt::Debug;
 
@@ -26,8 +25,6 @@ fn empty_objects_equal_defaults() {
     check::<TrafficConfig>("TrafficConfig", &mut errors);
     check::<NicTuningConfig>("NicTuningConfig", &mut errors);
     check::<SqmConfig>("SqmConfig", &mut errors);
-    check::<SetupRaConfig>("SetupRaConfig", &mut errors);
-    check::<SetupPppoeNftables>("SetupPppoeNftables", &mut errors);
     check::<RaServerConfig>("RaServerConfig", &mut errors);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }

@@ -199,8 +199,9 @@ sudo lanforge setup
 ```
 
 Until `/etc/lanforge/lanforge.toml` exists Lanforge only waits to be set up: no DNS, DHCP, RA, PPPoE or
-firewall runs, so a half-configured router cannot take over the LAN or lock you out. `lanforge setup` creates
-the admin account, writes the file, and the services start.
+firewall runs, so a half-configured router cannot take over the LAN or lock you out. `lanforge setup` asks
+which parts you want, writes the file with sensible values for the rest, and the services start. In the
+meantime port 8088 only answers a page saying so; setup itself never happens over the network.
 
 If you would rather write the file yourself, start from [`contrib/lanforge.toml`](contrib/lanforge.toml),
 restart the daemon and create the admin from the shell:
@@ -209,10 +210,6 @@ restart the daemon and create the admin from the shell:
 sudo systemctl restart lanforge
 sudo lanforge user add admin
 ```
-
-> [!WARNING]
-> While it waits, the setup wizard also answers at `http://<router-ip>:8088/` without a login: whoever
-> opens it first creates the admin. Run setup right after starting the service.
 
 ### 4. Configuration
 

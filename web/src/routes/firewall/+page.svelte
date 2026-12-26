@@ -29,7 +29,7 @@
 		firewallCommit,
 		firewallConfirm,
 		firewallAbort,
-		getSetupStatus,
+		getInterfaces,
 		trafficStatus,
 	} from "$lib/api/client";
 	import type {
@@ -100,7 +100,7 @@
 				firewallStatus().catch(() => null),
 				firewallConfig().catch(() => null),
 				!silent || availableInterfaces.length === 0
-					? getSetupStatus().catch(() => null)
+					? getInterfaces().catch(() => null)
 					: Promise.resolve(null),
 				trafficStatus().catch(() => null),
 			]);

@@ -1,27 +1,20 @@
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{
-        HeaderMap, HeaderValue, StatusCode,
-        header::{self, SET_COOKIE},
-    },
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use lanforge_api::api::{
-    BackupBundle, HttpDataResponse, Response as ApiResponse, SetLogLevelRequest, SystemConfigExport,
-};
+use lanforge_api::api::{BackupBundle, HttpDataResponse, SetLogLevelRequest, SystemConfigExport};
 use lanforge_api_dispatch::ClientContext;
-use lanforge_core::setup::PendingSetup;
 use lanforge_types::logging::LogLevel;
-use lanforge_types::system::{ServiceAction, SetupPayload};
+use lanforge_types::system::ServiceAction;
 use serde::Deserialize;
 use ts_rs::TS;
 
 use crate::auth::AuthenticatedUser;
 use crate::authz::{self, Permission};
 use crate::error::HttpError;
-use crate::routes::auth::{REMEMBER_ME_TTL_SECS, issue_session};
 use crate::routes::create_client_ctx;
 use crate::server::AppState;
 
@@ -41,9 +34,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/status", get(handle_status))
         .route("/capabilities", get(handle_capabilities))
-        .route("/setup-status", get(handle_setup_status))
-        .route("/setup", post(handle_setup))
         .route("/service_banners", get(handle_service_banners))
+        .route("/interfaces", get(handle_interfaces))
         .route("/memory", get(handle_memory))
         .route("/service/{id}/control", post(handle_service_control))
         .route("/service/{id}/stop-impact", get(handle_service_stop_impact))
@@ -71,6 +63,12 @@ const RESTORE_MAX_BYTES: usize = 32 << 20;
 async fn handle_status(State(state): State<AppState>) -> impl IntoResponse {
     let ctx = create_client_ctx(&state);
     crate::http_response!(ctx.handle_status().await, Status)
+}
+
+async fn handle_interfaces(State(state): State<AppState>) -> impl IntoResponse {
+    Json(HttpDataResponse {
+        data: create_client_ctx(&state).network_interfaces(),
+    })
 }
 
 async fn handle_capabilities(State(state): State<AppState>) -> impl IntoResponse {
@@ -178,104 +176,6 @@ async fn handle_service_stop_impact(
 ) -> impl IntoResponse {
     let ctx = create_client_ctx(&state);
     crate::http_response!(ctx.handle_service_stop_impact(id).await, ServiceStopImpact)
-}
-
-async fn handle_setup_status(State(state): State<AppState>) -> impl IntoResponse {
-    let ctx = create_client_ctx(&state);
-    crate::http_response!(ctx.handle_setup_status().await, SetupStatus)
-}
-
-async fn handle_setup(
-    State(state): State<AppState>,
-    Json(payload): Json<SetupPayload>,
-) -> impl IntoResponse {
-    let forbidden = |error: &str| {
-        (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response()
-    };
-    if state.ctx.get_shared::<PendingSetup>().is_none() || state.ctx.is_recovery_mode() {
-        return forbidden("Lanforge is already set up. This endpoint is locked.");
-    }
-    // Nobody is logged in here: this route may create the first administrator, never touch an
-    // existing one. The control socket (root) may. Fails closed on an unreadable user table.
-    match state.db.count_users() {
-        Ok(0) => {}
-        Ok(_) => {
-            return forbidden(
-                "This machine already has an administrator. Run `sudo lanforge setup` on it.",
-            );
-        }
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({ "error": "persistence unavailable" })),
-            )
-                .into_response();
-        }
-    }
-
-    let ctx = create_client_ctx(&state);
-    let username = payload.admin_username.clone();
-    let res = ctx.handle_setup(payload).await;
-
-    match res {
-        ApiResponse::Setup(mut setup_res) => {
-            // Setup stores the name trimmed and lowercased.
-            let token = match state
-                .db
-                .get_user_by_username(&username.trim().to_lowercase())
-            {
-                Ok(Some(admin)) => {
-                    issue_session(&state, &admin, REMEMBER_ME_TTL_SECS).unwrap_or_default()
-                }
-                _ => String::new(),
-            };
-            setup_res.token.clone_from(&token);
-
-            let cookie_header = format!(
-                "session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={REMEMBER_ME_TTL_SECS}"
-            );
-            let mut headers = HeaderMap::new();
-            if let Ok(v) = HeaderValue::from_str(&cookie_header) {
-                headers.insert(SET_COOKIE, v);
-            }
-
-            (
-                StatusCode::OK,
-                headers,
-                Json(HttpDataResponse { data: setup_res }),
-            )
-                .into_response()
-        }
-        ApiResponse::Rejected { error } => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response(),
-        ApiResponse::NotFound { error } => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response(),
-        ApiResponse::Unavailable { error } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response(),
-        ApiResponse::Error { error } => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Unexpected setup response" })),
-        )
-            .into_response(),
-    }
 }
 
 async fn handle_log_level(State(state): State<AppState>) -> impl IntoResponse {

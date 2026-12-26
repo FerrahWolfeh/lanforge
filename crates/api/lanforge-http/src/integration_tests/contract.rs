@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::{sync::Arc, time::Instant};
 
-use crate::server::api_router;
+use crate::server::{HttpService, api_router};
 use crate::{auth::AuthManager, config::HttpConfig, server::AppState};
 use axum::{
     Router,
@@ -505,30 +505,24 @@ fn state_with_admin(db: &Arc<LanforgeDb>) -> (AppState, String) {
 }
 
 /// Authentication fails closed: a user store that cannot be read is a 503, never "no users,
-/// so open"; recovery mode never reopens setup; one corrupt row only hurts who it belongs to.
+/// so open"; one corrupt row only hurts who it belongs to.
 #[tokio::test]
 async fn test_auth_fails_closed_when_the_user_store_is_unreadable() {
     // The whole user table is unreadable.
     let db = in_memory_db();
     break_table(&db, "users");
     break_table(&db, "meta");
-    let state = bare_state(&db);
-    state.ctx.provide_shared(Arc::new(PendingSetup::default()));
-    let router = build_router(state);
+    let router = build_router(bare_state(&db));
     assert_eq!(
         status_of(&router, "GET", "/api/v1/status", None).await,
         StatusCode::UNAUTHORIZED,
         "never served unauthenticated"
     );
     assert!(auth_status_required(&router).await);
-    // First-run setup must not reopen because the user table cannot be read.
-    let res = router.clone().oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     // Recovery mode: the persistent DB did not open, an empty in-memory one stands in.
     let db = in_memory_db();
     let state = bare_state(&db);
-    state.ctx.provide_shared(Arc::new(PendingSetup::default()));
     state.ctx.set_recovery_mode(true);
     let router = build_router(state);
     assert_eq!(
@@ -539,8 +533,6 @@ async fn test_auth_fails_closed_when_the_user_store_is_unreadable() {
     // No hash file and the real users unreachable: login says why instead of "invalid".
     let (status, _) = login(&router, json!({"password": "anything"})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let res = router.clone().oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     // One corrupt user row and one corrupt token row.
     let db = in_memory_db();
@@ -1592,8 +1584,7 @@ async fn test_events_contract() {
 // D-11 — authentication fails closed when the user table cannot be read
 // ---------------------------------------------------------------------------
 
-/// State with no password hash and **no storage worker**: a setup request that slips past
-/// the HTTP gate reaches the dispatcher and fails there with 400, never touching files.
+/// State with no password hash and **no storage worker**.
 fn bare_state(db: &Arc<LanforgeDb>) -> AppState {
     AppState {
         cfg: Arc::new(HttpConfig {
@@ -1627,29 +1618,6 @@ fn break_table(db: &LanforgeDb, name: &str) {
     txn.open_table(redb::TableDefinition::<u64, u64>::new(name))
         .unwrap();
     txn.commit().unwrap();
-}
-
-fn setup_request() -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri("/api/v1/system/setup")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&json!({
-                "admin_username": "intruder",
-                "admin_password": "intruder-password",
-                "lan_iface": "lan0",
-                "lan_ip": "192.168.1.1",
-                "domain_name": "lan",
-                "dhcp_enabled": true,
-                "dhcp_pool_start": "192.168.1.100",
-                "dhcp_pool_end": "192.168.1.200",
-                "adblock_enabled": false,
-                "wan": null
-            }))
-            .unwrap(),
-        ))
-        .unwrap()
 }
 
 async fn auth_status_required(router: &Router) -> bool {
@@ -1851,78 +1819,29 @@ async fn test_log_level_contract() {
     assert!(status.is_client_error(), "{status}");
 }
 
+/// Until the machine is set up nobody on the network gets an API: every address answers the page
+/// that says what to run.
 #[tokio::test]
-async fn setup_over_http_is_open_only_to_a_new_machine() {
-    use lanforge_core::service::{AsyncService, ServiceHandle};
-    use lanforge_db::LogDb;
-    use lanforge_db::config::DatabaseConfig;
-    use lanforge_db::worker::DbWorker;
-    use lanforge_types::system::ServiceId;
-    use tokio::task::yield_now;
-
-    // 1. Without a storage worker, handle_setup returns Response::Unavailable -> HTTP 503.
-    let db = in_memory_db();
-    let state = bare_state(&db);
-    let pending = Arc::new(PendingSetup::default());
-    state.ctx.provide_shared(Arc::clone(&pending));
-    let router = build_router(state.clone());
-    let res = router.clone().oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    // Without a user, the rest of the API is still closed.
-    assert_eq!(
-        status_of(&router, "GET", "/api/v1/status", None).await,
-        StatusCode::UNAUTHORIZED
-    );
-    // A stranger on the network must not replace an existing administrator, nor set up a
-    // machine that is not waiting for it.
-    let user = state.db.create_user("owner", "hash", UserRole::Admin, 0);
-    user.unwrap();
-    let res = router.clone().oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    let state = bare_state(&in_memory_db());
-    let res = build_router(state).oneshot(setup_request()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-    // 2. With a storage worker, invalid input returns Response::Rejected -> HTTP 400.
-    let db2 = in_memory_db();
-    let state2 = bare_state(&db2);
-    state2.ctx.provide_shared(pending);
-    let log_db = Arc::new(LogDb::open_in_memory());
-    let mut worker = DbWorker::new(
-        DatabaseConfig::default(),
-        state2.ctx.clone(),
-        Arc::clone(&db2),
-        log_db,
-    );
-    let ctx_worker = state2.ctx.clone();
-    tokio::spawn(async move {
-        let h = ServiceHandle::new(ServiceId::Db, ctx_worker.clone());
-        let _ = worker.serve(&ctx_worker, &h).await;
-    });
-    while state2.ctx.storage_handle().is_none() {
-        yield_now().await;
+async fn before_setup_every_address_only_says_what_to_run() {
+    let app = |waiting: bool| {
+        let state = bare_state(&in_memory_db());
+        if waiting {
+            state.ctx.provide_shared(Arc::new(PendingSetup::default()));
+        }
+        HttpService::build_router(state, &HttpConfig::default())
+    };
+    let get = |router: Router, uri: &'static str| async move {
+        let req = Request::get(uri).body(Body::empty()).unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    for uri in ["/", "/api/v1/auth/status", "/metrics"] {
+        let (status, body) = get(app(true), uri).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert!(body.contains("sudo lanforge setup"), "{uri}: {body}");
     }
-    let router2 = build_router(state2);
-    let bad_req = Request::builder()
-        .method("POST")
-        .uri("/api/v1/system/setup")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&json!({
-                "admin_username": "   ",
-                "admin_password": "short",
-                "lan_iface": "lan0",
-                "lan_ip": "192.168.1.1",
-                "domain_name": "lan",
-                "dhcp_enabled": true,
-                "dhcp_pool_start": "192.168.1.100",
-                "dhcp_pool_end": "192.168.1.200",
-                "adblock_enabled": false,
-                "wan": null
-            }))
-            .unwrap(),
-        ))
-        .unwrap();
-    let res2 = router2.oneshot(bad_req).await.unwrap();
-    assert_eq!(res2.status(), StatusCode::BAD_REQUEST);
+    let (status, _) = get(app(false), "/api/v1/auth/status").await;
+    assert_eq!(status, StatusCode::OK);
 }

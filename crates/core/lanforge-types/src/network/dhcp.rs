@@ -126,6 +126,31 @@ pub struct Dhcpv4Pool {
     pub tftp_server: Option<String>,
 }
 
+impl Dhcpv4Pool {
+    /// The range to lease on a LAN where this host has `addr`/`prefix`: `.100` to `.240` on a
+    /// /24, otherwise most of the subnet without its first addresses, which are often routers
+    /// and switches. `None` where the subnet has no room for clients (/31, /32).
+    #[must_use]
+    pub fn default_range(addr: Ipv4Addr, prefix: u8) -> Option<(Ipv4Addr, Ipv4Addr)> {
+        if prefix > 30 {
+            return None;
+        }
+        let hosts = u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+        let network = u32::from(addr) & !hosts;
+        let (first, last) = (network + 1, network + (hosts - 1));
+        let total = hosts - 1;
+        let (start, end) = match prefix {
+            24 => (network + 100, network + 240),
+            ..24 => (first + 50.min(total / 4), last - 10.min(total / 20)),
+            _ => {
+                let start = first + (total / 4).max(1);
+                (start, (last - 1).max(start))
+            }
+        };
+        Some((start.into(), end.into()))
+    }
+}
+
 impl Default for Dhcpv4Pool {
     fn default() -> Self {
         Self {

@@ -18,6 +18,7 @@ pub mod patch;
 pub mod secrets;
 pub mod section;
 pub mod sections;
+pub mod setup;
 
 pub use adblock::{AdblockFile, AdblockGroup, AdblockSettings};
 pub use convert::DhcpSettings;
@@ -37,6 +38,7 @@ pub use secrets::{
 };
 pub use section::{Section, SectionSet};
 pub use sections::*;
+pub use setup::SetupLan;
 pub use toml_edit;
 
 /// Root configuration file representation for `lanforge.toml`.

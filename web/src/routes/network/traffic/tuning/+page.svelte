@@ -5,13 +5,13 @@
 	import {
 		trafficConfig,
 		trafficUpdateConfig,
-		getSetupStatus,
+		getInterfaces,
 		pppoeConfig,
 	} from "$lib/api/client";
 	import type {
 		TrafficConfig,
 		NetworkInterfaceInfo,
-		SetupStatusResponse,
+		NetworkInterfacesResponse,
 		PppoeConfig,
 	} from "$lib/api/types";
 	import { toast } from "svelte-sonner";
@@ -27,7 +27,7 @@
 	const status = $derived(shared.value);
 	let serverConfig = $state<TrafficConfig | null>(null);
 	let availableInterfaces = $state<NetworkInterfaceInfo[]>([]);
-	let setupStatus = $state<SetupStatusResponse | null>(null);
+	let ports = $state<NetworkInterfacesResponse | null>(null);
 	let pppoeCfg = $state<PppoeConfig | null>(null);
 
 	let loading = $state(true);
@@ -63,7 +63,7 @@
 
 	// Physical LAN port
 	const detectedLan = $derived(
-		setupStatus?.detected_lan_iface ||
+		ports?.lan_iface ||
 		status?.tuned_interfaces?.find((i) => i.startsWith("lan") || i === "eth0") ||
 		"lan0"
 	);
@@ -80,17 +80,17 @@
 	async function loadAll(silent = false) {
 		if (!silent) loading = true;
 		try {
-			const [c, setupRes, pppoeRes] = await Promise.all([
+			const [c, portsRes, pppoeRes] = await Promise.all([
 				trafficConfig().catch(() => null),
-				getSetupStatus().catch(() => null),
+				getInterfaces().catch(() => null),
 				// The PPPoE config holds the password (config_write); it only names the WAN here.
 				canEdit ? pppoeConfig().catch(() => null) : Promise.resolve(null),
 			]);
-			setupStatus = setupRes;
+			ports = portsRes;
 			pppoeCfg = pppoeRes;
 
-			if (setupRes?.interfaces) {
-				availableInterfaces = setupRes.interfaces;
+			if (portsRes?.interfaces) {
+				availableInterfaces = portsRes.interfaces;
 			}
 			if (c) {
 				serverConfig = c;

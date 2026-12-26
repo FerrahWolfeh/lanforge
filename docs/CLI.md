@@ -255,10 +255,25 @@ lanforge auth renew <id-or-name>       # Re-issue token with a fresh secret
 ```
 
 ### `setup`
-First-run router onboarding wizard that inspects physical interfaces and configures LAN IP, DHCP ranges, upstream DNS, firewall zones, and the initial administrator account.
+Sets up a new machine: which parts of lanforge to run, the port of the home network, how the internet
+arrives, and the password of the web panel. Runs on the machine itself, as root.
 ```bash
-lanforge setup
+sudo lanforge setup                    # Ask the questions
+sudo lanforge setup status             # Is it set up? Which network ports are there?
+sudo lanforge setup apply setup.json   # The same without questions (`-` reads standard input)
 ```
+
+```json
+{
+  "parts": { "share_internet": true, "firewall": true, "addresses": true, "dns": true, "adblock": true },
+  "lan_iface": "lan0",
+  "internet": { "pppoe": { "interface": "wan0", "username": "client@isp.example", "password": "..." } },
+  "admin_password": "...",
+  "ssh": { "interface": "mgmt0", "port": 22 }
+}
+```
+`internet` is `{ "os": { "interface": "wan0" } }` when the operating system runs the connection. `ssh` keeps that
+port open in the firewall, for a machine managed through a port other than the home network's.
 
 ### `login`
 Saves remote daemon credentials to `$XDG_DATA_DIR/lanforge/login.json` for passwordless CLI access to remote routers.

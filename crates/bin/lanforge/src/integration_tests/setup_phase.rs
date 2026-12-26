@@ -2,14 +2,13 @@
 //! the control socket.
 
 use std::fs;
-use std::net::Ipv4Addr;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lanforge_api::api::{SetupPayload, SetupWanConfig};
-use lanforge_api::config_file::{ConfigFile, SecretsFile, SecretsState};
+use lanforge_api::api::{SetupParts, SetupPayload};
+use lanforge_api::config_file::ConfigFile;
 use lanforge_api::rpc::LanforgeRpcClient;
 use lanforge_db::UserStore;
 use lanforge_types::auth::UserRole;
@@ -53,33 +52,20 @@ async fn connect(socket: &Path) -> LanforgeRpcClient<UnixStream> {
     .expect("the control socket opens while the machine is not set up")
 }
 
+/// Only `lo` has an address on every machine that runs the tests.
 fn payload() -> Box<SetupPayload> {
     Box::new(SetupPayload {
-        admin_username: "admin".to_string(),
-        admin_password: "correct-horse-battery".to_string(),
-        lan_iface: "lan7".to_string(),
-        lan_ip: Ipv4Addr::new(192, 168, 7, 1),
-        subnet_mask: Ipv4Addr::new(255, 255, 255, 0),
-        domain_name: "lan".to_string(),
-        dhcp_enabled: true,
-        dhcp_pool_start: Ipv4Addr::new(192, 168, 7, 100),
-        dhcp_pool_end: Ipv4Addr::new(192, 168, 7, 200),
-        dhcp_router: None,
-        dhcp_v6_enabled: false,
-        dhcp_v6_pool_range: None,
-        ra: None,
-        upstream_dns: vec![],
-        adblock_enabled: false,
-        adblock_sources: vec![],
-        wan: Some(SetupWanConfig::Pppoe {
-            interface: "wan7".to_string(),
-            username: "line@isp".to_string(),
-            password: "line-secret".to_string(),
-            vlan_id: Some(10),
-            mtu: None,
-            nftables: None,
-        }),
-        firewall_mode: None,
+        parts: SetupParts {
+            share_internet: false,
+            firewall: false,
+            addresses: false,
+            dns: true,
+            adblock: false,
+        },
+        lan_iface: "lo".to_string(),
+        internet: None,
+        admin_password: Some("correct-horse-battery".to_string()),
+        ssh: None,
     })
 }
 
@@ -125,12 +111,8 @@ async fn a_machine_without_a_configuration_file_waits_until_setup_writes_it() {
 
     assert!(!setup_phase::is_needed(&cfg));
     let written: ConfigFile = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(written.system.iface, "lan7");
-    assert_eq!(written.pppoe.wan_iface, "wan7.10");
-    let SecretsState::Loaded(secrets) = SecretsFile::load(&file) else {
-        panic!("the PPPoE password is saved");
-    };
-    assert_eq!(secrets.pppoe.password.as_deref(), Some("line-secret"));
+    assert_eq!(written.system.iface, "lo");
+    assert!(written.dns.enabled && !written.dhcp.v4.enabled);
     let admin = db.redb().get_user_by_username("admin").unwrap().unwrap();
     assert_eq!(admin.role, UserRole::Admin);
     assert_ne!(admin.password_hash, "old");

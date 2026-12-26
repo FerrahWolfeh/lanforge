@@ -51,7 +51,7 @@
 		});
 	});
 
-	const isAuthPage = $derived(page.url.pathname === "/login" || page.url.pathname === "/setup");
+	const isAuthPage = $derived(page.url.pathname === "/login");
 
 	const tabTitleMap: Record<string, string> = {
 		"/": "Dashboard",
@@ -85,7 +85,6 @@
 		"/system/keys": "Auth Keys",
 		"/firewall": "Firewall",
 		"/login": "Login",
-		"/setup": "Setup",
 	};
 
 	const currentTabTitle = $derived(

@@ -120,7 +120,7 @@ pub enum Command {
     /// Manage API authentication tokens and access keys (list, generate, delete, renew)
     #[command(alias = "token", alias = "tokens")]
     Auth(AuthArgs),
-    /// First-run router onboarding setup wizard and hardware topology inspection
+    /// Set up a new machine: choose what lanforge runs on it
     #[command(alias = "init", alias = "wizard")]
     Setup(SetupArgs),
     /// Gracefully shut down the Lanforge router daemon

@@ -195,7 +195,7 @@ Each adblock list is compiled to its own memory-mapped FSTs and queried in place
 - **HTTP/REST**: remote management and the embedded WebUI. Authenticated by a JWT session cookie or an API token; roles (`admin`, `operator`, `viewer`) and token scopes gate each route, and sensitive actions require re-authentication. Login attempts are rate limited.
 
 ### 2. Credential Management
-Passwords are never stored in plain text. Lanforge uses **Argon2id** for password hashing. Credentials are set via the CLI or the WebUI setup wizard over an authenticated channel and persisted in the database; changing a password or role ends the user's existing sessions.
+Passwords are never stored in plain text. Lanforge uses **Argon2id** for password hashing. The administrator is created by `lanforge setup` on the machine itself, other users through the CLI or the API, all persisted in the database; changing a password or role ends the user's existing sessions.
 
 ---
 

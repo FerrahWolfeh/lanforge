@@ -98,7 +98,6 @@ A global event listener consumes `GET /api/v1/events` using Server-Sent Events (
 | `/system/users` | **User Accounts** | Router administrative accounts, password updates, and role-based permissions (`admin`, `operator`, `viewer`). |
 | `/system/keys` | **API Tokens** | Token generation, scope assignment, and lifecycle management. |
 | `/system/services` | **Service Control** | Supervision dashboard to view, start, stop, and restart background daemon services. |
-| `/setup` | **Onboarding Wizard** | First-run setup sequence for LAN interface, addressing, and administrator credentials. |
 | `/login` | **Authentication** | Secure login portal. |
 
 ---

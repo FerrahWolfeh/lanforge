@@ -30,8 +30,8 @@ Endpoints supporting event streaming implement the **HybridStream** contract:
 | `log` | `follow: bool`, `n: Option<usize>`, `filter: Option<Vec<EventKind>>` | `Stream<Event>` | Retrieves system event history and optionally streams live events. |
 | `log_level` | None | `LogLevelStatus` | Current log filter, its source, saved filter, `RUST_LOG` value, and remaining temporary duration. |
 | `set_log_level` | `req: SetLogLevelRequest` | `LogLevelStatus` | Updates the runtime log filter (saved in `redb` or temporary; `trace` capped at 1 h). |
-| `system_setup_status` | None | `SetupStatusResponse` | Checks onboarding completion and network hardware readiness. |
-| `system_setup` | `payload: SetupPayload` | `SetupResponse` | Completes initial first-run router provisioning. |
+| `system_setup_status` | None | `SetupStatusResponse` | Whether the machine is set up, whether it has users, and its network ports. |
+| `system_setup` | `payload: SetupPayload` | `SetupResponse` | Sets up a new machine: writes the configuration derived from the user's choices. |
 | `system_config_toml` | None | `String` | Returns `/etc/lanforge/lanforge.toml` as stored on disk. |
 | `system_config_export` | None | `SystemConfigExport` | Exports TOML configuration sections (hosts, DNS, adblock, pools, RA, PPPoE, firewall, traffic, `[ipv6_pd]`). |
 | `system_config_import` | `config: SystemConfigExport` | `SystemConfigImportResponse` | Imports configuration sections into `lanforge.toml` and reloads affected services. |

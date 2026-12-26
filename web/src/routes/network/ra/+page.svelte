@@ -9,7 +9,7 @@ import { errorMessage } from "$lib/utils";
 		raConfig,
 		raUpdateConfig,
 		raTrigger,
-		getSetupStatus,
+		getInterfaces,
 	} from "$lib/api/client";
 	import type {
 		RaServerConfig,
@@ -133,16 +133,16 @@ import { errorMessage } from "$lib/utils";
 	async function loadAll(silent = false, withConfig = true) {
 		if (!silent) loading = true;
 		try {
-			const fetchSetup = !silent || availableInterfaces.length === 0;
-			const [s, c, setupRes] = await Promise.all([
+			const fetchPorts = !silent || availableInterfaces.length === 0;
+			const [s, c, portsRes] = await Promise.all([
 				raStatus().catch(() => null),
 				withConfig ? raConfig().catch(() => null) : Promise.resolve(null),
-				fetchSetup ? getSetupStatus().catch(() => null) : Promise.resolve(null),
+				fetchPorts ? getInterfaces().catch(() => null) : Promise.resolve(null),
 			]);
 			// A failed poll keeps the last status: a null here would read as "Disabled".
 			if (s) status = s;
-			if (setupRes?.interfaces) {
-				availableInterfaces = setupRes.interfaces;
+			if (portsRes?.interfaces) {
+				availableInterfaces = portsRes.interfaces;
 			}
 			if (c) {
 				configLoadedAt = Date.now();
