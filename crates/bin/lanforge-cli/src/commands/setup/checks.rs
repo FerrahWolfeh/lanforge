@@ -221,7 +221,7 @@ fn forwarding() -> Result<&'static str, Problem> {
     Ok("This machine may pass traffic from one port to another")
 }
 
-fn is_active(unit: &str) -> bool {
+pub fn is_active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["is-active", "--quiet", unit])
         .status()

@@ -1,5 +1,6 @@
 use std::io::{Read, stdin};
 use std::net::{IpAddr, Ipv4Addr};
+use std::os::unix::fs::MetadataExt;
 use std::{env, fmt, fs, process};
 
 use color_eyre::Result;
@@ -19,6 +20,7 @@ use crate::client::LanforgeClient;
 use crate::output::{Printer, Tone};
 
 mod checks;
+mod verify;
 
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetupArgs {
@@ -308,8 +310,35 @@ fn ask_internet(
     })
 }
 
+/// The daemon's answer, starting it first when it is not running: right after the package is
+/// installed nothing did yet.
+async fn start_and_ask(client: &LanforgeClient) -> Result<Box<SetupStatusResponse>> {
+    let error = match client.system_setup_status().await {
+        Ok(status) => return Ok(status),
+        Err(error) => error,
+    };
+    if !is_root() {
+        return Err(error.wrap_err("Run it as root: `sudo lanforge setup`"));
+    }
+    if checks::is_active("lanforge") || !systemctl(&["enable", "--now", "lanforge"]) {
+        return Err(error);
+    }
+    client.system_setup_status().await
+}
+
+fn is_root() -> bool {
+    fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0)
+}
+
+fn systemctl(args: &[&str]) -> bool {
+    process::Command::new("systemctl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
-    let mut status = client.system_setup_status().await?;
+    let mut status = start_and_ask(client).await?;
     if !status.first_run {
         printer.info("Lanforge is already set up on this machine.");
         println!("Change settings in the web panel or with `lanforge --help`.");
@@ -384,13 +413,39 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         return Ok(());
     }
 
-    let done = client.system_setup(payload).await?;
+    apply_and_verify(client, printer, payload).await
+}
+
+/// Applies the choices and stays until it is clear what works.
+async fn apply_and_verify(
+    client: &LanforgeClient,
+    printer: &Printer,
+    payload: SetupPayload,
+) -> Result<()> {
+    let parts = payload.parts;
+    let done = client.system_setup(payload.clone()).await?;
+    println!();
     printer.success("Settings saved in /etc/lanforge/lanforge.toml");
-    println!("\nThe services are starting: `lanforge status` shows them.");
-    println!("Panel: http://{}:8088 (user: admin)", done.lan_ip);
+    // Started by hand, it would be gone after the next boot.
+    if is_root() && checks::is_active("lanforge") && !systemctl(&["is-enabled", "-q", "lanforge"]) {
+        systemctl(&["enable", "-q", "lanforge"]);
+    }
+    let works = verify::run(client, &payload, done.lan_ip).await?;
+
+    println!();
+    if works {
+        println!("{}", "Done.".bold());
+    } else {
+        println!(
+            "Not everything works yet. Lanforge keeps trying: `lanforge status` shows how it goes."
+        );
+    }
+    if verify::has_panel(done.lan_ip).await {
+        println!("Open http://{}:8088 and log in as admin.", done.lan_ip);
+    }
     if !parts.addresses && parts.dns {
         println!(
-            "\nOne step left: on your router, set the DNS server to {}.\n\
+            "One step left: on your router, set the DNS server to {}.\n\
              Until then your devices do not use lanforge.",
             done.lan_ip
         );
@@ -489,6 +544,7 @@ fn print_summary(payload: &SetupPayload, status: &SetupStatusResponse) {
 }
 
 async fn apply_setup(client: &LanforgeClient, printer: &Printer, file: &str) -> Result<()> {
+    start_and_ask(client).await?;
     let text = if file == "-" {
         let mut text = String::new();
         stdin().read_to_string(&mut text)?;
