@@ -18,6 +18,8 @@ use lanforge_types::network::dhcp::Dhcpv4Pool;
 use crate::client::LanforgeClient;
 use crate::output::{Printer, Tone};
 
+mod checks;
+
 #[derive(clap::Args, Debug, Clone, PartialEq, Eq, Default)]
 pub struct SetupArgs {
     #[command(subcommand)]
@@ -307,7 +309,7 @@ fn ask_internet(
 }
 
 async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
-    let status = client.system_setup_status().await?;
+    let mut status = client.system_setup_status().await?;
     if !status.first_run {
         printer.info("Lanforge is already set up on this machine.");
         println!("Change settings in the web panel or with `lanforge --help`.");
@@ -318,6 +320,7 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
     println!("{}", "Welcome to lanforge.".bold());
     println!("It can run your whole home network, or only the parts you want.\n");
     let parts = ask_parts(ports(&status).len() > 1)?;
+    checks::wait_until_ready(parts)?;
 
     let (lan_iface, internet, open_ssh) = loop {
         let question = if parts.share_internet {
@@ -326,11 +329,27 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
             "Which port is connected to your network?"
         };
         let lan = ask_port(question, &status, ssh.as_ref(), None)?;
+        while !status
+            .interfaces
+            .iter()
+            .any(|i| i.name == lan && ipv4_of(i).is_some())
+        {
+            println!();
+            checks::no_address(&lan, &status).print();
+            checks::wait_for_enter()?;
+            status = client.system_setup_status().await?;
+        }
         let internet = if parts.share_internet {
             Some(ask_internet(&status, ssh.as_ref(), &lan)?)
         } else {
             None
         };
+        if let Some(SetupInternet::Pppoe {
+            interface, vlan_id, ..
+        }) = &internet
+        {
+            status = prepare_pppoe_port(client, status, interface, *vlan_id).await?;
+        }
         let through_internet = ssh.as_ref().is_some_and(|ssh| {
             parts.firewall
                 && internet.as_ref().map(SetupInternet::port).as_ref() == Some(&ssh.interface)
@@ -353,6 +372,13 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         ssh: open_ssh,
     };
     print_summary(&payload, &status);
+    if checks::address_may_change(&payload.lan_iface) {
+        printer.warning(&format!(
+            "The address of {} comes from another router and may change. Reserve it there, or \
+             give this machine a fixed one.",
+            payload.lan_iface
+        ));
+    }
     if !printer.yes && !Confirm::new("Apply?").with_default(true).prompt()? {
         printer.info("Nothing was changed.");
         return Ok(());
@@ -373,6 +399,32 @@ async fn run_wizard(client: &LanforgeClient, printer: &Printer) -> Result<()> {
         println!("Devices already connected may need to reconnect to get a new address.");
     }
     Ok(())
+}
+
+/// Waits until the system leaves the port to `PPPoE` and has the ISP's VLAN on it.
+async fn prepare_pppoe_port(
+    client: &LanforgeClient,
+    mut status: Box<SetupStatusResponse>,
+    port: &str,
+    vlan_id: Option<u16>,
+) -> Result<Box<SetupStatusResponse>> {
+    while let Some(problem) = checks::dhcp_on_pppoe_port(port) {
+        println!();
+        problem.print();
+        checks::wait_for_enter()?;
+    }
+    while let Some(id) = vlan_id
+        && !status
+            .interfaces
+            .iter()
+            .any(|i| i.name == format!("{port}.{id}"))
+    {
+        println!();
+        checks::no_vlan(port, id).print();
+        checks::wait_for_enter()?;
+        status = client.system_setup_status().await?;
+    }
+    Ok(status)
 }
 
 /// The firewall closes the internet port. Whether to go on and leave SSH open there.
@@ -446,11 +498,15 @@ async fn apply_setup(client: &LanforgeClient, printer: &Printer, file: &str) -> 
     };
     let payload: SetupPayload =
         serde_json::from_str(&text).map_err(|e| eyre!("{file} is not a valid setup: {e}"))?;
+    let parts = payload.parts;
     let done = client.system_setup(payload).await?;
     if printer.json {
         return printer.print_json(&*done);
     }
     printer.success("Settings saved; the services are starting");
+    for problem in checks::run(parts).into_iter().filter_map(Result::err) {
+        problem.print();
+    }
     Ok(())
 }
 

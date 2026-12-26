@@ -257,6 +257,9 @@ lanforge auth renew <id-or-name>       # Re-issue token with a fresh secret
 ### `setup`
 Sets up a new machine: which parts of lanforge to run, the port of the home network, how the internet
 arrives, and the password of the web panel. Runs on the machine itself, as root.
+It first checks what the chosen parts need from the system (nftables, a free port 53, no other firewall, traffic
+forwarding, an address on the home port, the ISP's VLAN) and shows the commands for whatever is missing. It never runs
+them. `setup apply` applies anyway and lists the same problems at the end.
 ```bash
 sudo lanforge setup                    # Ask the questions
 sudo lanforge setup status             # Is it set up? Which network ports are there?

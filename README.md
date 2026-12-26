@@ -200,7 +200,8 @@ sudo lanforge setup
 
 Until `/etc/lanforge/lanforge.toml` exists Lanforge only waits to be set up: no DNS, DHCP, RA, PPPoE or
 firewall runs, so a half-configured router cannot take over the LAN or lock you out. `lanforge setup` asks
-which parts you want, writes the file with sensible values for the rest, and the services start. In the
+which parts you want, shows the commands for anything your system still needs, writes the file with sensible
+values for the rest, and the services start. In the
 meantime port 8088 only answers a page saying so; setup itself never happens over the network.
 
 If you would rather write the file yourself, start from [`contrib/lanforge.toml`](contrib/lanforge.toml),

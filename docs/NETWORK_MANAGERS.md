@@ -35,6 +35,8 @@ nmcli con add con-name lan type ethernet ifname enp2s0 \
 
 - The WAN port needs a profile: without one NetworkManager keeps trying DHCP on it, and the boot waits a minute for
   `NetworkManager-wait-online`.
+- PPPoE over a VLAN (`wan_iface = "enp1s0.10"`): lanforge uses the VLAN port, it does not create it:
+  `nmcli con add con-name wan-vlan type vlan ifname enp1s0.10 dev enp1s0 id 10 ipv4.method disabled ipv6.method disabled`
 - `ppp0` needs no rule: it shows as `disconnected` and is left alone.
 - Another port with a default route must not use metric 100, the metric of lanforge's (it is also what NetworkManager
   gives the first Ethernet port): the kernel would share IPv6 traffic between the two.
@@ -58,6 +60,26 @@ Name=enp2s0
 [Network]
 Address=192.168.1.1/24
 Address=fd12:3456:789a::1/64
+IPv6AcceptRA=no
+```
+
+For PPPoE over a VLAN, add `VLAN=enp1s0.10` to `[Network]` in `10-wan.network` and create the port:
+
+```ini
+# 10-wan-vlan.netdev
+[NetDev]
+Name=enp1s0.10
+Kind=vlan
+[VLAN]
+Id=10
+
+# 11-wan-vlan.network
+[Match]
+Name=enp1s0.10
+[Link]
+RequiredForOnline=no
+[Network]
+LinkLocalAddressing=no
 IPv6AcceptRA=no
 ```
 
