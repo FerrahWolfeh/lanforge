@@ -47,6 +47,9 @@ the PPPoE session survives a service restart through systemd's fd store.
 # (opt-level=3, no strip) and C flags would override the release profile.
 unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS
 export CARGO_TARGET_DIR="%{lf_target_dir}"
+# The sources carry the date of their commit and the target dir is shared between builds: after
+# building a newer commit, cargo would take its crates for up to date and mix them in.
+find crates -type f -exec touch {} +
 %if %{with webui}
 # Built here, not by the crate's build script: that one embeds a placeholder when pnpm fails.
 (cd web && pnpm install --frozen-lockfile --prefer-offline && pnpm build)
