@@ -307,7 +307,7 @@ impl AsyncService for DnsService {
 
         let mut workers = Vec::new();
         // Listeners that could not open (TCP, DoT, DoQ): the service still answers over UDP,
-        // degraded, for the whole run. Only the UDP sockets are fatal.
+        // degraded, for the whole run. Only a UDP address with no socket at all is fatal.
         let mut listener_faults: Vec<String> = Vec::new();
         // The service serves the sockets it is given: an injected transport alone, or UDP and TCP
         // bound on the configured listen addresses.
@@ -335,7 +335,21 @@ impl AsyncService for DnsService {
                 .iter()
                 .map(|addr| bind_udp(*addr).map(|t| (addr, t)))
                 .collect::<Result<Vec<_>, _>>()?;
+            let bound: Vec<SocketAddr> = transports
+                .iter()
+                .flat_map(|(_, t)| t.local_addrs().unwrap_or_default())
+                .collect();
             for (addr, transport) in transports {
+                // `[::]` serves both families, and falls back to one when the other is taken.
+                if addr.is_ipv6()
+                    && addr.ip().is_unspecified()
+                    && !bound.iter().any(|b| b.is_ipv4() && b.port() == addr.port())
+                {
+                    listener_faults.push(format!(
+                        "no answers over IPv4: another program holds UDP port {}",
+                        addr.port()
+                    ));
+                }
                 counters.push(transport.metrics_handle());
                 info!(%addr, "UDP listening");
                 for _ in 0..parallelism {
