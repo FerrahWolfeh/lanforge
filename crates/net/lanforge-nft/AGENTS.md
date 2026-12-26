@@ -1,6 +1,7 @@
 # Firewall & Traffic Security Model (`lanforge-nft`)
 
 - **External WAN is a Strict Closed Wall**: Interfaces in the `external` zone (`ppp0`, `wan0`) have default `DROP` policies for both `input` and `forward`.
+- **Stopped = Closed**: the lockdown ruleset opens nothing from the WAN except host rules marked `keep_on_stop`. Never widen that to forwards or pinholes. A daemon starting with the firewall off removes the leftover table.
 - **Per-Forward DNAT Acceptance**: there is no blanket `ct status dnat accept`. Each port forward accepts only its own traffic in `forward`: ingress from its source zone (plus the internal interfaces when hairpin is on), `ct status dnat`, its target address and port. DNAT'd traffic between internal zones is decided by the zone matrix like any other, and packets DNATed by another table (Netavark/Docker) are **dropped** unless a rule authorizes them (`ruleset.rs`, `build_forward_dnat_and_pinholes`).
 - **WAN Ingress Authorization**:
   - **Router Host Services**: Controlled strictly by Host Rules in the `external` zone (`input` chain).

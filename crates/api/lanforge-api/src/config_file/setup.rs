@@ -201,6 +201,7 @@ fn firewall(setup: &SetupPayload, internet: Option<&SetupInternet>) -> FirewallC
         port: ssh.port,
         protocol: L4Protocol::Tcp,
         comment: Some("SSH, open since setup".to_string()),
+        keep_on_stop: true,
     };
     match fw
         .zones
@@ -303,7 +304,8 @@ mod tests {
         let mut through_wan = setup(true, true, os("wan0"));
         through_wan.ssh.as_mut().unwrap().interface = "wan0".to_string();
         let fw = clean(file(&through_wan).firewall.to_config());
-        assert_eq!(zone(&fw, "external").unwrap().open_ports[0].port, 2222);
+        let ssh = &zone(&fw, "external").unwrap().open_ports[0];
+        assert_eq!((ssh.port, ssh.keep_on_stop), (2222, true));
         assert!(zone(&fw, "management").is_none());
     }
 

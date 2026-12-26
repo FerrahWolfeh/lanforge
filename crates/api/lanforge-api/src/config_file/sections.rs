@@ -743,7 +743,7 @@ impl Default for FirewallFile {
 }
 
 /// A port the router accepts in a zone: `"22/tcp"`, or `{ port = 22, proto = "tcp", comment =
-/// "SSH" }` when it carries a comment.
+/// "SSH" }` when it carries a comment or stays open while the firewall is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OpenPortFile {
@@ -754,6 +754,9 @@ pub enum OpenPortFile {
         proto: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        /// Stays open on a WAN zone while the firewall is stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_on_stop: bool,
     },
 }
 

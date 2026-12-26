@@ -1197,7 +1197,12 @@ boot_file: string | null, };
 /**
  * Authorized inbound port for host access.
  */
-export type HostPortRule = { comment: string | null, port: number, protocol: L4Protocol, };
+export type HostPortRule = { comment: string | null, port: number, protocol: L4Protocol, 
+/**
+ * Stays open on a WAN zone in the ruleset left when the firewall stops
+ * ([`FirewallStopAction::Lockdown`]): the way into a machine managed through its WAN.
+ */
+keep_on_stop: boolean, };
 
 export type HostSetPayload = { field: string, value: string, };
 

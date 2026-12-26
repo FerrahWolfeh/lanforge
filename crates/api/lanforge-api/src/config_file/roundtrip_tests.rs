@@ -344,6 +344,7 @@ fn firewall_order_comments_and_shared_labels_survive() {
         comment: Some("Plex".into()),
         port: 32400,
         protocol: L4Protocol::Both,
+        keep_on_stop: false,
     });
     let mut twin = fw.port_forwards[0].clone();
     twin.external_port = 6882;

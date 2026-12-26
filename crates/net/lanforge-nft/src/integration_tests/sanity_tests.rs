@@ -482,6 +482,7 @@ fn test_sanity_host_ports_and_zone_policy_follow_the_config() {
         port,
         protocol,
         comment: None,
+        keep_on_stop: false,
     };
 
     zone_mut(&mut cfg, "internal")

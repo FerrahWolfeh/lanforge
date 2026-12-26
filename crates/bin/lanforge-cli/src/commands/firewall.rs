@@ -959,6 +959,7 @@ async fn handle_allow(
                 port,
                 protocol: proto,
                 comment: args.comment.clone(),
+                keep_on_stop: false,
             };
             target_zone.open_ports.push(rule.clone());
             added_rules.push(rule);

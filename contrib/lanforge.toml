@@ -278,6 +278,9 @@ masquerade = true
 mtu_fix = true
 # Router services reachable from the WAN, e.g. a WireGuard endpoint on this host:
 # open_ports = ["51820/udp"]
+# Everything from the WAN closes when lanforge stops, these ports included. On a machine managed
+# through its WAN, keep the way in open:
+# open_ports = [{ port = 22, proto = "tcp", comment = "SSH", keep_on_stop = true }]
 
 [firewall.zones.internal]
 # The primary system interface is included automatically; list extra LAN interfaces here.
