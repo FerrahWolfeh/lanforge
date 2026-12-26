@@ -97,18 +97,18 @@ See [`setup` in CLI.md](CLI.md#setup) for the JSON format. Unlike the interactiv
 
 ## Step 3 — Verify everything works
 
-Connect a client to the LAN (Path A) or send a DNS query from a client (Path B), then check from the shell:
+Connect a client to the LAN (Path A) or send a DNS query from a client (Path B), then check from the shell (without `sudo` once you are in the `lanforge` group, see below):
 
 ```bash
-lanforge status
-lanforge devices --online
-lanforge dns status
+sudo lanforge status
+sudo lanforge devices --online
+sudo lanforge dns status
 ```
 
 On a full router with IPv6 enabled, also check the delegated prefix:
 
 ```bash
-lanforge ipv6
+sudo lanforge ipv6
 ```
 
 ---
@@ -135,16 +135,16 @@ lanforge ipv6
   ```bash
   lanforge reload
   ```
-- **Re-run setup from scratch:** remove `/etc/lanforge/lanforge.toml`, restart the daemon, and run setup again. Existing users in `state.redb` are preserved, so setup skips creating a new admin password:
+- **Re-run setup from scratch:** move `/etc/lanforge/lanforge.toml` away, restart the daemon, and run setup again. Until setup finishes, Lanforge runs no network service: the home has no DHCP, DNS or PPPoE from it. Existing users in `state.redb` are preserved, so setup skips creating a new admin password:
   ```bash
-  sudo rm /etc/lanforge/lanforge.toml
+  sudo mv /etc/lanforge/lanforge.toml /etc/lanforge/lanforge.toml.old
   sudo systemctl restart lanforge
   sudo lanforge setup
   ```
-- **Stop safely:**
+- **Stop Lanforge:**
   ```bash
   sudo systemctl stop lanforge
   ```
-  Any WAN port marked `keep_on_stop` (such as the SSH port kept open by `lanforge setup`) remains reachable while Lanforge is stopped.
+  This ends what it runs (DHCP, DNS, PPPoE) and, with the firewall on, closes the WAN. Any WAN port marked `keep_on_stop` (such as the SSH port kept open by `lanforge setup`) remains reachable while Lanforge is stopped.
 
 For more on CLI commands and the WebUI, see [CLI.md](CLI.md) and [WEBUI.md](WEBUI.md).
