@@ -20,6 +20,13 @@ daemon written in Rust.
   compatible with upgrades from `0.81.x` without losing devices, users, or tokens.
 
 ### Highlights
+- **First run**:
+  - `sudo lanforge setup` is the whole setup: choose the parts to run (share the internet,
+    firewall, addresses, DNS, ad blocking) and the ports, and the rest is derived. It checks the
+    machine first, shows the exact commands for what is in the way, and afterwards tries each
+    part for real. `lanforge setup apply` does the same from a file.
+  - Until setup, a machine without `lanforge.toml` runs no network service.
+  - IPv6 from the ISP is tried automatically and left off when the ISP offers none.
 - **Core LAN & Addressing**:
   - Stateful **DHCPv4** and **DHCPv6** (`IA_NA` / `IA_PD`) servers with live pool
     updates, per-address expiries, and static host reservations (`[hosts.<name>]`).
@@ -58,10 +65,21 @@ daemon written in Rust.
   - Double-buffered reactive state (`LanforgeContext`), topic-isolated `EventBus`,
     typed supervisor DAG with `LossPolicy`, and runtime log filtering (`lanforge log`).
   - **SvelteKit 5 WebUI** with `ts-rs` generated types (`web/src/lib/api/generated.ts`),
-    shipped either standalone (default API-only daemon) or embedded (`--features lanforge/webui`).
+    embedded in the RPM; a daemon built from source is API-only unless built with
+    `--features lanforge/webui`.
   - Fedora RPM packaging (`packaging/fedora/`) and `lanforge-lab` rootless testbed.
 
 ### Changed
+- **Breaking:** a machine without `lanforge.toml` waits for `lanforge setup` instead of starting
+  on defaults. `[system] auto_provision` is accepted and ignored.
+- **Breaking:** the web setup wizard, `/api/v1/system/setup` and `/setup-status` are removed.
+  Network ports are listed by `GET /api/v1/system/interfaces`, which needs a login.
+- **Breaking:** the HTTP API needs a login even before the first user exists.
+- **Breaking:** the `lanforge setup apply` file has a new shape (see `docs/CLI.md`).
+- The RPM and `deploy/install.sh` no longer install a live configuration; the RPM puts the
+  example in `/usr/share/lanforge/`. The RPM requires `nftables` and embeds the WebUI
+  (`build-rpm.sh --no-webui` builds without it).
+- An open WAN port can be marked `keep_on_stop` to stay open while lanforge is stopped.
 - Renamed `[database] config_path` to `state_path` (default `/var/lib/lanforge/state.redb`).
   `config_path` remains accepted as a legacy alias, and existing installs that omit
   `[database]` automatically keep using `/var/lib/lanforge/config.redb` when present.
@@ -71,3 +89,11 @@ daemon written in Rust.
   re-keying, legacy `TABLE_STATIC_HOSTS` fallback, and `Ipv6Addr` prefix fallback).
 - Updated configuration templates, `README.md`, `SECURITY.md`, `deploy/README.md`,
   `docs/WEBUI.md`, `docs/API.md`, and `docs/API_TYPES.md` for `1.0.0`.
+
+### Fixed
+- DNS that cannot answer over IPv4, because another program holds port 53, is reported as
+  degraded instead of online.
+- Starting with the firewall disabled removes the ruleset left by the previous run.
+- The machine no longer hears its own Router Advertisements, which made NetworkManager
+  configure the LAN port as a client.
+- A configuration file lanforge creates is `0640`, and an existing one keeps its permissions.
