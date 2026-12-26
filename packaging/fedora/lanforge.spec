@@ -24,6 +24,10 @@ URL:            https://github.com/FerrahWolfeh/lanforge
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  systemd-rpm-macros
+# The firewall applies its rules through `nft`.
+Requires:       nftables
+# Tunes the network ports; without it they keep the driver's defaults.
+Recommends:     ethtool
 Requires(post): policycoreutils
 Requires(postun): policycoreutils
 
