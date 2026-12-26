@@ -54,6 +54,8 @@ impl Icmp6Transport {
 
         // RFC 4861 §6.1.2: Hop limit must be 255
         sock.set_multicast_hops_v6(255)?;
+        // Or a network manager on this machine configures the LAN port from our own RAs.
+        sock.set_multicast_loop_v6(false)?;
         sys::set_sockopt_int(
             sock.as_fd(),
             libc::IPPROTO_IPV6,
