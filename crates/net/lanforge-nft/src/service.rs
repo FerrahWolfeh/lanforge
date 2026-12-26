@@ -87,7 +87,8 @@ impl NftService<KernelNft> {
         Self::with_applier(KernelNft)
     }
 
-    /// Flushes and removes the configured table cleanly.
+    /// Removes the table from the kernel. For a daemon that starts with the firewall off: the
+    /// service never runs then, and the previous run may have left its lockdown.
     pub async fn cleanup_table(table_name: &str) {
         delete_table(KernelNft, table_name).await;
     }
