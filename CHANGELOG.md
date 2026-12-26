@@ -8,7 +8,7 @@ for `/etc/lanforge/lanforge.toml` and the `/api/v1` HTTP API starting with `1.0.
 The local UDS RPC protocol between `lanforge` and `lanforged` remains private and is
 not kept compatible across versions: always upgrade both binaries together.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-26
 
 First stable release of **lanforge** — a unified Linux router and LAN orchestration
 daemon written in Rust.
