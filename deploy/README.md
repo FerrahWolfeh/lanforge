@@ -156,6 +156,14 @@ The automated installer:
 - Configures SELinux network policies and FHS contexts.
 - Reloads the systemd daemon.
 
+`install.sh` does not create `/etc/lanforge/lanforge.toml`. On the gateway, the next step is:
+
+```bash
+sudo lanforge setup
+```
+
+For a step-by-step walkthrough, see [docs/GETTING_STARTED.md](../docs/GETTING_STARTED.md).
+
 ---
 
 ## 5. Operations & Monitoring

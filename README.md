@@ -158,6 +158,8 @@ first.
 
 Until then Lanforge touches nothing on the network, so a half-configured router cannot take over the LAN or lock
 you out. Setup shows the commands for anything your system still needs, and never happens over the network.
+For a full step-by-step walkthrough (both a full router and a DNS + adblock-only setup), see
+[**docs/GETTING_STARTED.md**](docs/GETTING_STARTED.md).
 
 If you would rather write the file yourself, start from [`contrib/lanforge.toml`](contrib/lanforge.toml),
 restart the daemon and create the admin from the shell:
@@ -214,6 +216,7 @@ reachable from the WAN unless you add a host rule for it.
 ## Building from Source
 
 Requires a recent stable Rust toolchain (Edition 2024), Node.js with pnpm (for the WebUI), and standard Linux build tools.
+On distributions without the RPM, install `nftables` through your package manager as well (the RPM pulls it in automatically).
 
 ```bash
 # Install the WebUI dependencies (once per clone)
@@ -288,7 +291,9 @@ See [**CLI.md**](docs/CLI.md) for full CLI command references and [**WEBUI.md**]
 
 | Topic | Document |
 |:--|:--|
+| Getting started & installation | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) |
 | Deployment, systemd, updates | [deploy/README.md](deploy/README.md) |
+| OS network managers (NetworkManager, networkd) | [docs/NETWORK_MANAGERS.md](docs/NETWORK_MANAGERS.md) |
 | Configuration reference | [contrib/lanforge.toml](contrib/lanforge.toml), [docs/config/](docs/config/) |
 | CLI | [docs/CLI.md](docs/CLI.md) |
 | WebUI | [docs/WEBUI.md](docs/WEBUI.md) |
