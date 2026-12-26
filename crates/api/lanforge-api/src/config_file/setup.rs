@@ -33,6 +33,9 @@ pub struct SetupLan {
     pub prefix: u8,
     /// The router this network already has, if any.
     pub gateway: Option<Ipv4Addr>,
+    /// The operating system gave it a public IPv6 address: something here already asks the ISP
+    /// for a prefix, and only one program may.
+    pub has_ipv6: bool,
 }
 
 impl ConfigFile {
@@ -86,6 +89,7 @@ impl ConfigFile {
                 .collect(),
             ..Default::default()
         });
+        cfg.ipv6_pd.enabled = parts.share_internet && parts.addresses && !lan.has_ipv6;
         cfg.dns.enabled = parts.dns;
         cfg.adblock = AdblockFile::from_config(&adblock(parts.adblock));
         cfg.firewall = FirewallFile::from_config(&firewall(setup, internet));
@@ -234,6 +238,7 @@ mod tests {
         addr: Ipv4Addr::new(192, 168, 50, 2),
         prefix: 24,
         gateway: Some(Ipv4Addr::new(192, 168, 50, 1)),
+        has_ipv6: false,
     };
 
     fn setup(share_internet: bool, others: bool, internet: Option<SetupInternet>) -> SetupPayload {
@@ -298,6 +303,14 @@ mod tests {
             Ipv4Addr::new(192, 168, 50, 100)
         );
         assert!(cfg.adblock.enabled && !cfg.pppoe.enabled);
+        // The prefix is asked for here, unless the system already does.
+        assert!(cfg.ipv6_pd.enabled);
+        let has_ipv6 = SetupLan {
+            has_ipv6: true,
+            ..LAN
+        };
+        let numbered = ConfigFile::from_setup(&setup(true, true, os("wan0")), has_ipv6).unwrap();
+        assert!(!numbered.ipv6_pd.enabled);
         assert_eq!(clean(cfg.dns.to_config()).upstreams.len(), UPSTREAMS.len());
 
         // Connected through the internet port: opened there, not in a zone of its own.
@@ -322,6 +335,7 @@ mod tests {
         let cfg = file(&setup(false, true, None));
         assert_eq!(clean(cfg.dhcp_settings()).options.v4.router, LAN.gateway);
         assert_eq!(clean(cfg.ra.to_config()).lifetime_secs, Some(0));
+        assert!(!cfg.ipv6_pd.enabled);
 
         // Sharing without the firewall still needs NAT.
         let pppoe = SetupInternet::Pppoe {

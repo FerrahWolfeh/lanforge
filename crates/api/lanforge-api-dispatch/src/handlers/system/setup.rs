@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, mem};
@@ -16,6 +16,7 @@ use lanforge_crypto::hash_password;
 use lanforge_db_core::{DbError, Stores};
 use lanforge_types::auth::UserRole;
 use lanforge_types::identifiers::MacAddr;
+use lanforge_types::network::ipv6_pd::DelegationRecord;
 use pnet::datalink::{NetworkInterface, interfaces};
 use pnet::ipnetwork::IpNetwork;
 use tracing::{error, info, warn};
@@ -86,6 +87,13 @@ impl ClientContext {
             Ok(has_users) => has_users,
             Err(response) => return response,
         };
+        let holds_prefix = match self.ctx.storage_handle() {
+            Some(storage) => storage
+                .call(|s: &Stores| s.db().load_delegation())
+                .await
+                .is_ok_and(|record: DelegationRecord| record.lease.is_some()),
+            None => false,
+        };
         match &payload.admin_password {
             Some(p) if p.len() < 8 => {
                 return rejected("The password needs at least 8 characters".to_string());
@@ -93,8 +101,11 @@ impl ClientContext {
             None if !has_users => return rejected("A password is needed".to_string()),
             _ => {}
         }
-        let planned =
-            lan_of(&payload).and_then(|lan| Ok((lan.addr, ConfigFile::from_setup(&payload, lan)?)));
+        let planned = lan_of(&payload).and_then(|mut lan| {
+            // On a machine that only lost its file the address may be lanforge's own.
+            lan.has_ipv6 &= !holds_prefix;
+            Ok((lan.addr, ConfigFile::from_setup(&payload, lan)?))
+        });
         let (lan_ip, config) = match planned {
             Ok(planned) => planned,
             Err(reason) => return rejected(reason),
@@ -259,6 +270,10 @@ fn lan_of(payload: &SetupPayload) -> Result<SetupLan, String> {
         gateway: default_route()
             .and_then(|(_, gateway)| gateway)
             .filter(|gateway| v4.contains(*gateway)),
+        has_ipv6: lan
+            .ips
+            .iter()
+            .any(|ip| matches!(ip.ip(), IpAddr::V6(v6) if v6.segments()[0] & 0xe000 == 0x2000)),
     })
 }
 

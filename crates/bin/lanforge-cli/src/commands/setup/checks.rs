@@ -14,7 +14,7 @@ use lanforge_api::api::{SetupParts, SetupStatusResponse};
 
 use super::ipv4_of;
 
-const NETWORK_GUIDE: &str =
+pub const NETWORK_GUIDE: &str =
     "https://github.com/FerrahWolfeh/lanforge/blob/main/docs/NETWORK_MANAGERS.md";
 
 /// Something the user has to solve.
@@ -157,7 +157,6 @@ fn listeners(table: &str, port: u16, state: &str) -> Vec<u64> {
     let port = format!("{port:04X}");
     table
         .lines()
-        .skip(1)
         .filter_map(|line| {
             let mut fields = line.split_whitespace().skip(1);
             let bound = fields.next()?.rsplit(':').next()? == port;
@@ -188,6 +187,47 @@ fn owner_of(inodes: &HashSet<u64>) -> Option<(String, Option<String>)> {
         .filter(|unit| unit.ends_with(".service"))
         .map(ToString::to_string);
     Some((program.trim().to_string(), unit))
+}
+
+/// The program that asks the ISP for IPv6 on `port` itself. It holds the `DHCPv6` client port on the
+/// link's own address, so the kernel hands it every answer: lanforge's client would hear nothing.
+pub fn ipv6_client_on(port: &str) -> Option<String> {
+    let addresses = fs::read_to_string("/proc/net/if_inet6").ok()?;
+    let sockets = fs::read_to_string("/proc/net/udp6").ok()?;
+    let inodes: HashSet<u64> = addresses
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = fields.next()?;
+            (fields.next_back()? == port).then(|| on_address(&sockets, address))
+        })
+        .flat_map(|held| listeners(&held, 546, "07"))
+        .collect();
+    (!inodes.is_empty()).then(|| {
+        owner_of(&inodes).map_or_else(|| "another program".to_string(), |(program, _)| program)
+    })
+}
+
+/// The lines of a `/proc/net/udp6` table bound to `address`, given as in `/proc/net/if_inet6`: that
+/// one is in network order, the table has each 32-bit word in the machine's.
+fn on_address(table: &str, address: &str) -> String {
+    let words: Option<String> = (0..4)
+        .map(|i| {
+            let word = u32::from_str_radix(address.get(i * 8..i * 8 + 8)?, 16).ok()?;
+            Some(format!("{:08X}", u32::from_ne_bytes(word.to_be_bytes())))
+        })
+        .collect();
+    let Some(words) = words else {
+        return String::new();
+    };
+    table
+        .lines()
+        .filter(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .is_some_and(|a| a.starts_with(&words))
+        })
+        .fold(String::new(), |text, l| text + l + "\n")
 }
 
 fn other_firewall() -> Result<&'static str, Problem> {
@@ -365,6 +405,19 @@ mod tests {
             \x20 2: 0F02000A:A1B2 08080808:0035 01 00000000:00000000 00:00000000 00000000     0        0 9002 1 0 100 0 0 10 0\n\
             \x20 3: 3500007F:0035 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000   193        0 9003 1 0 100 0 0 10 0\n";
         assert_eq!(listeners(table, 53, "0A"), [8123]);
+    }
+
+    /// `/proc/net/udp6` with `NetworkManager` as the `DHCPv6` client of one port and lanforge's own
+    /// client, which listens on any address.
+    #[cfg(target_endian = "little")]
+    #[test]
+    fn a_dhcpv6_client_is_found_by_the_address_it_holds() {
+        let table = "  sl  local_address remote_address st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            \x20 1: 000080FE00000000FF005450110200FE:0222 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 8123 2 0 0\n\
+            \x20 2: 00000000000000000000000000000000:0222 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 9001 2 0 0\n";
+        let held = |address| listeners(&on_address(table, address), 546, "07");
+        assert_eq!(held("fe80000000000000505400fffe000211"), [8123]);
+        assert_eq!(held("fe80000000000000505400fffe000212"), [0; 0]);
     }
 
     #[test]

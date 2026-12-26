@@ -14,12 +14,18 @@ use anyhow::Result;
 use lanforge_core::bus::{EventBus, LanforgeEvent, SystemEvent};
 use lanforge_core::context::LanforgeContext;
 use lanforge_core::setup::PendingSetup;
+#[cfg(feature = "dhcp")]
+use lanforge_db::PrefixStore;
 use lanforge_db::worker::DbWorker;
 use lanforge_db::{LanforgeDb, LogDb};
+#[cfg(feature = "dhcp")]
+use lanforge_dhcp::KernelHost;
 #[cfg(feature = "http")]
 use lanforge_http::HttpService;
 #[cfg(feature = "uds")]
 use lanforge_uds::server::ControlService;
+#[cfg(feature = "dhcp")]
+use pnet::datalink::interfaces;
 use sd_notify::{NotifyState, notify};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::broadcast::error::RecvError;
@@ -53,6 +59,22 @@ pub fn is_needed(cfg: &Config) -> bool {
         && fs::symlink_metadata(&cfg.config_path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
+/// Takes our IPv6 address off the ports when the database it belonged to is gone too. Setup would
+/// take it for the system's own, and leave IPv6 to a client that does not exist.
+#[cfg(feature = "dhcp")]
+async fn remove_leftover_prefix(db: &LanforgeDb) {
+    if !db.load_delegation().is_ok_and(|r| r.lease.is_none()) {
+        return;
+    }
+    for port in interfaces() {
+        match KernelHost.ensure(port.index, None).await {
+            Ok(0) => {}
+            Ok(_) => info!(port = %port.name, "Removed the IPv6 prefix of an earlier installation"),
+            Err(e) => warn!("Could not check {} for an old IPv6 prefix: {e}", port.name),
+        }
+    }
+}
+
 /// Waits until setup writes the configuration file or the daemon is stopped.
 ///
 /// # Errors
@@ -80,6 +102,9 @@ pub async fn run(cfg: &Config, db: &Arc<LanforgeDb>, log_db: &Arc<LogDb>) -> Res
     }
     let pending = Arc::new(PendingSetup::default());
     ctx.provide_shared(Arc::clone(&pending));
+
+    #[cfg(feature = "dhcp")]
+    remove_leftover_prefix(db).await;
 
     let mut events = ctx.bus_ref().subscribe_system();
     let registry = services(cfg, &ctx, db, log_db);

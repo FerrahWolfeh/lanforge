@@ -31,7 +31,7 @@ use lanforge_types::network::firewall::{
     FirewallCommitRequest, FirewallCommitResponse, FirewallConfig, FirewallStatus,
     FirewallValidationReport, RulesetFormat,
 };
-use lanforge_types::network::ipv6_pd::Ipv6PdStatus;
+use lanforge_types::network::ipv6_pd::{Ipv6PdConfig, Ipv6PdStatus};
 use lanforge_types::network::pppoe::PppoeConfig;
 use lanforge_types::network::ra::RaServerConfig;
 use lanforge_types::network::traffic::TrafficTelemetryResponse;
@@ -685,6 +685,15 @@ impl LanforgeClient {
         }
         let mut rpc = self.connect_rpc().await?;
         rpc.ipv6_pd().await.map_err(|e| eyre!("{e}"))
+    }
+
+    pub async fn update_ipv6_pd(&self, cfg: Ipv6PdConfig) -> Result<SimpleSuccess> {
+        #[cfg(feature = "remote")]
+        if self.remote.is_some() {
+            return self.http_post("/ipv6_pd", &cfg).await;
+        }
+        let mut rpc = self.connect_rpc().await?;
+        rpc.update_ipv6_pd(cfg).await.map_err(|e| eyre!("{e}"))
     }
 
     pub async fn pppoe_reconnect(&self) -> Result<SimpleSuccess> {

@@ -11,7 +11,7 @@ Exactly one DHCPv6-PD client may run on the WAN:
 | | `[ipv6_pd]` | Network manager |
 |---|---|---|
 | **Lanforge** | `enabled = true` | Any. Its own DHCPv6 client off on the WAN |
-| **The OS** | `enabled = false` (default) | One that can run it on `ppp0`, e.g. systemd-networkd |
+| **The OS** | `enabled = false` (default without `lanforge setup`) | One that can run it on `ppp0`, e.g. systemd-networkd |
 
 With lanforge's client:
 
@@ -38,6 +38,16 @@ nmcli con add con-name lan type ethernet ifname enp2s0 \
 - PPPoE over a VLAN (`wan_iface = "enp1s0.10"`): lanforge uses the VLAN port, it does not create it:
   `nmcli con add con-name wan-vlan type vlan ifname enp1s0.10 dev enp1s0 id 10 ipv4.method disabled ipv6.method disabled`
 - `ppp0` needs no rule: it shows as `disconnected` and is left alone.
+- Without PPPoE, when NetworkManager itself brings up the internet port: it may also be the DHCPv6 client there, and
+  then lanforge's never hears the ISP. To leave IPv6 on that port to the kernel and lanforge:
+
+  ```bash
+  nmcli con mod <wan profile> ipv6.method ignore
+  echo 'net.ipv6.conf.enp1s0.accept_ra=2' > /etc/sysctl.d/90-lanforge-wan.conf   # the default route
+  reboot   # NetworkManager keeps the value it finds when it starts
+  ```
+
+  Then set `[ipv6_pd] enabled = true` and run `lanforge reload`.
 - Another port with a default route must not use metric 100, the metric of lanforge's (it is also what NetworkManager
   gives the first Ethernet port): the kernel would share IPv6 traffic between the two.
 

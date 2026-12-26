@@ -1,25 +1,29 @@
 //! After "Apply": what really works. Every line is something tried, never a hope.
 
 use std::future::Future;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use color_eyre::Result;
 use colored::Colorize;
 use inquire::{Confirm, Password, PasswordDisplayMode, Text};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::time::{Instant, sleep, timeout};
 
 use lanforge_api::api::{SetupInternet, SetupPayload};
+use lanforge_types::network::ipv6_pd::Ipv6PdConfig;
 use lanforge_types::system::{PppoeSessionState, ServiceId, ServiceState};
 
+use super::checks::{self, NETWORK_GUIDE};
 use crate::client::LanforgeClient;
 
 /// Time for the services to start; they take a second or two.
 const START: Duration = Duration::from_secs(20);
 /// Time for the ISP to answer: discovery alone retries for some 15 s.
 const ISP: Duration = Duration::from_secs(45);
+/// Time for the ISP to delegate an IPv6 prefix.
+const IPV6: Duration = Duration::from_secs(45);
 const PAUSE: Duration = Duration::from_millis(500);
 
 fn fine(what: &str) {
@@ -69,6 +73,7 @@ pub async fn run(client: &LanforgeClient, setup: &SetupPayload, lan_ip: Ipv4Addr
     if let Some(SetupInternet::Pppoe { username, .. }) = &setup.internet
         && !log_in(client, username).await?
     {
+        ipv6_later(client).await;
         return Ok(false);
     }
     if !parts.share_internet && !parts.dns {
@@ -76,6 +81,7 @@ pub async fn run(client: &LanforgeClient, setup: &SetupPayload, lan_ip: Ipv4Addr
     }
     if within(START, reach_internet).await.is_none() {
         wrong("The internet does not answer");
+        ipv6_later(client).await;
         return Ok(false);
     }
     fine("Internet is reachable");
@@ -88,7 +94,84 @@ pub async fn run(client: &LanforgeClient, setup: &SetupPayload, lan_ip: Ipv4Addr
         all = false;
         wrong("DNS answers, but does not find sites: the network may block 9.9.9.9");
     }
+    if parts.share_internet && parts.addresses {
+        all &= ipv6(client, setup.internet.as_ref()).await?;
+    }
     Ok(all)
+}
+
+fn note(what: &str) {
+    println!("  {} {what}", "-".dimmed());
+}
+
+async fn ipv6_later(client: &LanforgeClient) {
+    if client.ipv6_pd().await.is_ok_and(|pd| pd.config.enabled) {
+        note("IPv6 will be tried when the internet is up");
+    }
+}
+
+/// Finds out whether the ISP offers IPv6. Without it nothing is wrong, and the client is turned
+/// off: left asking, it would be reported as a problem forever.
+async fn ipv6(client: &LanforgeClient, internet: Option<&SetupInternet>) -> Result<bool> {
+    let config = client.ipv6_pd().await?.config;
+    let off = Ipv6PdConfig {
+        enabled: false,
+        ..config
+    };
+    if config.enabled {
+        if let Some(SetupInternet::Os { interface }) = internet
+            && let Some(program) = checks::ipv6_client_on(interface)
+        {
+            client.update_ipv6_pd(off).await?;
+            note(&format!(
+                "IPv6 is off: {program} already asks for it on {interface}, and only one may.\n    \
+                 Everything works without it. To let lanforge ask: {NETWORK_GUIDE}"
+            ));
+            return Ok(true);
+        }
+        note("Asking the ISP for IPv6, this can take 45 seconds");
+    }
+    let address = within(IPV6, || async {
+        let pd = client.ipv6_pd().await.ok()?;
+        pd.lan_gua
+            .filter(|_| !config.enabled || pd.delegated.is_some())
+    })
+    .await;
+    if let Some(address) = address {
+        if within(START, || reach_internet_v6(address)).await.is_some() {
+            fine("IPv6 is working");
+            return Ok(true);
+        }
+        wrong("Your ISP gave this network IPv6, but the IPv6 internet does not answer");
+        return Ok(false);
+    }
+    // Delegated but not on the port: a problem of this machine, for `lanforge status` to show.
+    if client.ipv6_pd().await?.delegated.is_some() {
+        wrong("Your ISP offers IPv6, but it could not be set up: see `lanforge status`");
+        return Ok(false);
+    }
+    if config.enabled {
+        client.update_ipv6_pd(off).await?;
+    }
+    note("Your ISP did not offer IPv6. Everything works without it.");
+    Ok(true)
+}
+
+/// From the home network's own address, like its devices.
+async fn reach_internet_v6(from: Ipv6Addr) -> Option<()> {
+    const SERVERS: [Ipv6Addr; 2] = [
+        Ipv6Addr::new(0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe),
+        Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+    ];
+    for server in SERVERS {
+        let socket = TcpSocket::new_v6().ok()?;
+        socket.bind((from, 0).into()).ok()?;
+        let attempt = timeout(Duration::from_secs(3), socket.connect((server, 53).into()));
+        if let Ok(Ok(_)) = attempt.await {
+            return Some(());
+        }
+    }
+    None
 }
 
 async fn service(client: &LanforgeClient, id: ServiceId, works: &str, name: &str) -> bool {
